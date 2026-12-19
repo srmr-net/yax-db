@@ -2,15 +2,39 @@ use crate::{Node32, NodeKind, Value, ValueKind};
 
 /// Immutable preorder records for one document. Positions are zero-based.
 #[derive(Debug)]
-pub struct NodeTable(Vec<Node32>);
+pub struct NodeTable(Backing);
+
+#[derive(Debug)]
+enum Backing {
+    Owned(Vec<Node32>),
+    Mapped(crate::storage::snapshot::Mapping),
+}
 
 impl NodeTable {
     pub fn records(&self) -> &[Node32] {
-        &self.0
+        match &self.0 {
+            Backing::Owned(nodes) => nodes,
+            Backing::Mapped(map) => map.records(),
+        }
+    }
+
+    pub(crate) fn owned(nodes: Vec<Node32>) -> Self {
+        Self(Backing::Owned(nodes))
+    }
+
+    pub(crate) fn mapped(map: crate::storage::snapshot::Mapping) -> Self {
+        Self(Backing::Mapped(map))
+    }
+
+    pub(crate) fn mapped_blobs(&self) -> Option<&[u8]> {
+        match &self.0 {
+            Backing::Owned(_) => None,
+            Backing::Mapped(map) => Some(map.blobs()),
+        }
     }
 
     pub fn parent(&self, pre: usize) -> Option<usize> {
-        let dist = self.0.get(pre)?.parent_distance();
+        let dist = self.records().get(pre)?.parent_distance();
         if dist == 0 {
             return None;
         }
@@ -18,11 +42,11 @@ impl NodeTable {
     }
 
     fn end(&self, pre: usize) -> Option<usize> {
-        Some(pre + self.0.get(pre)?.subtree_size() as usize)
+        Some(pre + self.records().get(pre)?.subtree_size() as usize)
     }
 
     pub fn attributes(&self, pre: usize) -> Option<std::ops::Range<usize>> {
-        let count = self.0.get(pre)?.attribute_count() as usize;
+        let count = self.records().get(pre)?.attribute_count() as usize;
         Some(pre + 1..pre + 1 + count)
     }
 
@@ -44,10 +68,12 @@ impl NodeTable {
     /// Descendants in document order, excluding attributes at every depth.
     pub fn descendants(&self, pre: usize) -> Option<impl Iterator<Item = usize> + '_> {
         let end = self.end(pre)?;
-        Some(
-            (pre + 1..end)
-                .filter(|&i| !matches!(self.0[i].kind(), NodeKind::Value(ValueKind::Attribute(_)))),
-        )
+        Some((pre + 1..end).filter(|&i| {
+            !matches!(
+                self.records()[i].kind(),
+                NodeKind::Value(ValueKind::Attribute(_))
+            )
+        }))
     }
 }
 
@@ -153,6 +179,6 @@ impl TableBuilder {
         }
         let size = self.nodes.len();
         self.nodes[0].set_size(size as u32);
-        Ok(NodeTable(self.nodes))
+        Ok(NodeTable::owned(self.nodes))
     }
 }

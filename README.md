@@ -4,6 +4,33 @@ YAX-DB is a Rust XML database project inspired by BaseX. The design uses
 32-byte records in document order. The extra space allows a 64-bit node ID
 and up to 15 bytes of inline UTF-8 per value.
 
+## Command line
+
+Run from the project root. The example imports XML from stdin, queries
+the saved snapshot, and exports XML to a file.
+
+```sh
+printf '%s' '<books><book id="7">Rust</book></books>' | cargo run -- import - books.yax
+cargo run -- query books.yax '/books/book/text()'
+cargo run -- export books.yax books.xml
+```
+
+The query prints `Rust`. Use `cargo run -- import input.xml books.yax` to
+read a file. Omit the export destination or use `-` to write to stdout.
+Import and export replace existing destination files on success.
+
+Quote XPath expressions to protect them from the shell. Pass namespace
+bindings after the expression, for example
+`cargo run -- query books.yax '//b:book/@id' b=urn:books`.
+Use `=urn:books` for a default element namespace. Each result is printed as
+its string value followed by a newline. Empty sequences produce no output.
+
+The CLI uses the safe snapshot reader. XML export preserves stored names,
+values, and document order. It reconstructs namespace declarations and
+escapes text. Original quoting, CDATA boundaries, unused namespace
+declarations, and the XML declaration are not retained. In Rust, use
+`doc.write_xml(writer)` or `doc.export_xml(path)`.
+
 ## Import XML
 
 ```rust
@@ -33,6 +60,45 @@ representation without copying.
 
 Use `TableBuilder` directly for low-level work with numeric IDs and spans.
 The document occupies position zero in the immutable preorder table.
+
+## Save and reopen
+
+```rust,no_run
+use yax_db::Document;
+
+let doc = Document::from_xml("<books><book>Rust</book></books>")?;
+doc.save("books.yax")?;
+let saved = Document::open("books.yax")?;
+assert_eq!(saved.query("/books/book/text()")?, ["Rust"]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Each [snapshot](docs/snapshot-format.md) contains one complete document.
+Saving syncs a temporary file in the same directory and renames it over
+the destination. `Document::open` reads the file and copies validated records and blobs
+into memory. Version 1 has no transactions, locking, or crash recovery.
+
+### Read-only memory mapping
+
+Use `Document::open_mapped` for immutable snapshots. It returns a regular
+`Document` with file-backed records and blob bytes. Opening still scans the
+whole snapshot for validation and allocates the name and prefix dictionaries.
+XPath evaluation still creates a separate Xee tree.
+
+```rust,no_run
+use yax_db::Document;
+
+// SAFETY: all writers replace snapshots by rename and never edit them in place.
+let doc = unsafe { Document::open_mapped("books.yax")? };
+assert_eq!(doc.query("/books/book/text()")?, ["Rust"]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+**Safety requirement:** No process may write to or truncate the mapped file
+from the start of the call until the document is dropped. This includes
+writes through other paths or existing file handles. Saving a new snapshot
+by rename leaves existing readers on the previous version. Use the safe
+`Document::open` when you cannot guarantee immutability.
 
 ## Query stored records
 

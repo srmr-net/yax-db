@@ -145,10 +145,20 @@ impl Document {
         Some(Name { uri, local, prefix })
     }
 
+    fn blob_bytes(&self) -> &[u8] {
+        self.table
+            .mapped_blobs()
+            .unwrap_or(self.storage.blobs.0.as_bytes())
+    }
+
     pub fn value(&self, pre: usize) -> Option<&str> {
         match self.table.records().get(pre)?.value()? {
             Value::Inline(s) => Some(s),
-            Value::External { offset, byte_len } => self.storage.blobs.get(offset, byte_len),
+            Value::External { offset, byte_len } => {
+                let start = usize::try_from(offset).ok()?;
+                let end = start.checked_add(byte_len as usize)?;
+                std::str::from_utf8(self.blob_bytes().get(start..end)?).ok()
+            }
         }
     }
 }
@@ -237,3 +247,4 @@ impl DocumentBuilder {
         })
     }
 }
+pub(crate) mod snapshot;

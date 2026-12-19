@@ -40,7 +40,7 @@ use ImportError::Invalid;
 const MAX_DEPTH: usize = 1024;
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
-fn valid_chars(s: &str) -> Result<(), ImportError> {
+pub(crate) fn valid_chars(s: &str) -> Result<(), ImportError> {
     if s.contains(|c| matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}')) {
         return Err(Invalid("illegal XML 1.0 character"));
     }
@@ -48,7 +48,7 @@ fn valid_chars(s: &str) -> Result<(), ImportError> {
 }
 
 // XML 1.0 NameStartChar and NameChar without the namespace separator.
-fn ncname(s: &str) -> bool {
+pub(crate) fn ncname(s: &str) -> bool {
     let start = |c| {
         matches!(c, 'A'..='Z' | 'a'..='z' | '_' | '\u{C0}'..='\u{D6}' |
         '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' |

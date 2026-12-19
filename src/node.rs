@@ -15,7 +15,7 @@ pub enum NodeKind {
     Value(ValueKind),
 }
 
-/// A borrowed string or a byte range in the future blob store.
+/// A borrowed string or a byte range in the blob store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value<'a> {
     Inline(&'a str),
@@ -26,9 +26,9 @@ pub enum Value<'a> {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Node32 {
-    dist: u32,
-    name_id: u32,
-    id: u64,
+    dist: [u8; 4],
+    name_id: [u8; 4],
+    id: [u8; 8],
     meta: u8,
     payload: [u8; 15],
 }
@@ -59,28 +59,47 @@ impl Node32 {
             }
         }
         Some(Self {
-            dist,
-            name_id,
-            id,
+            dist: dist.to_le_bytes(),
+            name_id: name_id.to_le_bytes(),
+            id: id.to_le_bytes(),
             meta,
             payload,
         })
     }
 
+    // All fields are byte arrays or u8, so every bit pattern is valid and
+    // repr(C) has no padding. Only expose records after semantic validation.
+    #[allow(unsafe_code)]
+    pub(crate) fn validated_records(bytes: &[[u8; 32]]) -> &[Self] {
+        const _: () = assert!(align_of::<Node32>() == 1);
+        // SAFETY: equal size/alignment, immutable borrow with unchanged lifetime.
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
+    }
+
+    pub(crate) fn encode(&self) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[..4].copy_from_slice(&self.dist);
+        bytes[4..8].copy_from_slice(&self.name_id);
+        bytes[8..16].copy_from_slice(&self.id);
+        bytes[16] = self.meta;
+        bytes[17..].copy_from_slice(&self.payload);
+        bytes
+    }
+
     pub fn id(&self) -> u64 {
-        self.id
+        u64::from_le_bytes(self.id)
     }
 
     /// Distance to the parent in preorder positions.
     pub fn parent_distance(&self) -> u32 {
-        self.dist
+        u32::from_le_bytes(self.dist)
     }
 
     pub(crate) fn document() -> Self {
         Self {
-            dist: 0,
-            name_id: 0,
-            id: 0,
+            dist: [0; 4],
+            name_id: [0; 4],
+            id: [0; 8],
             meta: 0,
             payload: [0; 15],
         }
@@ -88,9 +107,9 @@ impl Node32 {
 
     pub(crate) fn element(id: u64, dist: u32, name_id: u32, ns: u16) -> Self {
         let mut node = Self {
-            dist,
-            name_id,
-            id,
+            dist: dist.to_le_bytes(),
+            name_id: name_id.to_le_bytes(),
+            id: id.to_le_bytes(),
             meta: 1,
             payload: [0; 15],
         };
@@ -101,11 +120,11 @@ impl Node32 {
     pub fn kind(&self) -> NodeKind {
         NodeKind::Value(match self.meta & 7 {
             0 => return NodeKind::Document,
-            1 => return NodeKind::Element(self.name_id),
+            1 => return NodeKind::Element(u32::from_le_bytes(self.name_id)),
             2 => ValueKind::Text,
-            3 => ValueKind::Attribute(self.name_id),
+            3 => ValueKind::Attribute(u32::from_le_bytes(self.name_id)),
             4 => ValueKind::Comment,
-            5 => ValueKind::ProcessingInstruction(self.name_id),
+            5 => ValueKind::ProcessingInstruction(u32::from_le_bytes(self.name_id)),
             _ => unreachable!("private node tag"),
         })
     }

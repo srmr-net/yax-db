@@ -18,9 +18,10 @@ return `Rust` for `/books/book/text()` in an integration test.
 
 ## 2. Save and reopen a database
 
-- [ ] Specify a versioned little-endian file format for records, names, and blobs. Validate tags, ranges, and UTF-8 before exposing records.
-- [ ] Test reopening the milestone fixture, truncated files, and corrupt references.
-- [ ] Add CLI commands for import, query, and XML export. Test semantic round trips.
+- [x] Specify a versioned little-endian file format for records, names, and blobs. Validate tags, ranges, and UTF-8 before exposing records.
+- [x] Test reopening the milestone fixture, truncated files, and corrupt references.
+- [x] Map immutable snapshots read-only and validate records without rebuilding the table.
+- [x] Add CLI commands for import, query, and XML export. Test semantic round trips.
 
 ## 3. Measure and extend
 
