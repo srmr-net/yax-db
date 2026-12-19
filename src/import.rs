@@ -1,0 +1,218 @@
+use crate::{BuildError, Document, DocumentBuilder, Name};
+use quick_xml::{
+    NsReader, XmlVersion,
+    escape::{resolve_predefined_entity, unescape},
+    events::{BytesStart, Event},
+    name::{NamespaceResolver, QName, ResolveResult},
+};
+use std::{borrow::Cow, collections::HashSet, fmt, io::BufRead};
+
+#[derive(Debug)]
+pub enum ImportError {
+    Parse(quick_xml::Error),
+    Build(BuildError),
+    Invalid(&'static str),
+}
+
+impl From<quick_xml::Error> for ImportError {
+    fn from(e: quick_xml::Error) -> Self {
+        Self::Parse(e)
+    }
+}
+impl From<BuildError> for ImportError {
+    fn from(e: BuildError) -> Self {
+        Self::Build(e)
+    }
+}
+impl fmt::Display for ImportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(e) => e.fmt(f),
+            Self::Build(e) => write!(f, "invalid document structure: {e:?}"),
+            Self::Invalid(msg) => f.write_str(msg),
+        }
+    }
+}
+impl std::error::Error for ImportError {}
+
+use ImportError::Invalid;
+
+const MAX_DEPTH: usize = 1024;
+const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+
+fn valid_chars(s: &str) -> Result<(), ImportError> {
+    if s.contains(|c| matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}')) {
+        return Err(Invalid("illegal XML 1.0 character"));
+    }
+    Ok(())
+}
+
+// XML 1.0 NameStartChar and NameChar without the namespace separator.
+fn ncname(s: &str) -> bool {
+    let start = |c| {
+        matches!(c, 'A'..='Z' | 'a'..='z' | '_' | '\u{C0}'..='\u{D6}' |
+        '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}' | '\u{370}'..='\u{37D}' |
+        '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' |
+        '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' |
+        '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
+    };
+    let mut chars = s.chars();
+    chars.next().is_some_and(start) && chars.all(|c| start(c) ||
+        matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'))
+}
+
+fn uri(binding: ResolveResult<'_>) -> Result<Cow<'_, str>, ImportError> {
+    match binding {
+        ResolveResult::Unknown(_) => Err(Invalid("undeclared namespace prefix")),
+        ResolveResult::Unbound => Ok(Cow::Borrowed("")),
+        ResolveResult::Bound(ns) => Ok(unescape(ns.0).map_err(quick_xml::Error::from)?),
+    }
+}
+
+fn name<'a>(q: QName<'a>, uri: &'a str) -> Result<Name<'a>, ImportError> {
+    let (prefix, local) = match q.0.split_once(':') {
+        Some((p, l)) if ncname(p) && p != "xmlns" => (p, l),
+        Some(_) => return Err(Invalid("invalid namespace prefix")),
+        None => ("", q.0),
+    };
+    if !ncname(local) {
+        return Err(Invalid("invalid XML name"));
+    }
+    Ok(Name { prefix, local, uri })
+}
+
+fn start(
+    builder: &mut DocumentBuilder,
+    ns: &NamespaceResolver,
+    tag: &BytesStart<'_>,
+) -> Result<(), ImportError> {
+    let element_uri = uri(ns.resolve_element(tag.name()).0)?;
+    builder.start_element(name(tag.name(), &element_uri)?)?;
+    let mut seen = HashSet::new();
+    for attr in tag.attributes() {
+        let attr = attr.map_err(quick_xml::Error::from)?;
+        if attr.value.contains('<') {
+            return Err(Invalid("literal < in attribute"));
+        }
+        let value = attr.normalized_value(XmlVersion::Explicit1_0)?;
+        valid_chars(&value)?;
+        if attr.key.as_namespace_binding().is_some() {
+            if let Some(p) = attr.key.0.strip_prefix("xmlns:")
+                && (!ncname(p) || value.is_empty())
+            {
+                return Err(Invalid("invalid namespace declaration"));
+            }
+            continue;
+        }
+        let attr_uri = uri(ns.resolve_attribute(attr.key).0)?;
+        let n = name(attr.key, &attr_uri)?;
+        if !seen.insert((attr_uri.clone(), n.local.to_owned())) {
+            return Err(Invalid("duplicate expanded attribute name"));
+        }
+        builder.attribute(n, &value)?;
+    }
+    Ok(())
+}
+
+impl Document {
+    /// Import a single UTF-8 XML 1.0 document.
+    pub fn from_xml(xml: &str) -> Result<Self, ImportError> {
+        Self::from_reader(xml.as_bytes())
+    }
+
+    /// Read incrementally. DTDs are disabled and element depth is capped at 1024.
+    pub fn from_reader(input: impl BufRead) -> Result<Self, ImportError> {
+        let mut reader = NsReader::from_reader(input);
+        reader.config_mut().enable_all_checks(true);
+        reader.config_mut().expand_empty_elements = true;
+        let mut builder = DocumentBuilder::default();
+        let mut buf = Vec::new();
+        let mut text = String::new();
+        let mut depth = 0;
+        let mut first = true;
+        loop {
+            buf.clear();
+            let event = reader.read_event_into(&mut buf)?;
+            // Text, CDATA and references form one logical XPath text node.
+            if !text.is_empty()
+                && !matches!(
+                    event,
+                    Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)
+                )
+            {
+                valid_chars(&text)?;
+                builder.text(&text)?;
+                text.clear();
+            }
+            match event {
+                Event::Start(tag) => {
+                    if depth >= MAX_DEPTH {
+                        return Err(Invalid("XML nesting limit exceeded"));
+                    }
+                    start(&mut builder, reader.resolver(), &tag)?;
+                    depth += 1;
+                }
+                Event::Empty(_) => unreachable!("empty elements are expanded"),
+                Event::End(_) => {
+                    builder.end_element()?;
+                    depth -= 1;
+                }
+                Event::Text(t) => {
+                    let s = t.xml10_content();
+                    if s.contains("]]>") {
+                        return Err(Invalid("unexpected CDATA terminator"));
+                    }
+                    if depth > 0 {
+                        text.push_str(&s);
+                    } else if !s.trim_matches(SPACE).is_empty() {
+                        return Err(Invalid("text outside root"));
+                    }
+                }
+                Event::CData(t) if depth > 0 => text.push_str(&t.xml10_content()),
+                Event::GeneralRef(r) if depth > 0 => {
+                    if let Some(c) = r.resolve_char_ref()? {
+                        text.push(c);
+                    } else {
+                        text.push_str(
+                            resolve_predefined_entity(&r).ok_or(Invalid("unknown XML entity"))?,
+                        );
+                    }
+                }
+                Event::CData(_) | Event::GeneralRef(_) => {
+                    return Err(Invalid("content outside root"));
+                }
+                Event::Comment(c) => {
+                    let s = c.xml10_content();
+                    valid_chars(&s)?;
+                    builder.comment(&s)?;
+                }
+                Event::PI(pi) => {
+                    if !ncname(pi.target()) || pi.target().eq_ignore_ascii_case("xml") {
+                        return Err(Invalid("invalid processing instruction target"));
+                    }
+                    let data = pi.content().trim_start_matches(SPACE);
+                    valid_chars(data)?;
+                    builder.processing_instruction(
+                        pi.target(),
+                        &data.replace("\r\n", "\n").replace('\r', "\n"),
+                    )?;
+                }
+                Event::Decl(d) => {
+                    if !first || d.version()? != "1.0" {
+                        return Err(Invalid("expected XML 1.0 declaration at start"));
+                    }
+                    if let Some(enc) = d.encoding()
+                        && !enc
+                            .map_err(quick_xml::Error::from)?
+                            .eq_ignore_ascii_case("utf-8")
+                    {
+                        return Err(Invalid("only UTF-8 is supported"));
+                    }
+                }
+                Event::DocType(_) => return Err(Invalid("DTDs are disabled")),
+                Event::Eof => return Ok(builder.finish()?),
+            }
+            first = false;
+        }
+    }
+}

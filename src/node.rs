@@ -1,0 +1,191 @@
+/// Value-bearing node kinds. Tags follow docs/32-byte-nodes.md.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueKind {
+    Text,
+    Attribute(u32),
+    Comment,
+    /// Name ID of the target. The value holds the instruction data.
+    ProcessingInstruction(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeKind {
+    Document,
+    Element(u32),
+    Value(ValueKind),
+}
+
+/// A borrowed string or a byte range in the future blob store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value<'a> {
+    Inline(&'a str),
+    External { offset: u64, byte_len: u32 },
+}
+
+/// A fixed-width in-memory record.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Node32 {
+    dist: u32,
+    name_id: u32,
+    id: u64,
+    meta: u8,
+    payload: [u8; 15],
+}
+
+const _: () = assert!(size_of::<Node32>() == 32);
+
+impl Node32 {
+    pub const INLINE_CAPACITY: usize = 15;
+    const INLINE: u8 = 1 << 3;
+
+    /// Returns None if an inline value exceeds 15 UTF-8 bytes.
+    pub fn new(id: u64, dist: u32, kind: ValueKind, value: Value<'_>) -> Option<Self> {
+        let (mut meta, name_id) = match kind {
+            ValueKind::Text => (2, 0),
+            ValueKind::Attribute(name) => (3, name),
+            ValueKind::Comment => (4, 0),
+            ValueKind::ProcessingInstruction(target) => (5, target),
+        };
+        let mut payload = [0; Self::INLINE_CAPACITY];
+        match value {
+            Value::Inline(s) => {
+                payload.get_mut(..s.len())?.copy_from_slice(s.as_bytes());
+                meta |= Self::INLINE | ((s.len() as u8) << 4);
+            }
+            Value::External { offset, byte_len } => {
+                payload[..8].copy_from_slice(&offset.to_le_bytes());
+                payload[8..12].copy_from_slice(&byte_len.to_le_bytes());
+            }
+        }
+        Some(Self {
+            dist,
+            name_id,
+            id,
+            meta,
+            payload,
+        })
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Distance to the parent in preorder positions.
+    pub fn parent_distance(&self) -> u32 {
+        self.dist
+    }
+
+    pub(crate) fn document() -> Self {
+        Self {
+            dist: 0,
+            name_id: 0,
+            id: 0,
+            meta: 0,
+            payload: [0; 15],
+        }
+    }
+
+    pub(crate) fn element(id: u64, dist: u32, name_id: u32, ns: u16) -> Self {
+        let mut node = Self {
+            dist,
+            name_id,
+            id,
+            meta: 1,
+            payload: [0; 15],
+        };
+        node.payload[6..8].copy_from_slice(&ns.to_le_bytes());
+        node
+    }
+
+    pub fn kind(&self) -> NodeKind {
+        NodeKind::Value(match self.meta & 7 {
+            0 => return NodeKind::Document,
+            1 => return NodeKind::Element(self.name_id),
+            2 => ValueKind::Text,
+            3 => ValueKind::Attribute(self.name_id),
+            4 => ValueKind::Comment,
+            5 => ValueKind::ProcessingInstruction(self.name_id),
+            _ => unreachable!("private node tag"),
+        })
+    }
+
+    /// Includes this record, its attributes and all nested records.
+    pub fn subtree_size(&self) -> u32 {
+        match self.kind() {
+            NodeKind::Value(_) => 1,
+            _ => u32::from_le_bytes(self.payload[..4].try_into().unwrap()),
+        }
+    }
+
+    pub(crate) fn set_size(&mut self, size: u32) {
+        self.payload[..4].copy_from_slice(&size.to_le_bytes());
+    }
+
+    pub fn attribute_count(&self) -> u16 {
+        if matches!(self.kind(), NodeKind::Element(_)) {
+            u16::from_le_bytes(self.payload[4..6].try_into().unwrap())
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn set_attribute_count(&mut self, count: u16) {
+        self.payload[4..6].copy_from_slice(&count.to_le_bytes());
+    }
+
+    pub fn namespace_id(&self) -> Option<u16> {
+        matches!(self.kind(), NodeKind::Element(_))
+            .then(|| u16::from_le_bytes(self.payload[6..8].try_into().unwrap()))
+    }
+
+    pub fn value(&self) -> Option<Value<'_>> {
+        if !matches!(self.kind(), NodeKind::Value(_)) {
+            return None;
+        }
+        Some(if self.meta & Self::INLINE != 0 {
+            let bytes = &self.payload[..usize::from(self.meta >> 4)];
+            Value::Inline(std::str::from_utf8(bytes).expect("constructed from str"))
+        } else {
+            Value::External {
+                offset: u64::from_le_bytes(self.payload[..8].try_into().unwrap()),
+                byte_len: u32::from_le_bytes(self.payload[8..12].try_into().unwrap()),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_limit_counts_utf8_bytes() {
+        for s in ["", "123456789012345", "1234567890123é"] {
+            let node = Node32::new(42, 2, ValueKind::Text, Value::Inline(s)).unwrap();
+            assert_eq!(node.value(), Some(Value::Inline(s)));
+            assert_eq!(node.kind(), NodeKind::Value(ValueKind::Text));
+            assert_eq!((node.id(), node.parent_distance()), (42, 2));
+        }
+        for s in ["1234567890123456", "12345678901234é"] {
+            assert!(Node32::new(42, 2, ValueKind::Text, Value::Inline(s)).is_none());
+        }
+    }
+
+    #[test]
+    fn external_spans_preserve_width_and_byte_order() {
+        let value = Value::External {
+            offset: 0x0807060504030201,
+            byte_len: 0x0c0b0a09,
+        };
+        for kind in [ValueKind::Comment, ValueKind::Attribute(u32::MAX)] {
+            let node = Node32::new(u64::MAX, 1, kind, value).unwrap();
+            assert_eq!(node.kind(), NodeKind::Value(kind));
+            assert_eq!(node.value(), Some(value));
+            assert_eq!(
+                &node.payload[..12],
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            );
+        }
+    }
+}
