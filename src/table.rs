@@ -115,6 +115,10 @@ impl Default for TableBuilder {
 }
 
 impl TableBuilder {
+    pub(crate) fn assign_id(&mut self, pre: usize, id: u64) {
+        self.nodes[pre].set_id(id);
+    }
+
     fn position(&self) -> Result<(usize, usize), BuildError> {
         let pre = self.nodes.len();
         if pre >= u32::MAX as usize {

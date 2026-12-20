@@ -12,3 +12,10 @@ xot = "0.31.2"
 thiserror = "2"
 xee-xpath = "0.1.5"
 memmap2 = "0.9.12"
+rustix = { version = "1.1", features = ["fs"] }
+sha2 = "0.10.9"
+uuid = { version = "1", features = ["v4"] }
+
+[[bench]]
+name = "workloads"
+harness = false

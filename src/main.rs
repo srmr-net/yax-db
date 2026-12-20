@@ -6,16 +6,29 @@ use std::{
     path::Path,
     process::ExitCode,
 };
-use yax_db::Document;
+use yax_db::{Document, Edit, Name, NewNode, NodeKind, NodeRef, ValueKind};
 
 const HELP: &str = "Usage:
   yax-db import <input.xml|-> <output.yax>
   yax-db query <input.yax> <xpath> [prefix=URI ...]
   yax-db export <input.yax> [output.xml|-]
+  yax-db nodes <input.yax>
+  yax-db edit <input.yax> --generation N <operation>
+
+Operations (references use UUID:ID from nodes):
+  value REF STRING
+  rename REF LOCAL [URI PREFIX]
+  delete REF
+  move REF PARENT [--before REF]
+  insert PARENT [--before REF] NODE
+  replace REF NODE
+NODE is xml XML, text STRING, attribute LOCAL STRING [URI PREFIX],
+comment STRING, or pi TARGET DATA. XML must contain one element.
+Edits are experimental. Recheck nodes before retrying a failed edit.
 
 Use - for standard input or output. Export defaults to stdout.
 Query prints one string value per result. Use =URI for a default namespace.
-Import and export replace existing output files.";
+Import requires a new destination. Export refuses to overwrite snapshots.";
 
 fn check_paths(input: &str, output: &str) -> io::Result<()> {
     if output == input
@@ -40,15 +53,30 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
                 check_paths(input, output)?;
                 Document::from_reader(BufReader::new(File::open(input)?))?
             };
-            doc.save(output)?;
+            doc.save_new(output)?;
+        }
+        [cmd, input] if cmd == "nodes" => list_nodes(&Document::open(input)?, &mut out)?,
+        [cmd, input, flag, generation, operation @ ..]
+            if cmd == "edit" && flag == "--generation" =>
+        {
+            let expected = decimal(generation, "generation")?;
+            let base = Document::open(input)?;
+            let actual = base.metadata().generation;
+            if actual != expected {
+                return Err(
+                    format!("generation conflict: expected {expected}, found {actual}").into(),
+                );
+            }
+            let next = apply_edit(&base, input, operation)?;
+            writeln!(out, "generation {}", next.metadata().generation)?;
         }
         [cmd, input, expr, bindings @ ..] if cmd == "query" => {
             let namespaces = bindings
                 .iter()
                 .map(|s| s.split_once('=').ok_or("expected prefix=URI"))
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut xpath = Document::open(input)?.xpath()?;
-            for item in xpath.query_with_namespaces(expr, &namespaces)? {
+            let doc = Document::open(input)?;
+            for item in doc.query_with_namespaces(expr, &namespaces)? {
                 writeln!(out, "{item}")?;
             }
         }
@@ -76,4 +104,134 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn list_nodes(doc: &Document, out: &mut impl Write) -> io::Result<()> {
+    let meta = doc.metadata();
+    writeln!(out, "generation\tref\tparent\tkind\tname\tvalue")?;
+    let reference = |pre| {
+        let r = doc.node_ref(pre).unwrap();
+        format!("{}:{}", r.database_uuid, r.node_id)
+    };
+    for (pre, node) in doc.table().records().iter().enumerate() {
+        let kind = match node.kind() {
+            NodeKind::Document => "document",
+            NodeKind::Element(_) => "element",
+            NodeKind::Value(ValueKind::Attribute(_)) => "attribute",
+            NodeKind::Value(ValueKind::Text) => "text",
+            NodeKind::Value(ValueKind::Comment) => "comment",
+            NodeKind::Value(ValueKind::ProcessingInstruction(_)) => "pi",
+        };
+        let parent = doc.table().parent(pre).map(reference).unwrap_or_default();
+        let name = match doc.name(pre) {
+            Some(n) if !n.uri.is_empty() => format!("Q{{{}}}{}", n.uri, n.local),
+            Some(n) => n.local.to_owned(),
+            None => String::new(),
+        };
+        writeln!(
+            out,
+            "{}\t{}\t{parent}\t{kind}\t{name:?}\t{:?}",
+            meta.generation,
+            reference(pre),
+            doc.value(pre).unwrap_or("")
+        )?;
+    }
+    Ok(())
+}
+
+type CliResult<T> = Result<T, Box<dyn Error>>;
+
+fn decimal(s: &str, field: &str) -> CliResult<u64> {
+    if s.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(n) = s.parse()
+    {
+        return Ok(n);
+    }
+    Err(format!("invalid {field}: expected an unsigned decimal integer").into())
+}
+
+fn reference(s: &str) -> CliResult<NodeRef> {
+    let (uuid, id) = s.split_once(':').ok_or("expected UUID:ID from nodes")?;
+    Ok(NodeRef {
+        database_uuid: uuid.parse()?,
+        node_id: decimal(id, "node ID")?,
+    })
+}
+
+fn anchor(args: &[String]) -> CliResult<(Option<NodeRef>, &[String])> {
+    match args {
+        [flag, id, rest @ ..] if flag == "--before" => Ok((Some(reference(id)?), rest)),
+        _ => Ok((None, args)),
+    }
+}
+
+fn name<'a>(local: &'a str, ns: &'a [String]) -> CliResult<Name<'a>> {
+    match ns {
+        [] => Ok(Name::unqualified(local)),
+        [uri, prefix] => Ok(Name { uri, prefix, local }),
+        _ => Err("expected LOCAL followed by optional URI and PREFIX".into()),
+    }
+}
+
+fn apply_edit(base: &Document, path: &str, args: &[String]) -> CliResult<Document> {
+    let [op, id, rest @ ..] = args else {
+        return Err(HELP.into());
+    };
+    let target = reference(id)?;
+    let source;
+    let edit = match (op.as_str(), rest) {
+        ("value", [value]) => Edit::Value(target, value),
+        ("rename", [local, ns @ ..]) => Edit::Rename(target, name(local, ns)?),
+        ("delete", []) => Edit::Delete(target),
+        ("move", [parent, tail @ ..]) => {
+            let (before, extra) = anchor(tail)?;
+            if !extra.is_empty() {
+                return Err(HELP.into());
+            }
+            Edit::Move {
+                target,
+                parent: reference(parent)?,
+                before,
+            }
+        }
+        ("insert" | "replace", tail) => {
+            let (before, spec) = if op == "insert" {
+                anchor(tail)?
+            } else {
+                (None, tail)
+            };
+            let node = match spec {
+                [kind, xml] if kind == "xml" => {
+                    source = Document::from_xml(xml)?;
+                    let records = source.table().records();
+                    if !matches!(records[1].kind(), NodeKind::Element(_))
+                        || records[1].subtree_size() as usize != records.len() - 1
+                    {
+                        return Err(
+                            "expected a single XML element without surrounding nodes".into()
+                        );
+                    }
+                    NewNode::Subtree(&source, source.node_ref(1).unwrap())
+                }
+                [kind, value] if kind == "text" => NewNode::Text(value),
+                [kind, value] if kind == "comment" => NewNode::Comment(value),
+                [kind, local, value, ns @ ..] if kind == "attribute" => {
+                    NewNode::Attribute(name(local, ns)?, value)
+                }
+                [kind, target, value] if kind == "pi" => NewNode::Instruction(target, value),
+                _ => return Err(HELP.into()),
+            };
+            if op == "insert" {
+                Edit::Insert {
+                    parent: target,
+                    before,
+                    node,
+                }
+            } else {
+                Edit::Replace(target, node)
+            }
+        }
+        _ => return Err(HELP.into()),
+    };
+    Ok(base.commit(path, &[edit])?)
 }

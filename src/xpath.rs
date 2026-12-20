@@ -33,9 +33,9 @@ fn bind(xot: &mut Xot, element: Node, name: Name<'_>) {
 }
 
 impl Document {
-    /// Evaluate a single expression. For repeated queries use [Document::xpath].
+    /// Evaluate a single expression. For repeated queries use [Document::queries].
     pub fn query(&self, expression: &str) -> Result<Vec<String>, QueryError> {
-        self.xpath()?.query(expression)
+        self.query_with_namespaces(expression, &[])
     }
 
     /// Build Xee's tree directly from preorder records, without XML serialization.

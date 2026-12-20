@@ -1,4 +1,4 @@
-# YAX-DB snapshot format v1
+# YAX-DB snapshot format
 
 A snapshot holds one document. Integers are unsigned and little-endian.
 All ranges are half-open. Sections follow each other without padding.
@@ -8,16 +8,20 @@ All ranges are half-open. Sections follow each other without padding.
 | Bytes | Field |
 | --- | --- |
 | 0..6 | ASCII YAXDB followed by NUL |
-| 6..8 | Version (u16, currently 1) |
+| 6..8 | Format marker (u16, must equal 2) |
 | 8..12 | Record count including the document (u32) |
 | 12..16 | Expanded name count (u32) |
 | 16..20 | Prefix occurrence count (u32) |
 | 20..28 | Blob byte length (u64) |
+| 28..44 | Database UUID in RFC byte order |
+| 44..52 | Generation (u64, at least 1) |
+| 52..60 | Next unallocated ID (u64) |
+| 60..64 | Four zero bytes |
 
 ## Records
 
 Each record occupies 32 bytes in preorder. Bytes 0..4 hold parent distance,
-4..8 name ID, 8..16 node ID (equal to PRE in v1), 16..17 metadata, and
+4..8 name ID, 8..16 node ID, 16..17 metadata, and
 17..32 payload. Unused fields and padding are zero.
 
 Metadata bits 0..3 select document (0), element (1), text (2), attribute
@@ -41,9 +45,23 @@ Strings in the first two sections use a u32 byte length followed by UTF-8.
 3. External values are concatenated in preorder, without length prefixes,
    gaps, or trailing bytes.
 
-Both readers scan records in preorder and compare each with its expected
-encoding. Validation keeps an ancestor stack instead of a second table.
-The mapped reader borrows records starting at byte 28. Each integer field
-uses a little-endian byte array so the 32-byte record has alignment one.
-The blob region remains in the same read-only mapping. Validation rejects invalid structure, spans, UTF-8, and unknown versions.
-There is no checksum. Changes that still encode valid data can go undetected.
+## Validation
+
+Records start at byte 64. Each integer field uses a little-endian byte
+array so records have alignment one. The mapped reader borrows the records
+and blob bytes directly. Validation uses an ancestor stack to check subtree
+boundaries and parent distances.
+
+The last 32 bytes are the raw SHA-256 digest over every preceding byte.
+They are excluded from the blob length. The digest detects accidental
+changes. It does not authenticate the file or prove its history.
+
+New databases use a random UUID v4, generation 1, and a next ID equal to
+the record count. Readers accept RFC-variant UUID versions 1 through 8.
+They verify the digest, header, exact section lengths and canonical records.
+Document ID 0 is reserved. All IDs must be unique and below the next ID.
+Gaps are valid, and the maximum u64 counter represents exhaustion.
+Both readers build the ID-to-PRE map during validation.
+
+See the [transaction design](transaction-design.md) for the planned
+allocation rules and commit protocol. Documents remain immutable.

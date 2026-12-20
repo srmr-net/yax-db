@@ -114,3 +114,168 @@ fn stdin_and_failures() {
         b"Rust\n"
     );
 }
+
+#[test]
+fn import_creates_checked_snapshot_and_protects_existing_files() {
+    let w = Workspace::new("snapshot");
+    fs::write(w.0.join("in.xml"), "<r><a>test</a></r>").unwrap();
+    w.run(&["import", "in.xml", "data.yax"]);
+    let bytes = fs::read(w.0.join("data.yax")).unwrap();
+    assert_eq!(&bytes[..8], b"YAXDB\0\x02\0");
+    assert_eq!(w.run(&["query", "data.yax", "/r/a"]), b"test\n");
+    for args in [
+        ["import", "in.xml", "data.yax"],
+        ["export", "data.yax", "other.yax"],
+    ] {
+        fs::write(w.0.join("other.yax"), &bytes).unwrap();
+        assert!(!w.cmd(&args).output().unwrap().status.success());
+        assert_eq!(fs::read(w.0.join("other.yax")).unwrap(), bytes);
+        assert_eq!(fs::read(w.0.join("data.yax")).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn competing_imports_publish_exactly_one_snapshot() {
+    let w = Workspace::new("race");
+    let lock = fs::File::create(w.0.join("shared.yax.lock")).unwrap();
+    lock.lock_shared().unwrap();
+    let start = |name: &str| {
+        fs::write(w.0.join(name), format!("<winner>{name}</winner>")).unwrap();
+        w.cmd(&["import", name, "shared.yax"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let a = start("a.xml");
+    let b = start("b.xml");
+    lock.unlock().unwrap();
+    let a = a.wait_with_output().unwrap();
+    let b = b.wait_with_output().unwrap();
+    assert_ne!(a.status.success(), b.status.success());
+    let winner = if a.status.success() { "a.xml" } else { "b.xml" };
+    assert_eq!(
+        w.run(&["query", "shared.yax", "/winner"]),
+        format!("{winner}\n").as_bytes()
+    );
+    assert!(w.0.join("shared.yax.lock").is_file());
+}
+
+#[test]
+fn stable_cli_edits_survive_reordering() {
+    let w = Workspace::new("stable");
+    fs::write(w.0.join("in.xml"), "<r><a>old</a><b/></r>").unwrap();
+    w.run(&["import", "in.xml", "db"]);
+    let listing = String::from_utf8(w.run(&["nodes", "db"])).unwrap();
+    let rows: Vec<_> = listing
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .collect();
+    assert_eq!(rows[3][0], "1");
+    assert_eq!(rows[3][2], rows[2][1]);
+    assert_eq!(&rows[3][3..], ["text", "\"\"", "\"old\""]);
+    let (root, a, text, b) = (rows[1][1], rows[2][1], rows[3][1], rows[4][1]);
+    let edit = |generation: u64, args: &[&str]| {
+        let expected = generation.to_string();
+        let mut cmd = vec!["edit", "db", "--generation", &expected];
+        cmd.extend_from_slice(args);
+        assert_eq!(
+            w.run(&cmd),
+            format!("generation {}\n", generation + 1).as_bytes()
+        );
+    };
+    edit(1, &["insert", root, "--before", a, "xml", "<first/>"]);
+    edit(2, &["value", text, "new"]);
+    edit(3, &["move", b, root, "--before", a]);
+    edit(4, &["rename", a, "item", "urn:t", "t"]);
+    edit(5, &["insert", a, "attribute", "key", "7"]);
+    edit(6, &["replace", b, "xml", "<c/>"]);
+    assert_eq!(
+        w.run(&["query", "db", "//t:item[@key='7']", "t=urn:t"]),
+        b"new\n"
+    );
+    edit(7, &["delete", a]);
+    assert_eq!(w.run(&["export", "db"]), b"<r><first/><c/></r>");
+    let after = String::from_utf8(w.run(&["nodes", "db"])).unwrap();
+    assert!(after.lines().skip(1).all(|line| line.starts_with("8\t")));
+    assert!(!after.contains(a));
+}
+
+#[test]
+fn invalid_cli_edits_leave_snapshot_unchanged() {
+    let w = Workspace::new("conflicts");
+    fs::write(w.0.join("in.xml"), "<r><a/></r>").unwrap();
+    for path in ["one", "two"] {
+        w.run(&["import", "in.xml", path]);
+    }
+    let get = |db: &str| {
+        String::from_utf8(w.run(&["nodes", db]))
+            .unwrap()
+            .lines()
+            .nth(3)
+            .unwrap()
+            .split('\t')
+            .nth(1)
+            .unwrap()
+            .to_string()
+    };
+    let id = get("one");
+    let foreign = get("two");
+    w.run(&["edit", "one", "--generation", "1", "rename", &id, "b"]);
+    let original = fs::read(w.0.join("one")).unwrap();
+    for args in [
+        vec!["delete", &id],
+        vec!["--generation", "1", "delete", &id],
+        vec!["--generation", "3", "delete", &id],
+        vec!["--generation", "bad", "delete", &id],
+        vec!["--generation", "2", "delete", "2"],
+        vec!["--generation", "2", "delete", &foreign],
+        vec!["--generation", "2", "move", &id, &foreign],
+        vec![
+            "--generation",
+            "2",
+            "insert",
+            &id,
+            "--before",
+            &foreign,
+            "text",
+            "x",
+        ],
+        vec!["--generation", "2", "replace", &id, "xml", "<!--x--><a/>"],
+        vec!["--generation", "2", "delete", &id, "extra"],
+    ] {
+        let output = w.cmd(&["edit", "one"]).args(&args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(fs::read(w.0.join("one")).unwrap(), original);
+    }
+}
+
+#[test]
+fn competing_cli_edits_advance_generation_once() {
+    let w = Workspace::new("edit-race");
+    let base = Document::from_xml("<r>old</r>").unwrap();
+    let path = w.0.join("db");
+    base.save_new(&path).unwrap();
+    let target = base.node_ref(2).unwrap();
+    let id = format!("{}:{}", target.database_uuid, target.node_id);
+    let children = ["left", "right"].map(|value| {
+        w.cmd(&["edit", "db", "--generation", "1", "value", &id, value])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let results = children.map(|child| child.wait_with_output().unwrap());
+    assert_eq!(results.iter().filter(|o| o.status.success()).count(), 1);
+    let live = Document::open(path).unwrap();
+    assert_eq!(live.metadata().generation, 2);
+    assert_eq!(
+        live.value(live.resolve(target).unwrap()),
+        Some(if results[0].status.success() {
+            "left"
+        } else {
+            "right"
+        })
+    );
+}

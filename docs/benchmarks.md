@@ -1,0 +1,127 @@
+# XML workload benchmarks
+
+Run `cargo bench --locked --bench workloads` from the repository root.
+Set `YAX_BENCH_ROWS=1000` for a smaller run. The benchmark generates the
+XML in memory and removes its temporary snapshots. No downloads or input
+files are required once the Cargo dependencies are installed.
+
+## Method
+
+Both fixtures contain 10,000 sibling `item` elements with sequential
+zero-based IDs. They hold the same number of items, with different input
+sizes and record counts.
+
+- **Text** gives each item one ID attribute and one text node. Every fourth
+  value is short. The rest repeat a UTF-8 sentence with escaped XML four times.
+- **Attributes** gives each empty item eight attributes. Seven fit inline
+  and one holds a 20-byte timestamp.
+
+Each timing is the median of nine samples after one untimed warm-up.
+The harness checks record counts and query results outside the timer.
+
+- **Import** times `Document::from_xml` on a resident UTF-8 string. It excludes
+  fixture generation, filesystem I/O, snapshot writing, and document disposal.
+  MiB/s uses the original XML byte count divided by 1,048,576 and elapsed seconds.
+- **Bytes per node** divides the complete snapshot size by the number of
+  records, including the document and root. It includes names, headers, and
+  external values. This metric measures disk space, not process memory.
+- **Inline hit rate** counts inline values divided by all inline and external
+  values. Structural nodes are excluded.
+- **Lookup** evaluates `/items/item[@id='5000']/@id` for the default size.
+  The ID tracks the midpoint when the size changes. Fresh Xee calls use
+  `Document::xpath` and include building and dropping the Xee tree. Reused
+  calls share a single `XPath` session. Both include expression compilation,
+  execution, and string conversion. **Count** runs `count(/items/item)` in
+  the reused session. Snapshot open time is excluded.
+
+## Local baseline
+
+Optimized Cargo bench profile, Rust 1.100.1, Intel Core i3-8100 at 3.60 GHz.
+These are measurements from one machine and fixture mix. Use the same
+row count and machine when comparing changes.
+
+| Metric | Text-heavy | Attribute-heavy |
+| --- | ---: | ---: |
+| Input XML bytes | 2,686,405 | 1,226,795 |
+| Nodes | 30,002 | 90,002 |
+| Snapshot bytes | 3,090,195 | 3,080,287 |
+| Snapshot bytes/node | 103.00 | 34.22 |
+| Inline values | 12,500 / 20,000 | 70,000 / 80,000 |
+| Inline hit rate | 62.50% | 87.50% |
+| Import time | 20.729 ms | 28.804 ms |
+| Import MiB/s | 123.59 | 40.62 |
+| Import nodes/s | 1,447,344 | 3,124,649 |
+| Xee fresh lookup | 19.186 ms | 38.392 ms |
+| Xee reused lookup | 12.657 ms | 17.520 ms |
+| Xee reused count | 4.529 ms | 4.995 ms |
+
+The attribute fixture produces three times as many records from less than
+half the input bytes. This explains why its throughput ranks higher in
+nodes/s and lower in MiB/s. Its snapshot averages just over 32 bytes per
+node because only timestamps spill into the blob store. Reusing the Xee
+tree reduced median lookup latency by 34% for text and 54% for attributes.
+
+## Name index versus sequential scans
+
+The same benchmark command runs the comparison below. Both paths resolve
+the expanded name through the dictionary and collect matching preorder
+positions into a fresh vector. The harness compares every position in order
+before timing. It batches calls to reduce timer overhead and reports the
+median per-call time across nine batches. These measurements include result
+allocation and disposal. They exclude index construction and XPath.
+
+| Fixture | Lookup | Matches | Scan (µs) | Indexed (µs) |
+| --- | --- | ---: | ---: | ---: |
+| Text | Element `item` | 10,000 | 94.692 | 2.333 |
+| Text | Attribute `id` | 10,000 | 118.006 | 2.313 |
+| Text | Element `items` | 1 | 81.135 | 0.056 |
+| Text | Attribute `item` | 0 | 81.337 | 0.045 |
+| Attributes | Element `item` | 10,000 | 427.818 | 2.358 |
+| Attributes | Attribute `id` | 10,000 | 358.267 | 2.405 |
+| Attributes | Element `items` | 1 | 319.272 | 0.057 |
+| Attributes | Attribute `item` | 0 | 442.592 | 0.045 |
+
+Index construction took **75.38 µs** for 30,002 text-heavy records and
+**505.27 µs** for 90,002 attribute-heavy records. On the attribute fixture,
+a single scan for `item` was cheaper than building the index. Two such
+lookups covered the build cost. For the zero-match case, `item` exists
+only as an element. A name absent from the dictionary altogether lets
+both implementations return immediately.
+
+## Native XPath versus Xee before attribute value indexing
+
+Same-run medians in milliseconds for 10,000 items per fixture. The lookup
+is `/items/item[@id='5000']/@id` and the count is `count(/items/item)`.
+Fresh native calls include building the index. Reused sessions retain
+the index or Xee tree. Both paths check the returned values.
+
+| Fixture | Query | Native (ms) | Xee (ms) |
+| --- | --- | ---: | ---: |
+| Text | Xee fresh lookup | 0.312 | 18.573 |
+| Text | Xee reused lookup | 0.233 | 12.542 |
+| Text | Xee reused count | 0.033 | 4.667 |
+| Attributes | Xee fresh lookup | 0.816 | 37.493 |
+| Attributes | Xee reused lookup | 0.338 | 16.989 |
+| Attributes | Xee reused count | 0.043 | 4.819 |
+
+This baseline used the name index to find candidate elements and checked
+their attributes individually.
+
+## Attribute value index
+
+The harness now separates the one-shot scan, the first query in a new
+session, and a repeated lookup on a populated index. These are timings
+for the same midpoint ID query on 10,000 items, including XPath parsing
+and string conversion. All times below are in microseconds.
+
+| Fixture | One-shot | First indexed | Reused before | Reused now |
+| --- | ---: | ---: | ---: | ---: |
+| Text | 183 | 745 | 237 | 0.580 |
+| Attributes | 371 | 970 | 338 | 0.616 |
+
+The first indexed call builds both indexes. The one-shot call builds
+only the name index. Reused timings after indexing are medians of nine
+batches of 1,000 calls each, including result disposal. The before column
+comes from a separate pre-change run with individual calls. The speedup
+also includes reading the selected element’s attributes directly for
+the final `/@id` step. Common values with many matches will cost more.

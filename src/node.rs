@@ -86,6 +86,10 @@ impl Node32 {
         bytes
     }
 
+    pub(crate) fn set_id(&mut self, id: u64) {
+        self.id = id.to_le_bytes();
+    }
+
     pub fn id(&self) -> u64 {
         u64::from_le_bytes(self.id)
     }

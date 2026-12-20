@@ -37,7 +37,7 @@ impl std::error::Error for ImportError {}
 
 use ImportError::Invalid;
 
-const MAX_DEPTH: usize = 1024;
+pub(crate) const MAX_DEPTH: usize = 1024;
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 pub(crate) fn valid_chars(s: &str) -> Result<(), ImportError> {

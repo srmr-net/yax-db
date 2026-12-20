@@ -120,6 +120,7 @@ struct Storage {
 /// Owns the dictionaries and external values referenced by one node table.
 #[derive(Debug)]
 pub struct Document {
+    identity: snapshot::Identity,
     table: NodeTable,
     storage: Storage,
 }
@@ -241,10 +242,14 @@ impl DocumentBuilder {
     }
 
     pub fn finish(self) -> Result<Document, BuildError> {
+        let table = self.table.finish()?;
         Ok(Document {
-            table: self.table.finish()?,
+            identity: snapshot::Identity::new(&table),
+            table,
             storage: self.storage,
         })
     }
 }
 pub(crate) mod snapshot;
+
+pub(crate) mod batch;

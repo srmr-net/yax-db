@@ -1,11 +1,116 @@
 use super::{BlobStore, Document, NameDictionary, Storage};
 use crate::{BuildError, Node32, NodeTable, Value, ValueKind};
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use uuid::Uuid;
 
-const MAGIC: &[u8; 8] = b"YAXDB\0\x01\0";
+mod managed;
+pub(crate) use managed::write_atomic;
+pub use managed::{CommitError, OutcomeUnknown};
+
+const MAGIC: &[u8; 8] = b"YAXDB\0\x02\0";
+const HEADER_LEN: usize = 64;
+const DIGEST_LEN: usize = 32;
+
+/// Persistent identity and allocation state for one snapshot generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotMetadata {
+    pub database_uuid: Uuid,
+    pub generation: u64,
+    pub next_id: u64,
+}
+
+/// A persistent node reference scoped to one database lineage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeRef {
+    pub database_uuid: Uuid,
+    pub node_id: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct Identity {
+    pub(super) metadata: SnapshotMetadata,
+    pub(super) positions: HashMap<u64, u32>,
+}
+
+impl Identity {
+    pub(super) fn new(table: &NodeTable) -> Self {
+        let records = table.records();
+        Self {
+            metadata: SnapshotMetadata {
+                database_uuid: Uuid::new_v4(),
+                generation: 1,
+                next_id: records.len() as u64,
+            },
+            positions: records
+                .iter()
+                .enumerate()
+                .map(|(pre, node)| (node.id(), pre as u32))
+                .collect(),
+        }
+    }
+}
+
+struct DigestWriter<'a, W> {
+    out: &'a mut W,
+    hash: Sha256,
+}
+
+impl<W: Write> Write for DigestWriter<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl Document {
+    pub fn metadata(&self) -> SnapshotMetadata {
+        self.identity.metadata
+    }
+
+    /// Resolve a local ID to its current preorder position.
+    pub fn pre_by_id(&self, id: u64) -> Option<usize> {
+        self.identity.positions.get(&id).map(|&p| p as usize)
+    }
+
+    pub fn node_ref(&self, pre: usize) -> Option<NodeRef> {
+        Some(NodeRef {
+            database_uuid: self.metadata().database_uuid,
+            node_id: self.table.records().get(pre)?.id(),
+        })
+    }
+
+    /// Foreign databases and missing nodes return None.
+    pub fn resolve(&self, reference: NodeRef) -> Option<usize> {
+        if reference.database_uuid != self.metadata().database_uuid {
+            return None;
+        }
+        self.pre_by_id(reference.node_id)
+    }
+
+    /// Create a snapshot without replacing an existing destination.
+    pub fn save_new(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        managed::save(self, path.as_ref(), true)
+    }
+
+    fn write_snapshot(&self, out: &mut impl Write) -> io::Result<[u8; 32]> {
+        let mut writer = DigestWriter {
+            out,
+            hash: Sha256::new(),
+        };
+        self.write_body(&mut writer)?;
+        let digest = writer.hash.finalize();
+        out.write_all(&digest)?;
+        Ok(digest.into())
+    }
+}
 
 fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -28,54 +133,14 @@ fn put_string(out: &mut impl Write, s: &str) -> io::Result<()> {
     out.write_all(s.as_bytes())
 }
 
-pub(crate) fn write_atomic(
-    path: &Path,
-    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
-) -> io::Result<()> {
-    static NEXT_TEMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    if path.file_name().is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a file name",
-        ));
-    }
-    let mut temp = path.to_owned();
-    let file = loop {
-        temp.set_file_name(format!(
-            ".yax-{}-{}.tmp",
-            std::process::id(),
-            NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        if temp == path {
-            continue;
-        }
-        match File::create_new(&temp) {
-            Ok(file) => break file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
-    let result = (|| {
-        let mut writer = BufWriter::new(file);
-        write(&mut writer)?;
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-        drop(writer);
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
-
 impl Document {
-    /// Write a complete snapshot, replacing the destination only after syncing the file.
+    /// Save a new snapshot or refresh an identical copy. Reject stale or unrelated data.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        write_atomic(path.as_ref(), |out| self.write_snapshot(out))
+        managed::save(self, path.as_ref(), false)
     }
 
-    fn write_snapshot(&self, out: &mut impl Write) -> io::Result<()> {
+    fn write_body(&self, out: &mut impl Write) -> io::Result<()> {
+        let meta = self.metadata();
         let records = self.table.records();
         let storage = &self.storage;
         out.write_all(MAGIC)?;
@@ -83,6 +148,10 @@ impl Document {
         put_count(out, storage.names.names.len())?;
         put_count(out, storage.prefixes.len())?;
         out.write_all(&(self.blob_bytes().len() as u64).to_le_bytes())?;
+        out.write_all(meta.database_uuid.as_bytes())?;
+        out.write_all(&meta.generation.to_le_bytes())?;
+        out.write_all(&meta.next_id.to_le_bytes())?;
+        out.write_all(&[0; 4])?;
         for record in records {
             out.write_all(&record.encode())?;
         }
@@ -99,22 +168,26 @@ impl Document {
         out.write_all(self.blob_bytes())
     }
 
-    /// Read and validate a version 1 snapshot before exposing any records.
+    /// Read and validate a snapshot before exposing any records.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::decode(&fs::read(path)?)
+        let mut pinned = managed::pin(path.as_ref())?;
+        let mut data = Vec::new();
+        pinned.file.read_to_end(&mut data)?;
+        pinned.validated(Self::decode(&data)?)
     }
 
     fn decode(data: &[u8]) -> io::Result<Self> {
         let Parsed {
+            identity,
             mut storage,
             records,
             blobs,
         } = Parsed::read(data)?;
         storage.blobs = BlobStore(blobs.to_owned());
-        Self::checked(NodeTable::owned(records.to_vec()), storage)
+        Self::checked(NodeTable::owned(records.to_vec()), storage, identity)
     }
 
-    /// Map a v1 snapshot read-only. Records and blob bytes stay file-backed.
+    /// Map a snapshot read-only. Records and blob bytes stay file-backed.
     /// Use [Document::open] if other writers may modify the file in place.
     ///
     /// # Safety
@@ -123,31 +196,36 @@ impl Document {
     /// Replacing the path with a new file via [Document::save] is permitted.
     #[allow(unsafe_code)]
     pub unsafe fn open_mapped(path: impl AsRef<Path>) -> io::Result<Self> {
-        let file = File::open(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(invalid("expected a regular file"));
-        }
+        let pinned = managed::pin(path.as_ref())?;
         // SAFETY: the caller guarantees immutable file contents for the map's lifetime.
-        let map = unsafe { memmap2::Mmap::map(&file)? };
+        let map = unsafe { memmap2::Mmap::map(&pinned.file)? };
         let Parsed {
+            identity,
             storage,
             records,
             blobs,
         } = Parsed::read(&map)?;
         let count = records.len();
-        let blob_start = map.len() - blobs.len();
-        Self::checked(
+        let blob_end = map.len() - DIGEST_LEN;
+        let blob_start = blob_end - blobs.len();
+        pinned.validated(Self::checked(
             NodeTable::mapped(Mapping {
                 map,
                 count,
+                blob_end,
                 blob_start,
             }),
             storage,
-        )
+            identity,
+        )?)
     }
 
-    fn checked(table: NodeTable, storage: Storage) -> io::Result<Self> {
-        let doc = Self { table, storage };
+    fn checked(table: NodeTable, storage: Storage, identity: Identity) -> io::Result<Self> {
+        let doc = Self {
+            table,
+            storage,
+            identity,
+        };
         for &pre in doc.storage.prefixes.keys() {
             if !doc.name(pre).is_some_and(|n| !n.uri.is_empty()) {
                 return Err(invalid("prefix without namespace"));
@@ -161,19 +239,21 @@ impl Document {
 pub(crate) struct Mapping {
     map: memmap2::Mmap,
     count: usize,
+    blob_end: usize,
     blob_start: usize,
 }
 
 impl Mapping {
     pub(crate) fn records(&self) -> &[Node32] {
-        Node32::validated_records(&self.map[28..].as_chunks::<32>().0[..self.count])
+        Node32::validated_records(&self.map[HEADER_LEN..].as_chunks::<32>().0[..self.count])
     }
     pub(crate) fn blobs(&self) -> &[u8] {
-        &self.map[self.blob_start..]
+        &self.map[self.blob_start..self.blob_end]
     }
 }
 
 struct Parsed<'a> {
+    identity: Identity,
     storage: Storage,
     records: &'a [Node32],
     blobs: &'a str,
@@ -181,21 +261,47 @@ struct Parsed<'a> {
 
 impl<'a> Parsed<'a> {
     fn read(data: &'a [u8]) -> io::Result<Self> {
-        let mut input = Input(data);
-        if input.take(8)? != MAGIC {
+        if !data.starts_with(MAGIC) {
             return Err(invalid("unknown snapshot format or version"));
         }
+        if data.len() < HEADER_LEN + DIGEST_LEN {
+            return Err(invalid("truncated snapshot"));
+        }
+        let (body, digest) = data.split_at(data.len() - DIGEST_LEN);
+        if &Sha256::digest(body)[..] != digest {
+            return Err(invalid("snapshot SHA-256 mismatch"));
+        }
+        let mut input = Input(&body[MAGIC.len()..]);
         let count = input.u32()? as usize;
         let names = input.u32()?;
         let prefixes = input.u32()?;
         let blob_len =
             usize::try_from(input.u64()?).map_err(|_| invalid("blob length overflow"))?;
+        let mut storage = Storage::default();
+        let database_uuid = Uuid::from_bytes(input.take(16)?.try_into().unwrap());
+        let generation = input.u64()?;
+        let next_id = input.u64()?;
+        if database_uuid.get_variant() != uuid::Variant::RFC4122
+            || !(1..=8).contains(&database_uuid.get_version_num())
+            || generation == 0
+            || next_id < count as u64
+            || input.take(4)? != [0; 4]
+        {
+            return Err(invalid("invalid snapshot metadata"));
+        }
+        let mut identity = Identity {
+            metadata: SnapshotMetadata {
+                database_uuid,
+                generation,
+                next_id,
+            },
+            positions: HashMap::new(),
+        };
         let raw = input.take(
             count
                 .checked_mul(32)
                 .ok_or_else(|| invalid("table length overflow"))?,
         )?;
-        let mut storage = Storage::default();
         for index in 0..names {
             let (id, _) = storage
                 .names
@@ -221,8 +327,9 @@ impl<'a> Parsed<'a> {
         }
         let blobs = utf8(blobs)?;
         let records = raw.as_chunks::<32>().0;
-        validate(records, &storage.names, blobs)?;
+        validate(records, &storage.names, blobs, &mut identity)?;
         Ok(Self {
+            identity,
             storage,
             records: Node32::validated_records(records),
             blobs,
@@ -254,14 +361,20 @@ impl<'a> Input<'a> {
     }
 }
 
-// Validate canonical bytes in one pass, keeping only the ancestor stack.
-fn validate(records: &[[u8; 32]], names: &NameDictionary, blobs: &str) -> io::Result<()> {
+// Validate canonical bytes in one pass, collecting the ID map as we go.
+fn validate(
+    records: &[[u8; 32]],
+    names: &NameDictionary,
+    blobs: &str,
+    ids: &mut Identity,
+) -> io::Result<()> {
     let count = records.len();
     let mut document = Node32::document();
     document.set_size(count as u32);
     if records.first() != Some(&document.encode()) {
         return Err(invalid("invalid document record"));
     }
+    ids.positions.insert(0, 0);
     // (parent PRE, exclusive subtree end, first non-attribute position)
     let mut stack = vec![(0, count, 1)];
     let mut has_root = false;
@@ -273,6 +386,10 @@ fn validate(records: &[[u8; 32]], names: &NameDictionary, blobs: &str) -> io::Re
         let &(parent, limit, children) = stack.last().ok_or_else(|| invalid("missing parent"))?;
         let distance = (pre - parent) as u32;
         let id = Input(&bytes[4..8]).u32()?;
+        let node_id = Input(&bytes[8..16]).u64()?;
+        if node_id >= ids.metadata.next_id || ids.positions.insert(node_id, pre as u32).is_some() {
+            return Err(invalid("duplicate or unallocated node ID"));
+        }
         let meta = bytes[16];
         if (meta & 7 == 3) != (pre < children) {
             return Err(invalid("attribute count or position mismatch"));
@@ -293,8 +410,7 @@ fn validate(records: &[[u8; 32]], names: &NameDictionary, blobs: &str) -> io::Re
                 if size <= attrs as usize || size > limit - pre {
                     return Err(invalid("invalid subtree size"));
                 }
-                let mut element =
-                    Node32::element(pre as u64, distance, id, names.namespaces[uri].id);
+                let mut element = Node32::element(node_id, distance, id, names.namespaces[uri].id);
                 element.set_size(size as u32);
                 element.set_attribute_count(attrs);
                 if element.encode() != *bytes {
@@ -332,8 +448,8 @@ fn validate(records: &[[u8; 32]], names: &NameDictionary, blobs: &str) -> io::Re
             blob_end += u64::from(byte_len);
             Value::External { offset, byte_len }
         };
-        let expected = Node32::new(pre as u64, distance, kind, value)
-            .ok_or_else(|| invalid("invalid value"))?;
+        let expected =
+            Node32::new(node_id, distance, kind, value).ok_or_else(|| invalid("invalid value"))?;
         if expected.encode() != *bytes {
             return Err(invalid("inconsistent value"));
         }
@@ -371,7 +487,7 @@ mod tests {
     #[test]
     fn reject_corrupt_fields() {
         let data = snapshot("<r a='x'>more than 15 bytes</r>");
-        let root = 28 + 32;
+        let root = HEADER_LEN + 32;
         let attr = root + 32;
         let text = attr + 32;
         for index in [
@@ -381,7 +497,7 @@ mod tests {
             12,
             16,
             20,
-            28,
+            HEADER_LEN,
             root,
             root + 4,
             root + 8,

@@ -25,7 +25,62 @@ return `Rust` for `/books/book/text()` in an integration test.
 
 ## 3. Measure and extend
 
-- [ ] Benchmark import throughput, bytes per node, inline hit rate, and query latency on text-heavy and attribute-heavy XML.
-- [ ] Compare name indexes with sequential scans and verify identical results.
-- [ ] Extend path queries with descendants, attributes, and predicates.
-- [ ] Design stable ID allocation, atomic updates, and recovery before enabling edits.
+- [x] Benchmark import throughput, bytes per node, inline hit rate, and query latency on text-heavy and attribute-heavy XML.
+- [x] Compare name indexes with sequential scans and verify identical results.
+- [x] Extend path queries with descendants, attributes, and predicates.
+- [x] Index exact attribute values lazily for reusable XPath sessions.
+- [x] Design [stable IDs, atomic updates, and recovery](docs/transaction-design.md).
+
+## 4. Prepare writable snapshots
+
+- [x] Add snapshot integrity checks and stable ID resolution.
+- [x] Implement [private batch validation and snapshot rebuilding](docs/transaction-design.md#private-batch-preparation) with stable IDs.
+- [x] Add shared reader locks, exclusive writer locks, conflict checks, and durable replacement.
+- [x] Test process death during creation and replacement and clean up abandoned candidates.
+- [x] Exercise automated recovery gates on Btrfs, including both readers, model-based edits, writer races and I/O failures.
+- [x] Expose experimental Rust batch commits with typed errors.
+- [x] Add CLI edit commands using stable references and explicit base generations.
+
+## 5. Build a shared native XPath 3.1 and XQuery 3.1 engine
+
+Follow the [query engine design](docs/query-engine.md). Keep Xee as a
+fallback for unsupported standalone XPath expressions during migration.
+
+### Shared foundations
+
+- [ ] Define XDM sequences, atomic types, stored and constructed node identity, and typed results. Preserve the string query API.
+- [ ] Build a shared lexer, expression parser and AST with language-specific entry points and source diagnostics.
+- [ ] Implement static and dynamic contexts, variable bindings, focus and type conversions.
+- [ ] Set up W3C QT3 conformance and differential tests. Track unsupported features and skipped cases.
+
+### Native XPath
+
+- [ ] Port the existing native fast path and indexes to the shared evaluator.
+- [ ] Implement axes, node tests, wildcards, namespaces and predicates. Test ordering and duplicate removal.
+- [ ] Add sequence operations, arithmetic, comparisons, conditionals and core functions.
+
+### XQuery
+
+- [ ] Support direct XML constructors with enclosed expressions.
+- [ ] Implement nested FLWOR expressions with positional variables, filtering, ordering and grouping.
+- [ ] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
+- [ ] Add user-defined functions, modules, imports, aggregation, higher-order functions, maps and arrays.
+- [ ] Integrate the XQuery Update Facility with atomic edit batches.
+
+### Optimize and retire the runtime fallback
+
+- [ ] Add logical and physical plans, predicate pushdown and index selection. Compare optimized results with scans.
+- [ ] Introduce lazy sequences and compiled plan caching. Add CLI commands to explain plans and profile execution.
+- [ ] Benchmark cold and reused queries, allocations and peak memory against Xee.
+- [ ] Verify public API compatibility and conformance coverage without fallback. Move Xee to test-only use once the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria) are met.
+
+## 6. Longer-term milestones
+
+- [ ] Support multiple documents per database.
+- [ ] Apply incremental updates without rebuilding the entire snapshot.
+- [ ] Add full-text indexing and search.
+- [ ] Design a client/server protocol with concurrent sessions.
+
+## Deferred verification
+
+- [ ] Verify [power-loss recovery](docs/transaction-design.md#release-gates) on isolated hardware before declaring edits production-ready.

@@ -17,7 +17,8 @@ cargo run -- export books.yax books.xml
 
 The query prints `Rust`. Use `cargo run -- import input.xml books.yax` to
 read a file. Omit the export destination or use `-` to write to stdout.
-Import and export replace existing destination files on success.
+Import requires a new destination. Export can replace an existing XML file
+and refuses to overwrite a detected snapshot.
 
 Quote XPath expressions to protect them from the shell. Pass namespace
 bindings after the expression, for example
@@ -30,6 +31,43 @@ values, and document order. It reconstructs namespace declarations and
 escapes text. Original quoting, CDATA boundaries, unused namespace
 declarations, and the XML declaration are not retained. In Rust, use
 `doc.write_xml(writer)` or `doc.export_xml(path)`.
+
+### Experimental CLI edits
+
+Run `yax-db nodes books.yax` to list the generation, stable reference,
+parent reference, kind, name and value in tab-separated columns. Names
+and values are quoted and escaped. Each reference combines the database
+UUID and decimal node ID. Copy the reference and generation from the same
+listing. References remain valid across reordering until the node is retired.
+
+For the freshly imported example above, select its only text node and
+change its value. Run these commands from the repository root.
+
+```sh
+cargo run -- nodes books.yax > books.tsv
+ref=$(awk -F '\t' '$4 == "text" { print $2; exit }' books.tsv)
+cargo run -- edit books.yax --generation 1 value "$ref" "Learning Rust"
+```
+
+Use `yax-db edit FILE --generation N` followed by one operation.
+
+| Operation | Effect |
+| --- | --- |
+| `value REF STRING` | Change a value node. |
+| `rename REF LOCAL [URI PREFIX]` | Change a name. |
+| `delete REF` | Remove the selected node and its descendants. |
+| `move REF PARENT [--before REF]` | Move a subtree, preserving IDs. |
+| `insert PARENT [--before REF] NODE` | Add a node. Omit the anchor to append. |
+| `replace REF NODE` | Retire the target and allocate fresh IDs. |
+
+Use `xml '<book/>'`, `text STRING`, `attribute LOCAL STRING [URI PREFIX]`,
+`comment STRING` or `pi TARGET DATA` for NODE. XML accepts one element
+with its descendants. Quote each argument containing spaces.
+
+Success prints the new generation. A stale generation or foreign reference
+fails without applying the edit. If another writer wins, inspect the latest
+listing before rebuilding the command. If the outcome is uncertain, verify
+the live document before retrying. Physical power-loss testing is deferred.
 
 ## Import XML
 
@@ -74,16 +112,70 @@ assert_eq!(saved.query("/books/book/text()")?, ["Rust"]);
 ```
 
 Each [snapshot](docs/snapshot-format.md) contains one complete document.
-Saving syncs a temporary file in the same directory and renames it over
-the destination. `Document::open` reads the file and copies validated records and blobs
-into memory. Version 1 has no transactions, locking, or crash recovery.
+`save_new()` and CLI import require a new destination. `save()` creates
+a file or refreshes an identical snapshot. It rejects stale generations,
+unrelated databases, and different contents. `Document::open` validates
+the snapshot and copies its records and blobs into memory.
+
+### Locking and durability
+
+Physical power-loss testing is deferred. Treat edits as experimental. Process termination tests exercise recovery while the OS and its
+caches remain running. Durability requires the filesystem and device to
+honor flushes and preserve atomic replacement across a crash.
+
+Use a local Linux filesystem with advisory locks, atomic rename including
+no-replace, and file and directory sync. Keep the database directory
+under the control of cooperating processes. Use one path per database.
+Final-component symlinks, hard-linked files, names ending in `.lock`,
+and names starting with `.yax-tmp-` are rejected.
+
+YAX-DB creates a persistent, empty sibling file such as `books.yax.lock`.
+**Do not delete or replace it.** The first open needs permission to create
+the lock file if absent. Readers take a shared lock until they open the
+snapshot inode. A writer holds an exclusive lock through publication.
+Existing readers continue to see their original snapshot. XML file exports
+also lock their destination and leave a sibling lock file.
+
+Snapshot writes use a private temporary file in the same directory, sync
+and validate it, rename it atomically, then sync the directory. New files
+use owner-only permissions. If publication is uncertain, inspect the
+`OutcomeUnknown` inside `io::Error::get_ref()` and reconcile its generation
+and digest against the live file before retrying.
+
+After a writer dies, reopening a valid snapshot can remove its abandoned
+candidate under an exclusive lock. Contention defers cleanup. If first
+creation was interrupted before rename, retry creation explicitly. Recovery
+never promotes a temporary file or sweeps unrelated files.
+
+### Stable references
+
+Each newly built document receives a fresh UUID and generation 1. Saving
+and reopening preserves both, so references work across snapshots of the
+same document. An independent XML import receives a different UUID.
+
+```rust,no_run
+use yax_db::Document;
+
+let doc = Document::from_xml("<books><book>Rust</book></books>")?;
+let reference = doc.node_ref(2).unwrap();
+doc.save_new("library.yax")?;
+let saved = Document::open("library.yax")?;
+assert_eq!(saved.metadata(), doc.metadata());
+assert_eq!(saved.resolve(reference), Some(2));
+assert_eq!(saved.pre_by_id(reference.node_id), Some(2));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Use `resolve` for persistent references. It returns `None` for missing IDs
+and foreign UUIDs. Use `pre_by_id` only for IDs local to the current database.
 
 ### Read-only memory mapping
 
 Use `Document::open_mapped` for immutable snapshots. It returns a regular
 `Document` with file-backed records and blob bytes. Opening still scans the
 whole snapshot for validation and allocates the name and prefix dictionaries.
-XPath evaluation still creates a separate Xee tree.
+The reader also verifies SHA-256 and builds an in-memory ID-to-PRE map.
+Only XPath expressions outside the native subset require a separate Xee tree.
 
 ```rust,no_run
 use yax_db::Document;
@@ -100,6 +192,34 @@ writes through other paths or existing file handles. Saving a new snapshot
 by rename leaves existing readers on the previous version. Use the safe
 `Document::open` when you cannot guarantee immutability.
 
+## Find elements and attributes by name
+
+```rust
+use yax_db::{Document, NameKind};
+
+let doc = Document::from_xml("<books><book id='7'/><book id='8'/></books>")?;
+let index = doc.name_index();
+assert!(index.lookup_attribute_value("", "id", "7").eq([3]));
+let ids = index.lookup(NameKind::Attribute, "", "id");
+assert_eq!(ids.filter_map(|pre| doc.value(pre)).collect::<Vec<_>>(), ["7", "8"]);
+assert!(doc.scan_name(NameKind::Element, "", "book").eq([2, 4]));
+# Ok::<(), yax_db::ImportError>(())
+```
+
+For repeated lookups, build the index once and reuse it. Both methods
+return preorder positions and match the namespace URI and local name.
+Use an empty URI for unqualified names. The index stores one 32-bit
+position per element or attribute plus list overhead. It is built in
+memory on demand, including for mapped documents. The snapshot format is unchanged.
+
+### Attribute values
+
+`index.lookup_attribute_value(uri, local, value)` returns attribute positions
+in document order. Use `doc.table().parent(pre)` to find the owning element.
+The first lookup for each expanded attribute name builds a hash map whose
+keys borrow the stored strings. Matching is exact and case-sensitive.
+Dropping the index releases the maps. They are never written to snapshots.
+
 ## Query stored records
 
 ```rust
@@ -108,9 +228,10 @@ use yax_db::Document;
 let doc = Document::from_xml(r#"<books><book id="7">Rust</book></books>"#)?;
 assert_eq!(doc.query("/books/book/text()")?, ["Rust"]);
 
-let mut xpath = doc.xpath()?;
+let mut xpath = doc.queries();
 assert_eq!(xpath.query("count(/books/book)")?, ["1"]);
-assert_eq!(xpath.query("//book[. = 'Rust']/@id")?, ["7"]);
+assert_eq!(xpath.query("//book[@id='7']/@id")?, ["7"]);
+assert!(xpath.query("//book[@id='8']")?.is_empty());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -118,10 +239,20 @@ Each result item becomes its XPath string value. An empty sequence returns
 an empty vector. Use `xpath.query_with_namespaces("/b:books", &[("b", "urn:books")])`
 to bind query prefixes independently of source prefixes.
 
-`doc.query()` builds an Xee tree from the preorder table for each call.
-Reuse `doc.xpath()?` to pay that cost once. The snapshot requires extra
-memory and works without the original XML. Namespace bindings are rebuilt
-from stored names, so unused declarations are unavailable.
+`doc.query()` and the CLI automatically use the name index for supported
+absolute paths. Use `doc.queries()` to reuse the index across expressions.
+Reusable sessions build attribute value indexes lazily for equality
+predicates. One-shot calls and the CLI scan the named attribute positions
+instead, avoiding the cost of a disposable value index.
+The native evaluator handles named child and descendant steps, terminal
+attributes or direct text children, simple attribute equality predicates,
+and `count()`. Examples include `//book`, `/books/book[@id='7']/text()`,
+`//@id`, and `count(//book)`. Name matching uses namespace URIs.
+
+Other expressions, including wildcards, positional predicates, and unions,
+go to Xee unchanged. The session builds its Xee tree only on first use.
+Call `doc.xpath()?` to explicitly use Xee for all expressions. Xee rebuilds
+namespace bindings from stored names, so unused declarations are unavailable.
 
 ## Try the record API
 
@@ -139,7 +270,42 @@ assert_eq!(doc.name(root).unwrap().local, "book");
 assert_eq!(doc.value(text), Some("A long title café"));
 ```
 
+## Experimental batch edits
+
+Use `Document::commit` on an existing local snapshot. All targets refer to
+the original document. A successful batch returns a new document and
+advances the generation once. Existing readers keep their original view.
+
+```rust
+use yax_db::{Document, Edit, Name};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+std::fs::create_dir(&dir)?;
+let path = dir.join("example.yax");
+let base = Document::from_xml("<r><a>old</a></r>")?;
+base.save_new(&path)?;
+let element = base.node_ref(2).unwrap();
+let text = base.node_ref(3).unwrap();
+let updated = base.commit(&path, &[
+    Edit::Rename(element, Name::unqualified("item")),
+    Edit::Value(text, "new"),
+])?;
+assert_eq!(updated.query("/r/item")?, ["new"]);
+# std::fs::remove_dir_all(dir)?;
+# Ok(())
+# }
+```
+
+Use `NewNode` for insertions and replacements. A missing sibling anchor
+appends to the parent. See the [batch rules](docs/transaction-design.md#private-batch-preparation)
+for moves, copies and text merging. On `CommitError::Conflict`, reopen
+and review the new generation before rebuilding the batch.
+`CommitError::Invalid` leaves the file unchanged. For `CommitError::Io`,
+check for `OutcomeUnknown` before retrying.
+
 ## Development
+
+Run `cargo bench --bench workloads` to reproduce the [XML workload benchmarks](docs/benchmarks.md).
 
 Use Rust 2024 edition tooling. Run `cargo build` to compile the library,
 `cargo test` to run tests, `cargo fmt --check` to verify formatting, and
@@ -151,4 +317,4 @@ a stable file format.
 
 ## License
 
-YAX-DB is licensed under the [BSD 3-Clause License](LICENSE).
+YAX-DB is licensed under the [BSD 3-Clause License](./LICENSE).

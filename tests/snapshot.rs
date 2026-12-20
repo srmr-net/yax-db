@@ -1,0 +1,199 @@
+use sha2::{Digest, Sha256};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+use yax_db::Document;
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("yax-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+const XML: &str = "<p:r xmlns:p='urn:r' id='7'>long external café</p:r>";
+
+fn sign(data: &mut [u8]) {
+    let (body, trailer) = data.split_at_mut(data.len() - 32);
+    trailer.copy_from_slice(&Sha256::digest(body));
+}
+
+fn reject(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    assert_eq!(
+        Document::open(path).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    // SAFETY: this private fixture stays unchanged for the entire call.
+    let err = unsafe { Document::open_mapped(path) }.unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn persistent_scoped_identity() -> io::Result<()> {
+    let dir = Fixture::new();
+    let path = dir.0.join("snapshot.yax");
+    let other = dir.0.join("other");
+    let doc = Document::from_xml(XML).unwrap();
+    let reference = doc.node_ref(1).unwrap();
+    assert_eq!(doc.pre_by_id(3), Some(3));
+    let first = doc.metadata();
+    doc.save_new(&path)?;
+    assert_eq!(
+        doc.save_new(&path).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(first.generation, 1);
+    assert_eq!(first.next_id, 4);
+    Document::from_xml(XML).unwrap().save(&other)?;
+    let bytes = fs::read(&path)?;
+    assert_eq!(&bytes[28..44], first.database_uuid.as_bytes());
+    assert_eq!(&bytes[..8], b"YAXDB\0\x02\0");
+    assert_eq!(
+        &bytes[bytes.len() - 32..],
+        &Sha256::digest(&bytes[..bytes.len() - 32])[..]
+    );
+    let opened = Document::open(&path)?;
+    assert_eq!(opened.metadata(), first);
+    assert_eq!(opened.resolve(reference), Some(1));
+    let foreign = Document::open(&other)?;
+    for pre in 0..4 {
+        let reference = opened.node_ref(pre).unwrap();
+        assert_eq!(reference.node_id, pre as u64);
+        assert_eq!(opened.resolve(reference), Some(pre));
+        assert_eq!(foreign.resolve(reference), None);
+        assert_eq!(doc.resolve(reference), Some(pre));
+    }
+    assert_eq!(opened.node_ref(4), None);
+    assert_eq!(opened.pre_by_id(u64::MAX), None);
+    Ok(())
+}
+
+#[test]
+fn sparse_ids_survive_owned_and_mapped_round_trips() -> io::Result<()> {
+    let dir = Fixture::new();
+    let path = dir.0.join("snapshot.yax");
+    let copy = dir.0.join("copy");
+    Document::from_xml(XML).unwrap().save(&path)?;
+    let mut bytes = fs::read(&path)?;
+    bytes[44..52].copy_from_slice(&9u64.to_le_bytes());
+    bytes[52..60].copy_from_slice(&u64::MAX.to_le_bytes());
+    for (pre, id) in [(1, 42), (2, u64::MAX - 1), (3, 9)] {
+        let offset = 64 + 32 * pre + 8;
+        bytes[offset..offset + 8].copy_from_slice(&id.to_le_bytes());
+    }
+    sign(&mut bytes);
+    fs::write(&path, &bytes)?;
+    // SAFETY: the source remains untouched until both readers drop.
+    let mapped = unsafe { Document::open_mapped(&path)? };
+    let owned = Document::open(&path)?;
+    for doc in [&owned, &mapped] {
+        assert_eq!(doc.metadata().generation, 9);
+        assert_eq!(doc.pre_by_id(1), None);
+        assert_eq!(doc.pre_by_id(42), Some(1));
+        assert_eq!(doc.pre_by_id(u64::MAX - 1), Some(2));
+        assert_eq!(doc.resolve(owned.node_ref(3).unwrap()), Some(3));
+        assert_eq!(doc.name(1).unwrap().prefix, "p");
+        assert_eq!(doc.query("//@id").unwrap(), ["7"]);
+        assert_eq!(doc.value(3), Some("long external café"));
+        doc.save(&copy)?;
+        assert_eq!(fs::read(&copy)?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_bad_digests_and_resigned_invalid_structures() -> io::Result<()> {
+    let dir = Fixture::new();
+    let path = dir.0.join("snapshot.yax");
+    Document::from_xml(XML).unwrap().save(&path)?;
+    let bytes = fs::read(&path)?;
+    for i in [
+        6,
+        28,
+        44,
+        64,
+        64 + 32 + 8,
+        bytes.len() - 33,
+        bytes.len() - 1,
+    ] {
+        let mut bad = bytes.clone();
+        bad[i] ^= 1;
+        reject(&path, &bad);
+    }
+    for len in [8, 63, 64, 95, bytes.len() - 1] {
+        reject(&path, &bytes[..len]);
+    }
+    for (offset, field) in [
+        (28, vec![0; 16]),
+        (44, vec![0; 8]),
+        (52, vec![0; 8]),
+        (60, vec![1]),
+        (72, vec![1]),
+        (104, vec![0]),
+        (104, vec![2]),
+        (104, vec![4]),
+        (64 + 3 * 32 + 17, vec![1]),
+        (64 + 32 + 16, vec![7]),
+        (bytes.len() - 33, vec![255]),
+    ] {
+        let mut bad = bytes.clone();
+        bad[offset..offset + field.len()].copy_from_slice(&field);
+        sign(&mut bad);
+        reject(&path, &bad);
+    }
+    let mut bad = bytes;
+    bad.push(0);
+    sign(&mut bad);
+    reject(&path, &bad);
+    Ok(())
+}
+
+#[test]
+fn public_batch_is_atomic_and_rejects_stale_writers() {
+    use yax_db::{CommitError, Edit, EditError, Name, NewNode};
+    let dir = Fixture::new();
+    let path = dir.0.join("edits.yax");
+    let base = Document::from_xml("<r><a>old</a></r>").unwrap();
+    base.save_new(&path).unwrap();
+    let element = base.node_ref(2).unwrap();
+    let text = base.node_ref(3).unwrap();
+    let update = Edit::Value(text, "new");
+    let original = fs::read(&path).unwrap();
+    assert!(matches!(
+        base.commit(&path, &[update, Edit::Delete(element)]),
+        Err(CommitError::Invalid(EditError::Conflict))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let next = base
+        .commit(
+            &path,
+            &[
+                update,
+                Edit::Rename(element, Name::unqualified("item")),
+                Edit::Insert {
+                    parent: element,
+                    before: None,
+                    node: NewNode::Attribute(Name::unqualified("key"), "7"),
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(next.resolve(text), Some(4));
+    assert_eq!(next.metadata().generation, 2);
+    assert_eq!(base.query("/r/a").unwrap(), ["old"]);
+    assert!(matches!(
+        base.commit(&path, &[update]),
+        Err(CommitError::Conflict)
+    ));
+    let live = Document::open(&path).unwrap();
+    assert_eq!(live.metadata(), next.metadata());
+    assert_eq!(live.query("/r/item[@key='7']").unwrap(), ["new"]);
+}

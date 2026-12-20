@@ -72,3 +72,19 @@ fn no_source_xml_required() {
         ["stored text with < & >"]
     );
 }
+
+#[test]
+fn adjacent_builder_text_matches_xee() {
+    let mut b = DocumentBuilder::default();
+    b.start_element(Name::unqualified("r")).unwrap();
+    b.text("one").unwrap();
+    b.text("two").unwrap();
+    b.end_element().unwrap();
+    let doc = b.finish().unwrap();
+    for expr in ["/r/text()", "count(/r/text())"] {
+        assert_eq!(
+            doc.query(expr).unwrap(),
+            doc.xpath().unwrap().query(expr).unwrap()
+        );
+    }
+}
