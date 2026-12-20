@@ -29,8 +29,8 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 - String functions include `concat`, `string-join`, `normalize-space`, case
   conversion, codepoint conversion, substring searches and comparisons.
   Positions count Unicode codepoints. Collations support codepoint order,
-  HTML ASCII case folding and simple Unicode case folding. Locale-sensitive
-  Unicode Collation Algorithm (UCA) support is pending.
+  HTML ASCII case folding, simple Unicode case folding and
+  [locale-sensitive comparison](#locale-sensitive-collations).
 - Sequence functions include `head`, `tail`, `reverse`, `subsequence`, `remove`,
   `insert-before`, `zero-or-one`, `one-or-more` and `exactly-one`. For example,
   `subsequence(reverse(/log/event), 1, 5)` returns up to five nodes in
@@ -61,6 +61,40 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   general, value and node comparisons, concatenation, simple map, ranges,
   union, intersection and difference. A materialized range is limited to
   one million items. Each operator chain allows up to 64 binary operations.
+
+### Locale-sensitive collations
+
+Codepoint order remains the default. Pass a W3C Unicode Collation Algorithm
+(UCA) URI to `compare`, `min`, `max`, `contains`, `starts-with`, `ends-with`,
+`substring-before` or `substring-after`. These examples return zero and true.
+
+```xpath
+compare('résumé', 'Resume', 'http://www.w3.org/2013/collation/UCA?lang=fr;strength=primary')
+contains('Chapter-001', 'ter-1', 'http://www.w3.org/2013/collation/UCA?numeric=yes')
+```
+
+Set a default with `StaticContext::set_default_collation` before compiling,
+or declare one in an XQuery prolog. Each compiled query retains its default.
+Use `default-collation()` to inspect the URI. An explicit function argument
+overrides the default. `codepoint-equal` always compares exact strings.
+
+```xquery
+declare default collation "http://www.w3.org/2013/collation/UCA?lang=sv";
+'ä' gt 'z'
+```
+
+[ICU4X](../src/query/collation.rs) supplies locale data and canonical
+equivalence. Separate options with semicolons. Supported settings include
+`lang`, `strength`, `caseFirst`, `caseLevel`, `numeric`, `backwards`,
+`alternate` and `maxVariable`. Unknown options are ignored by default.
+Use `fallback=no` to reject unsupported settings such as `reorder` or
+`version` with `FOCH0002`. Unknown or duplicate XQuery default declarations
+raise `XQST0038`. Use absolute URIs.
+
+Searches compare grapheme-aligned slices of the original text and keep
+numeric runs intact in numeric mode. This approximates collation boundaries
+for languages with multi-character contractions. Attribute equality uses
+a scan when the collation can equate different byte strings.
 
 ### XML Schema constructors
 

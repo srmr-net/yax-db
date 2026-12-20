@@ -88,7 +88,7 @@ pub(super) fn parse(
     source: &str,
     context: &StaticContext,
     language: Language,
-) -> Result<Expr, Error> {
+) -> Result<(Expr, Collation), Error> {
     let mut p = Parser {
         source,
         tokens: lex(source)?,
@@ -105,11 +105,27 @@ pub(super) fn parse(
         p.pos += 1;
         p.expect(";")?;
     }
+    let mut collation = context.collation.clone();
+    if language == Language::XQuery && p.declares_collation() {
+        p.pos += 3;
+        let literal = p.peek();
+        if !literal.starts_with(['\'', '"']) {
+            return Err(p.coded(XPST0003, "expected collation URI"));
+        }
+        let offset = p.tokens[p.pos].start;
+        let uri = p.string_literal(literal)?;
+        collation = Collation::resolve(&uri)
+            .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
+        p.expect(";")?;
+        if p.declares_collation() {
+            return Err(p.coded(XQST0038, "duplicate default collation"));
+        }
+    }
     let expr = p.sequence()?;
     if p.peek() != "" {
         return Err(p.error("unexpected trailing input"));
     }
-    Ok(expr)
+    Ok((expr, collation))
 }
 
 struct Parser<'a> {
@@ -259,6 +275,25 @@ impl<'a> Parser<'a> {
         }
         Ok(list)
     }
+    fn string_literal(&mut self, s: &str) -> Result<String, Error> {
+        let q = &s[..1];
+        let mut value = s[1..s.len() - 1].replace(&q.repeat(2), q);
+        if self.language == Language::XQuery && value.contains('&') {
+            value = quick_xml::escape::unescape(&value)
+                .map_err(|_| self.coded(XPST0003, "invalid XQuery character reference"))?
+                .into_owned();
+        }
+        self.pos += 1;
+        Ok(value)
+    }
+    fn declares_collation(&self) -> bool {
+        self.peek() == "declare"
+            && self.next_is("default")
+            && self
+                .tokens
+                .get(self.pos + 2)
+                .is_some_and(|t| t.text == "collation")
+    }
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
         if self.take("(") {
             if self.take(")") {
@@ -308,16 +343,7 @@ impl<'a> Parser<'a> {
             return Ok(Kind::Let(name, Box::new(value), Box::new(self.single()?)));
         }
         if s.starts_with(['\'', '"']) {
-            let q = &s[..1];
-            let value = s[1..s.len() - 1].replace(&q.repeat(2), q);
-            if self.language == Language::XQuery && value.contains('&') {
-                let decoded = quick_xml::escape::unescape(&value)
-                    .map_err(|_| self.error("invalid XQuery character reference"))?;
-                self.pos += 1;
-                return Ok(Kind::Literal(Atomic::String(decoded.into_owned())));
-            }
-            self.pos += 1;
-            return Ok(Kind::Literal(Atomic::String(value)));
+            return Ok(Kind::Literal(Atomic::String(self.string_literal(s)?)));
         }
         if s.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
             let n = s;

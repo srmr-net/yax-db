@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 10,400 | 10,648 |
-| Compilation rejected | 6,086 | 6,191 |
-| Unverified or skipped | 5,903 | 6,286 |
-| Unsupported during evaluation | 91 | 105 |
+| Passed | 10,534 | 10,791 |
+| Compilation rejected | 6,102 | 6,211 |
+| Unverified or skipped | 5,841 | 6,213 |
+| Unsupported during evaluation | 3 | 15 |
 | Explicit mismatches | 0 | 2 |
-| Passes / in scope | 46.26% | 45.83% |
+| Passes / in scope | 46.86% | 46.45% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -31,9 +31,10 @@ constructors added 3,656 passes without losing any. Temporal operators and gener
 comparison conversions added another 1,144 passes with no regressions.
 The expanded core library added 2,768 passes. Regular expressions and
 quantified expressions added 1,514 more without losing any previous passes.
-Indexed and scan-only reports matched case by case. Of the 91 unsupported
-QT3 evaluations, 88 require UCA collations and three exceed the materialized
-range limit.
+Locale-sensitive collations and catalog support added 134 QT3 passes
+and 143 QT4 passes without regressions. Indexed and scan-only QT3 reports
+matched case by case. The three remaining unsupported QT3 evaluations
+exceed the materialized range limit.
 
 Two QT4 cases disagree with `regexml` 0.2.2 under the XPath 3.1 profile.
 In `fn-matches-70`, `\n$` with flag `m` matches the final newline in
@@ -89,7 +90,8 @@ by `set/case`, including diagnostics. A source digest covers engine and
 runner files alongside the base Git revision.
 
 The runner handles inline and external UTF-8 queries, specification
-dependencies, namespace bindings, named and inline environments, and basic
+dependencies, UCA fallback features, supported collation URIs, namespace
+bindings, named and inline environments, and basic
 XML context documents and document variables. It checks boolean, count,
 empty, string, basic type, literal equality, simple atomic sequence and
 compound assertions. Errors without verifiable standard codes cannot earn

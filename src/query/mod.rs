@@ -1,6 +1,8 @@
 //! Experimental shared XPath and XQuery subset. Unsupported expressions
 //! return diagnostics. Use [Document::query] for the string API with Xee fallback.
 mod axes;
+mod collation;
+use collation::Collation;
 mod functions;
 mod schema;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
@@ -29,6 +31,7 @@ pub enum Language {
 /// reserved for implementation gaps and is never a standard error match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
+    XQST0038,
     XPST0003,
     XPST0008,
     XPST0017,
@@ -69,7 +72,7 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XQST0038 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -110,11 +113,13 @@ impl Error {
 }
 
 pub struct StaticContext {
+    collation: Collation,
     namespaces: HashMap<String, String>,
 }
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            collation: Collation::Codepoint,
             namespaces: HashMap::from([
                 ("fn".into(), FN.into()),
                 ("xs".into(), XS.into()),
@@ -125,13 +130,22 @@ impl Default for StaticContext {
     }
 }
 impl StaticContext {
+    /// Set the default string collation for subsequently compiled expressions.
+    /// An invalid URI leaves the current default unchanged.
+    pub fn set_default_collation(&mut self, uri: &str) -> Result<(), ErrorCode> {
+        self.collation = Collation::resolve(uri)?;
+        Ok(())
+    }
+
     /// An empty prefix sets the default element namespace.
     pub fn namespace(&mut self, prefix: &str, uri: &str) {
         self.namespaces.insert(prefix.into(), uri.into());
     }
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
+        let (expr, collation) = parser::parse(source, self, language)?;
         Ok(Query {
-            expr: parser::parse(source, self, language)?,
+            expr,
+            collation,
             source: source.into(),
             namespaces: self.namespaces.clone(),
         })
@@ -192,6 +206,7 @@ impl<'a> DynamicContext<'a> {
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug)]
 pub struct Query {
+    collation: Collation,
     source: String,
     expr: Expr,
     namespaces: HashMap<String, String>,
@@ -313,7 +328,7 @@ impl Query {
                     Atomic::Boolean(result)
                 } else {
                     let b = self.eval(right, ctx, locals)?;
-                    return operators::binary(op, a, b, ctx.implicit_timezone)
+                    return operators::binary(op, a, b, ctx.implicit_timezone, &self.collation)
                         .map_err(|(code, msg)| error(code, msg));
                 }
             }
@@ -338,7 +353,8 @@ impl Query {
                     .iter()
                     .map(|arg| self.eval(arg, ctx, locals))
                     .collect::<Result<Vec<_>, _>>()?;
-                return functions::call(name, values, ctx).map_err(|(code, msg)| error(code, msg));
+                return functions::call(name, values, ctx, &self.collation)
+                    .map_err(|(code, msg)| error(code, msg));
             }
         };
         Ok(vec![Item::Atomic(atomic)])

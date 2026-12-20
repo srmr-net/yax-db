@@ -118,10 +118,11 @@ pub(super) fn aggregate(
     items: &[Item<'_>],
     args: &[Sequence<'_>],
     tz: i16,
+    default: &Collation,
 ) -> Result<Option<Atomic>> {
     let select = matches!(name, "min" | "max");
     let collation = if select {
-        Collation::parse(args.first())?
+        resolve_collation(args.first(), default)?
     } else {
         Collation::Codepoint
     };
@@ -201,18 +202,8 @@ pub(super) fn aggregate(
         let aggregate_error = |e: Fault| if e.0 == XPTY0004 { INVALID } else { e };
         acc = Some(if select {
             let op = if name == "min" { "lt" } else { "gt" };
-            let better = match (v.primitive(), prev.primitive()) {
-                (Atomic::String(a), Atomic::String(b)) => {
-                    let order = collation.key(a).cmp(&collation.key(b));
-                    if name == "min" {
-                        order.is_lt()
-                    } else {
-                        order.is_gt()
-                    }
-                }
-                _ => operators::compare(op, v.clone(), prev.clone(), false, tz)
-                    .map_err(aggregate_error)?,
-            };
+            let better = operators::compare(op, v.clone(), prev.clone(), false, tz, &collation)
+                .map_err(aggregate_error)?;
             if better || matches!(v,Atomic::Double(n) if n.is_nan()) {
                 v
             } else {

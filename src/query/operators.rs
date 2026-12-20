@@ -166,7 +166,14 @@ fn convert(a: Atomic, b: &Atomic, general: bool) -> Result<Atomic> {
     Ok(Atomic::String(s))
 }
 
-pub(super) fn compare(op: &str, a: Atomic, b: Atomic, general: bool, tz: i16) -> Result<bool> {
+pub(super) fn compare(
+    op: &str,
+    a: Atomic,
+    b: Atomic,
+    general: bool,
+    tz: i16,
+    collation: &Collation,
+) -> Result<bool> {
     use Ordering::*;
     let promote_float = (a.type_name() == "float" || b.type_name() == "float")
         && !matches!(a.type_name(), "double" | "untypedAtomic")
@@ -175,7 +182,7 @@ pub(super) fn compare(op: &str, a: Atomic, b: Atomic, general: bool, tz: i16) ->
     let a = convert(a, &b, general)?;
     let b = convert(b, &a, general)?;
     let cmp = match (&a, &b) {
-        (Atomic::String(x), Atomic::String(y)) => Some(x.cmp(y)),
+        (Atomic::String(x), Atomic::String(y)) => Some(collation.compare(x, y)),
         (Atomic::Boolean(x), Atomic::Boolean(y)) => Some(x.cmp(y)),
         (Atomic::QName(x), Atomic::QName(y)) => {
             return match op {
@@ -222,6 +229,7 @@ pub(super) fn binary<'a>(
     mut a: Sequence<'a>,
     b: Sequence<'a>,
     tz: i16,
+    collation: &Collation,
 ) -> Result<Sequence<'a>> {
     let atom = match op {
         "union" | "|" | "intersect" | "except" => {
@@ -262,7 +270,7 @@ pub(super) fn binary<'a>(
         "=" | "!=" | "<" | ">" | "<=" | ">=" => {
             for x in &a {
                 for y in &b {
-                    if compare(op, x.atomize(), y.atomize(), true, tz)? {
+                    if compare(op, x.atomize(), y.atomize(), true, tz, collation)? {
                         return Ok(vec![Item::Atomic(Atomic::Boolean(true))]);
                     }
                 }
@@ -281,7 +289,7 @@ pub(super) fn binary<'a>(
             };
             match op {
                 "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
-                    Atomic::Boolean(compare(op, x, y, false, tz)?)
+                    Atomic::Boolean(compare(op, x, y, false, tz, collation)?)
                 }
                 "to" => {
                     let bound = |v: Atomic| match v.into_primitive() {

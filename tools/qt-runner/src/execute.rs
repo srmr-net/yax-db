@@ -78,6 +78,15 @@ impl Set<'_> {
             };
             for entry in &env.children {
                 match entry.name.as_str() {
+                    "collation" => {
+                        let uri = entry.get("uri");
+                        if matches!(entry.get("default"), "true" | "1") {
+                            sc.set_default_collation(uri)
+                        } else {
+                            StaticContext::default().set_default_collation(uri)
+                        }
+                        .map_err(|_| skip(format!("unknown environment collation {uri}")))?;
+                    }
                     "namespace" => sc.namespace(entry.get("prefix"), entry.get("uri")),
                     "description" | "created" | "modified" => {}
                     "source" if matches!(entry.get("validation"), "" | "skip") => {

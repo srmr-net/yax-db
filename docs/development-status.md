@@ -1,6 +1,6 @@
 # YAX-DB development status
 
-The native engine supports XPath regular expressions and quantified expressions.
+The native engine supports [locale-sensitive collations](query-engine.md#locale-sensitive-collations) in XPath and XQuery.
 See the [roadmap](../TODO.md) for
 the wider backlog and the [README](../README.md) for public APIs and CLI
 examples.
@@ -42,11 +42,11 @@ examples.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 10,400 (46.26%) | 6,086 | 5,903 | 91 | 0 |
-| QT4 | 23,232 | 10,648 (45.83%) | 6,191 | 6,286 | 105 | 2 |
+| QT3 | 22,480 | 10,534 (46.86%) | 6,102 | 5,841 | 3 | 0 |
+| QT4 | 23,232 | 10,791 (46.45%) | 6,211 | 6,213 | 15 | 2 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 9,082 with no lost passes. A green
+1,318 passes. The checkpoint gained 9,216 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome

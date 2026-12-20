@@ -12,6 +12,7 @@ pub(super) fn call<'a>(
     name: &str,
     input: &[Item<'a>],
     args: &[Sequence<'a>],
+    default: &Collation,
 ) -> Result<Sequence<'a>> {
     use Atomic::{Boolean, Integer};
     let value = match name {
@@ -76,38 +77,27 @@ pub(super) fn call<'a>(
             )
         }
         _ => {
-            let collation = Collation::parse(args.get(1))?;
+            use collation::Search;
+            let collation = resolve_collation(args.get(1), default)?;
             let (source, needle) = (string(input)?, string(&args[0])?);
-            let (a, b) = (collation.key(&source), collation.key(&needle));
             if matches!(name, "compare" | "codepoint-equal")
                 && (input.is_empty() || args[0].is_empty())
             {
                 return Ok(vec![]);
             }
+            let find = |mode| collation.find(&source, &needle, mode);
             match name {
-                "compare" => Integer(a.cmp(&b) as i64),
-                "codepoint-equal" => Boolean(a == b),
-                "starts-with" => Boolean(a.starts_with(b.as_ref())),
-                "ends-with" => Boolean(a.ends_with(b.as_ref())),
-                "contains" => Boolean(a.contains(b.as_ref())),
+                "compare" => Integer(collation.compare(&source, &needle) as i64),
+                "codepoint-equal" => Boolean(source == needle),
+                "starts-with" => Boolean(find(Search::Prefix).is_some()),
+                "ends-with" => Boolean(find(Search::Suffix).is_some()),
+                "contains" => Boolean(find(Search::Anywhere).is_some()),
                 "substring-before" | "substring-after" => {
-                    let result = a.find(b.as_ref()).map_or("", |start| {
-                        let before = name == "substring-before";
-                        let offset = if before { start } else { start + b.len() };
-                        // Simple folding preserves character positions, but
-                        // a folded codepoint can have a different UTF-8 width.
-                        let byte = if matches!(collation, Collation::UnicodeInsensitive) {
-                            source
-                                .char_indices()
-                                .nth(a[..offset].chars().count())
-                                .map_or(source.len(), |p| p.0)
+                    let result = find(Search::Anywhere).map_or("", |range| {
+                        if name == "substring-before" {
+                            &source[..range.start]
                         } else {
-                            offset
-                        };
-                        if before {
-                            &source[..byte]
-                        } else {
-                            &source[byte..]
+                            &source[range.end..]
                         }
                     });
                     Atomic::String(result.into())

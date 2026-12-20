@@ -9,7 +9,7 @@ type Result<T> = std::result::Result<T, Fault>;
 // None leaves unknown functions available to the fallback engine.
 pub(super) fn arity(name: &str, n: usize) -> Option<bool> {
     Some(match name {
-        "true" | "false" | "position" | "last" => n == 0,
+        "true" | "false" | "position" | "last" | "default-collation" => n == 0,
         "error" if n != 0 => return None,
         "error" => true,
         "data" | "string" | "number" | "string-length" | "normalize-space" => n <= 1,
@@ -72,53 +72,22 @@ fn bounds(args: &[Sequence<'_>]) -> Result<impl Fn(usize) -> bool + use<>> {
     })
 }
 
-#[derive(Clone, Copy)]
-enum Collation {
-    Codepoint,
-    AsciiInsensitive,
-    UnicodeInsensitive,
-}
-impl Collation {
-    fn parse(seq: Option<&Sequence<'_>>) -> Result<Self> {
-        let Some(seq) = seq else {
-            return Ok(Self::Codepoint);
-        };
-        if seq.is_empty() {
-            return Err(TYPE);
-        }
-        match strings::string(seq)?.as_str() {
-            "http://www.w3.org/2005/xpath-functions/collation/codepoint" => Ok(Self::Codepoint),
-            "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive" => {
-                Ok(Self::AsciiInsensitive)
-            }
-            "http://www.w3.org/2005/xpath-functions/collation/unicode-case-insensitive" => {
-                Ok(Self::UnicodeInsensitive)
-            }
-            s if s.split('?').next() == Some("http://www.w3.org/2013/collation/UCA") => {
-                Err((Unsupported, "Unicode Collation Algorithm not implemented"))
-            }
-            _ => Err((FOCH0002, "unknown collation")),
-        }
+fn resolve_collation(seq: Option<&Sequence<'_>>, default: &Collation) -> Result<Collation> {
+    let Some(seq) = seq else {
+        return Ok(default.clone());
+    };
+    if seq.is_empty() {
+        return Err(TYPE);
     }
-    fn key(self, s: &str) -> std::borrow::Cow<'_, str> {
-        match self {
-            Self::Codepoint => s.into(),
-            Self::AsciiInsensitive => s.to_ascii_lowercase().into(),
-            Self::UnicodeInsensitive => {
-                let mapper = icu_casemap::CaseMapper::new();
-                s.chars()
-                    .map(|c| mapper.simple_fold(c))
-                    .collect::<String>()
-                    .into()
-            }
-        }
-    }
+    Collation::resolve(&strings::string(seq)?)
+        .map_err(|code| (code, "unknown or unsupported collation"))
 }
 
 pub(super) fn call<'a>(
     name: &str,
     mut args: Vec<Sequence<'a>>,
     ctx: &DynamicContext<'a>,
+    default: &Collation,
 ) -> Result<Sequence<'a>> {
     use Atomic::{Boolean, Integer, String};
     let focus = || ctx.focus.as_ref().ok_or((XPDY0002, "absent context item"));
@@ -138,6 +107,7 @@ pub(super) fn call<'a>(
     let value = match name {
         "error" => return Err((FOER0000, "explicit error")),
         "true" | "false" => Boolean(name == "true"),
+        "default-collation" => String(default.uri().into()),
         "position" => Integer(focus()?.1 as i64),
         "last" => Integer(focus()?.2 as i64),
         "count" => Integer(input.len() as i64),
@@ -191,7 +161,7 @@ pub(super) fn call<'a>(
         }
         "sum" | "avg" | "min" | "max" => {
             return Ok(
-                numbers::aggregate(name, &input, &args, ctx.implicit_timezone)?
+                numbers::aggregate(name, &input, &args, ctx.implicit_timezone, default)?
                     .map(Item::Atomic)
                     .into_iter()
                     .collect(),
@@ -206,7 +176,7 @@ pub(super) fn call<'a>(
         "matches" | "replace" | "tokenize" | "analyze-string" => {
             return patterns::call(name, &input, &args);
         }
-        _ => return strings::call(name, &input, &args),
+        _ => return strings::call(name, &input, &args, default),
     };
     Ok(vec![Item::Atomic(value)])
 }

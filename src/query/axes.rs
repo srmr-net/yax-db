@@ -139,7 +139,12 @@ fn equality(step: &Step) -> Option<(&QName, &str)> {
 
 // Only collapse // into a single range when no positional predicate can
 // observe the individual child lists. Exact attribute equality is focus-safe.
-fn indexed<'a>(ctx: &DynamicContext<'a>, node: &Node<'a>, step: &Step) -> Option<Vec<usize>> {
+fn indexed<'a>(
+    ctx: &DynamicContext<'a>,
+    node: &Node<'a>,
+    step: &Step,
+    collation: &Collation,
+) -> Option<Vec<usize>> {
     let doc = node.borrowed()?;
     let Test::Name(name) = &step.test else {
         return None;
@@ -147,7 +152,13 @@ fn indexed<'a>(ctx: &DynamicContext<'a>, node: &Node<'a>, step: &Step) -> Option
     if ctx.scan_only || !matches!(step.axis, Axis::Child | Axis::Descendant | Axis::Attribute) {
         return None;
     }
-    let eq = equality(step);
+    // Attribute postings use exact byte equality. A locale may equate
+    // different byte strings, so evaluate that predicate against the nodes.
+    let eq = if matches!(collation, Collation::Codepoint) {
+        equality(step)
+    } else {
+        None
+    };
     if !step.predicates.is_empty() && (eq.is_none() || step.predicates.len() != 1) {
         return None;
     }
@@ -256,7 +267,7 @@ impl Query {
                     ));
                 };
                 let doc = n.document();
-                if let Some(hits) = indexed(ctx, &n, step) {
+                if let Some(hits) = indexed(ctx, &n, step, &self.collation) {
                     output.extend(hits.into_iter().map(|i| Item::Node(n.at(i))));
                     continue;
                 }
