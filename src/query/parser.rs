@@ -1,0 +1,471 @@
+use super::{
+    lexer::{Token, lex},
+    *,
+};
+use crate::import::ncname;
+
+#[derive(Debug)]
+pub(super) struct Expr {
+    pub offset: usize,
+    pub kind: Kind,
+}
+#[derive(Debug)]
+pub(super) enum Kind {
+    Literal(Atomic),
+    Context,
+    Variable(QName),
+    Sequence(Vec<Expr>),
+    Let(QName, Box<Expr>, Box<Expr>),
+    Call(String, Vec<Expr>),
+    Path(Start, Vec<Step>),
+    Filter(Box<Expr>, Vec<Expr>),
+    Binary(String, Box<Expr>, Box<Expr>),
+    Unary(bool, Box<Expr>),
+}
+#[derive(Debug)]
+pub(super) enum Start {
+    Root,
+    Focus,
+    Input(Box<Expr>),
+}
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub(super) enum Axis {
+    Child,
+    Attribute,
+    SelfNode,
+    Parent,
+    Descendant,
+    DescendantOrSelf,
+    Ancestor,
+    AncestorOrSelf,
+    Following,
+    FollowingSibling,
+    Preceding,
+    PrecedingSibling,
+}
+#[derive(Debug)]
+pub(super) enum Test {
+    Any,
+    Text,
+    Comment,
+    Pi(Option<String>),
+    Document,
+    Element(Option<QName>),
+    Attribute(Option<QName>),
+    Name(QName),
+    Wildcard {
+        uri: Option<String>,
+        local: Option<String>,
+    },
+}
+#[derive(Debug)]
+pub(super) struct Step {
+    pub deep: bool,
+    pub axis: Axis,
+    pub test: Test,
+    pub predicates: Vec<Expr>,
+}
+fn precedence(s: &str) -> u8 {
+    match s {
+        "or" => 1,
+        "and" => 2,
+        "=" | "!=" | "<" | ">" | "<=" | ">=" | "eq" | "ne" | "lt" | "gt" | "le" | "ge" | "is"
+        | "<<" | ">>" => 3,
+        "||" => 4,
+        "to" => 5,
+        "+" | "-" => 6,
+        "*" | "div" | "idiv" | "mod" => 7,
+        "|" | "union" => 8,
+        "intersect" | "except" => 9,
+        "!" => 11,
+        _ => 0,
+    }
+}
+
+pub(super) fn parse(
+    source: &str,
+    context: &StaticContext,
+    language: Language,
+) -> Result<Expr, Error> {
+    let mut p = Parser {
+        source,
+        tokens: lex(source)?,
+        pos: 0,
+        context,
+        depth: 0,
+        language,
+    };
+    if language == Language::XQuery && p.peek() == "xquery" && p.next_is("version") {
+        p.pos += 2;
+        if !matches!(p.peek(), "\"3.1\"" | "'3.1'") {
+            return Err(p.error("expected XQuery version 3.1"));
+        }
+        p.pos += 1;
+        p.expect(";")?;
+    }
+    let expr = p.sequence()?;
+    if p.peek() != "" {
+        return Err(p.error("unexpected trailing input"));
+    }
+    Ok(expr)
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    tokens: Vec<Token<'a>>,
+    pos: usize,
+    context: &'a StaticContext,
+    depth: usize,
+    language: Language,
+}
+impl<'a> Parser<'a> {
+    fn peek(&self) -> &'a str {
+        self.tokens[self.pos].text
+    }
+    fn next_is(&self, s: &str) -> bool {
+        self.tokens.get(self.pos + 1).is_some_and(|t| t.text == s)
+    }
+    fn take(&mut self, s: &str) -> bool {
+        if self.peek() != s {
+            return false;
+        }
+        self.pos += 1;
+        true
+    }
+    fn error(&self, msg: &str) -> Error {
+        Error::at(self.source, self.tokens[self.pos].start, msg)
+    }
+    fn expect(&mut self, s: &str) -> Result<(), Error> {
+        if self.take(s) {
+            Ok(())
+        } else {
+            Err(self.error(&format!("expected {s}")))
+        }
+    }
+    fn name(&mut self, default: &str) -> Result<QName, Error> {
+        let name = self.peek();
+        let (uri, local) = if let Some((prefix, local)) = name.split_once(':') {
+            let uri = self
+                .context
+                .namespaces
+                .get(prefix)
+                .ok_or_else(|| self.error("unknown namespace prefix"))?;
+            (uri.as_str(), local)
+        } else {
+            (default, name)
+        };
+        if !ncname(local) {
+            return Err(self.error("expected a qualified name"));
+        }
+        self.pos += 1;
+        Ok(QName {
+            uri: uri.into(),
+            local: local.into(),
+        })
+    }
+    fn sequence(&mut self) -> Result<Expr, Error> {
+        let first = self.single()?;
+        if self.peek() != "," {
+            return Ok(first);
+        }
+        let offset = first.offset;
+        let mut items = vec![first];
+        while self.take(",") {
+            items.push(self.single()?);
+        }
+        Ok(Expr {
+            offset,
+            kind: Kind::Sequence(items),
+        })
+    }
+    fn single(&mut self) -> Result<Expr, Error> {
+        self.binary(1)
+    }
+    fn binary(&mut self, min: u8) -> Result<Expr, Error> {
+        if self.depth >= 64 {
+            return Err(self.error("expression nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let offset = self.tokens[self.pos].start;
+        let s = self.peek();
+        let mut expr = if matches!(s, "+" | "-") {
+            self.pos += 1;
+            Expr {
+                offset,
+                kind: Kind::Unary(s == "-", Box::new(self.binary(10)?)),
+            }
+        } else {
+            let kind = self.primary(s)?;
+            let mut base = Expr { offset, kind };
+            let filters = self.predicates()?;
+            if !filters.is_empty() {
+                base = Expr {
+                    offset,
+                    kind: Kind::Filter(Box::new(base), filters),
+                };
+            }
+            if matches!(self.peek(), "/" | "//") {
+                base = Expr {
+                    offset,
+                    kind: self.path(Start::Input(Box::new(base)))?,
+                };
+            }
+            base
+        };
+        let mut previous = 0;
+        let mut count = 0;
+        while precedence(self.peek()) >= min {
+            let op = self.tokens[self.pos];
+            let prec = precedence(op.text);
+            if previous == prec && matches!(prec, 3 | 5) {
+                return Err(self.error("operator requires parentheses"));
+            }
+            count += 1;
+            if count > 64 {
+                return Err(self.error("operator chain too long"));
+            }
+            previous = prec;
+            self.pos += 1;
+            let rhs = self.binary(prec + 1)?;
+            expr = Expr {
+                offset: op.start,
+                kind: Kind::Binary(op.text.into(), Box::new(expr), Box::new(rhs)),
+            };
+        }
+        self.depth -= 1;
+        Ok(expr)
+    }
+    fn predicates(&mut self) -> Result<Vec<Expr>, Error> {
+        let mut list = vec![];
+        while self.take("[") {
+            list.push(self.sequence()?);
+            self.expect("]")?;
+        }
+        Ok(list)
+    }
+    fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if self.take("(") {
+            if self.take(")") {
+                return Ok(Kind::Sequence(vec![]));
+            }
+            let expr = self.sequence()?;
+            self.expect(")")?;
+            return Ok(Kind::Sequence(vec![expr]));
+        }
+        if self.take(".") {
+            return Ok(Kind::Context);
+        }
+        if self.take("$") {
+            return Ok(Kind::Variable(self.name("")?));
+        }
+        if s == "let" && self.next_is("$") {
+            self.pos += 2;
+            let name = self.name("")?;
+            self.expect(":=")?;
+            let value = self.single()?;
+            self.expect("return")?;
+            return Ok(Kind::Let(name, Box::new(value), Box::new(self.single()?)));
+        }
+        if s.starts_with(['\'', '"']) {
+            let q = &s[..1];
+            let value = s[1..s.len() - 1].replace(&q.repeat(2), q);
+            if self.language == Language::XQuery && value.contains('&') {
+                let decoded = quick_xml::escape::unescape(&value)
+                    .map_err(|_| self.error("invalid XQuery character reference"))?;
+                self.pos += 1;
+                return Ok(Kind::Literal(Atomic::String(decoded.into_owned())));
+            }
+            self.pos += 1;
+            return Ok(Kind::Literal(Atomic::String(value)));
+        }
+        if s.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+            let n = s;
+            let bad = || self.error("invalid or out-of-range number");
+            let atomic = if n.contains(['e', 'E']) {
+                Atomic::Double(n.parse().map_err(|_| bad())?)
+            } else if n.contains('.') {
+                Atomic::Decimal(Decimal::from_str_exact(n).map_err(|_| bad())?)
+            } else {
+                Atomic::Integer(n.parse().map_err(|_| bad())?)
+            };
+            self.pos += 1;
+            return Ok(Kind::Literal(atomic));
+        }
+        if self.next_is("(")
+            && !matches!(
+                s,
+                "node"
+                    | "text"
+                    | "comment"
+                    | "processing-instruction"
+                    | "element"
+                    | "attribute"
+                    | "document-node"
+            )
+        {
+            let start = self.tokens[self.pos].start;
+            let name = self.name(FN)?;
+            if name.uri != FN {
+                return Err(self.error("unsupported function namespace"));
+            }
+            self.expect("(")?;
+            let mut args = vec![];
+            if !self.take(")") {
+                args.push(self.single()?);
+                while self.take(",") {
+                    args.push(self.single()?);
+                }
+                self.expect(")")?;
+            }
+            if !matches!(
+                (name.local.as_str(), args.len()),
+                ("true" | "false" | "position" | "last", 0)
+                    | ("exists" | "empty" | "count" | "boolean" | "not", 1)
+                    | ("string" | "data", 0 | 1)
+            ) {
+                return Err(Error::at(
+                    self.source,
+                    start,
+                    "unsupported function or arity",
+                ));
+            }
+            return Ok(Kind::Call(name.local, args));
+        }
+        self.path(if matches!(s, "/" | "//") {
+            Start::Root
+        } else {
+            Start::Focus
+        })
+    }
+    fn path(&mut self, start: Start) -> Result<Kind, Error> {
+        use Axis::*;
+        let mut steps = vec![];
+        loop {
+            let deep = self.take("//");
+            if !deep
+                && self.take("/")
+                && steps.is_empty()
+                && matches!(start, Start::Root)
+                && matches!(self.peek(), "" | ")" | "," | "]" | "|" | "=")
+            {
+                break;
+            }
+            let (axis, test) = if self.take("..") {
+                (Parent, Test::Any)
+            } else if self.take(".") {
+                (SelfNode, Test::Any)
+            } else {
+                let axis = if self.take("@") {
+                    Attribute
+                } else if self.next_is("::") {
+                    let axis = match self.peek() {
+                        "child" => Child,
+                        "attribute" => Attribute,
+                        "parent" => Parent,
+                        "self" => SelfNode,
+                        "ancestor" => Ancestor,
+                        "ancestor-or-self" => AncestorOrSelf,
+                        "descendant" => Descendant,
+                        "descendant-or-self" => DescendantOrSelf,
+                        "preceding" => Preceding,
+                        "following" => Following,
+                        "preceding-sibling" => PrecedingSibling,
+                        "following-sibling" => FollowingSibling,
+                        _ => return Err(self.error("unsupported axis")),
+                    };
+                    self.pos += 2;
+                    axis
+                } else {
+                    Child
+                };
+                (axis, self.test(axis == Attribute)?)
+            };
+            steps.push(Step {
+                deep,
+                axis,
+                test,
+                predicates: self.predicates()?,
+            });
+            if !matches!(self.peek(), "/" | "//") {
+                break;
+            }
+        }
+        Ok(Kind::Path(start, steps))
+    }
+    fn test(&mut self, attribute: bool) -> Result<Test, Error> {
+        let token = self.peek();
+        if self.next_is("(") {
+            self.pos += 2;
+            let test = match token {
+                "node" => Test::Any,
+                "text" => Test::Text,
+                "comment" => Test::Comment,
+                "element" | "attribute" => {
+                    let default = if token == "attribute" {
+                        ""
+                    } else {
+                        self.context.namespaces.get("").map_or("", String::as_str)
+                    };
+                    let name = if self.peek() == ")" || self.take("*") {
+                        None
+                    } else {
+                        Some(self.name(default)?)
+                    };
+                    if token == "element" {
+                        Test::Element(name)
+                    } else {
+                        Test::Attribute(name)
+                    }
+                }
+                "document-node" => Test::Document,
+                "processing-instruction" => {
+                    let target = if self.peek() == ")" {
+                        None
+                    } else {
+                        let target = self.peek().trim_matches(['\'', '"']);
+                        if !ncname(target) {
+                            return Err(self.error("invalid instruction target"));
+                        }
+                        self.pos += 1;
+                        Some(target.to_owned())
+                    };
+                    Test::Pi(target)
+                }
+                _ => return Err(self.error("unsupported node test")),
+            };
+            self.expect(")")?;
+            return Ok(test);
+        }
+        if self.take("*") {
+            return Ok(Test::Wildcard {
+                uri: None,
+                local: None,
+            });
+        }
+        if let Some(local) = token.strip_prefix("*:") {
+            self.pos += 1;
+            return Ok(Test::Wildcard {
+                uri: None,
+                local: Some(local.into()),
+            });
+        }
+        if let Some(prefix) = token.strip_suffix(":*") {
+            let uri = self
+                .context
+                .namespaces
+                .get(prefix)
+                .ok_or_else(|| self.error("unknown namespace prefix"))?;
+            self.pos += 1;
+            return Ok(Test::Wildcard {
+                uri: Some(uri.clone()),
+                local: None,
+            });
+        }
+        let default = if attribute {
+            ""
+        } else {
+            self.context.namespaces.get("").map_or("", String::as_str)
+        };
+        Ok(Test::Name(self.name(default)?))
+    }
+}

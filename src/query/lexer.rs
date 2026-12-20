@@ -1,0 +1,138 @@
+use super::Error;
+use crate::import::ncname;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Token<'a> {
+    pub text: &'a str,
+    pub start: usize,
+}
+
+pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let bytes = source.as_bytes();
+    while i < bytes.len() {
+        let start = i;
+        let rest = &source[i..];
+        let error = |msg| Error::at(source, start, msg);
+        if rest.starts_with("(:") {
+            i += 2;
+            let mut depth = 1;
+            while depth > 0 {
+                match bytes.get(i..i + 2) {
+                    Some(b"(:") => {
+                        depth += 1;
+                        i += 2;
+                    }
+                    Some(b":)") => {
+                        depth -= 1;
+                        i += 2;
+                    }
+                    Some(_) => i += 1,
+                    None => return Err(error("unterminated comment")),
+                }
+            }
+            continue;
+        }
+        match bytes[i] {
+            _ if ["::", "..", "<=", ">=", "!=", "<<", ">>", "||"]
+                .iter()
+                .any(|op| rest.starts_with(op)) =>
+            {
+                i += 2
+            }
+            b'*' if rest.starts_with("*:") => {
+                i += 2;
+                let local = i;
+                for c in source[local..].chars() {
+                    if c.is_ascii() && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    {
+                        break;
+                    }
+                    i += c.len_utf8();
+                }
+                if !ncname(&source[local..i]) {
+                    return Err(error("expected wildcard local name"));
+                }
+            }
+            b'!' | b'[' | b']' | b'<' | b'>' | b'=' | b'*' | b'|' => i += 1,
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                i += 1;
+                continue;
+            }
+            quote @ (b'\'' | b'"') => {
+                i += 1;
+                loop {
+                    if i == bytes.len() {
+                        return Err(error("unterminated string"));
+                    }
+                    i += 1;
+                    if bytes[i - 1] == quote {
+                        if bytes.get(i) != Some(&quote) {
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            b'/' if rest.starts_with("//") => i += 2,
+            b':' if rest.starts_with(":=") => i += 2,
+            b'0'..=b'9' | b'.'
+                if bytes[i] != b'.' || bytes.get(i + 1).is_some_and(u8::is_ascii_digit) =>
+            {
+                while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                    i += 1;
+                }
+                if bytes.get(i) == Some(&b'.') {
+                    i += 1;
+                    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                        i += 1;
+                    }
+                }
+                if matches!(bytes.get(i), Some(b'e' | b'E')) {
+                    i += 1;
+                    if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                        i += 1;
+                    }
+                    let digits = i;
+                    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                        i += 1;
+                    }
+                    if i == digits {
+                        return Err(error("expected exponent digits"));
+                    }
+                }
+            }
+            b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-' | b'+' => i += 1,
+            _ => {
+                for c in rest.chars() {
+                    if c.is_ascii()
+                        && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+                    {
+                        break;
+                    }
+                    if c == ':' && matches!(bytes.get(i + 1), Some(b'=' | b':')) {
+                        break;
+                    }
+                    i += c.len_utf8();
+                }
+                if source[start..i].ends_with(':') && bytes.get(i) == Some(&b'*') {
+                    i += 1;
+                }
+                let name = &source[start..i];
+                if !name.split_once(':').map_or_else(
+                    || ncname(name),
+                    |(p, l)| ncname(p) && (ncname(l) || l == "*"),
+                ) {
+                    return Err(error("invalid name or unsupported token"));
+                }
+            }
+        }
+        out.push(Token {
+            text: &source[start..i],
+            start,
+        });
+    }
+    out.push(Token { text: "", start: i });
+    Ok(out)
+}

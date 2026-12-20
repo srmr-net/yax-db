@@ -1,0 +1,288 @@
+use super::{
+    parser::{Axis, Start, Test},
+    *,
+};
+use crate::{NodeKind, ValueKind};
+
+fn matches_test(doc: &Document, p: usize, step: &Step) -> bool {
+    let kind = doc.table().records()[p].kind();
+    // Adjacent text records from DocumentBuilder form one XDM text node.
+    if kind == NodeKind::Value(ValueKind::Text) && doc.table().records()[p - 1].kind() == kind {
+        return false;
+    }
+    let named = |name: &Option<QName>| {
+        name.as_ref().is_none_or(|q| {
+            doc.name(p)
+                .is_some_and(|n| n.uri == q.uri && n.local == q.local)
+        })
+    };
+    match &step.test {
+        Test::Any => true,
+        Test::Element(name) => matches!(kind, NodeKind::Element(_)) && named(name),
+        Test::Attribute(name) => {
+            matches!(kind, NodeKind::Value(ValueKind::Attribute(_))) && named(name)
+        }
+        Test::Document => kind == NodeKind::Document,
+        Test::Comment => kind == NodeKind::Value(ValueKind::Comment),
+        Test::Text => kind == NodeKind::Value(ValueKind::Text),
+        Test::Pi(target) => {
+            matches!(kind, NodeKind::Value(ValueKind::ProcessingInstruction(_)))
+                && target
+                    .as_ref()
+                    .is_none_or(|s| doc.name(p).is_some_and(|n| n.local == s))
+        }
+        test => {
+            let principal = if step.axis == Axis::Attribute {
+                matches!(kind, NodeKind::Value(ValueKind::Attribute(_)))
+            } else {
+                matches!(kind, NodeKind::Element(_))
+            };
+            principal
+                && doc.name(p).is_some_and(|n| match test {
+                    Test::Name(name) => n.uri == name.uri && n.local == name.local,
+                    Test::Wildcard { uri, local } => {
+                        uri.as_ref().is_none_or(|u| u == n.uri)
+                            && local.as_ref().is_none_or(|l| l == n.local)
+                    }
+                    _ => false,
+                })
+        }
+    }
+}
+
+// Keep reverse axes in proximity order until every step predicate has run.
+fn axis(doc: &Document, p: usize, step: &Step) -> Vec<usize> {
+    use Axis::*;
+    let t = doc.table();
+    let records = t.records();
+    let end = |i: usize| i + records[i].subtree_size() as usize;
+    let attr = |i: usize| matches!(records[i].kind(), NodeKind::Value(ValueKind::Attribute(_)));
+    let mut out = vec![];
+    let mut add = |i| {
+        if matches_test(doc, i, step) {
+            out.push(i)
+        }
+    };
+    match step.axis {
+        Child => std::iter::successors(t.first_child(p), |&i| t.next_sibling(i)).for_each(add),
+        Attribute => t.attributes(p).unwrap().for_each(add),
+        Parent => {
+            if let Some(i) = t.parent(p) {
+                add(i)
+            }
+        }
+        SelfNode => add(p),
+        Ancestor | AncestorOrSelf => {
+            if step.axis == AncestorOrSelf {
+                add(p)
+            }
+            std::iter::successors(t.parent(p), |&i| t.parent(i)).for_each(add)
+        }
+        Descendant | DescendantOrSelf => {
+            if step.axis == DescendantOrSelf {
+                add(p)
+            }
+            t.descendants(p).unwrap().for_each(add)
+        }
+        PrecedingSibling | FollowingSibling => {
+            if !attr(p)
+                && let Some(parent) = t.parent(p)
+            {
+                if step.axis == FollowingSibling {
+                    std::iter::successors(t.next_sibling(p), |&i| t.next_sibling(i)).for_each(add)
+                } else {
+                    std::iter::successors(t.first_child(parent), |&i| t.next_sibling(i))
+                        .take_while(|&i| i < p)
+                        .for_each(add);
+                    out.reverse()
+                }
+            }
+        }
+        Following => (end(p)..records.len()).filter(|&i| !attr(i)).for_each(add),
+        Preceding => (0..p)
+            .rev()
+            .filter(|&i| !attr(i) && end(i) <= p)
+            .for_each(add),
+    }
+    out
+}
+
+fn equality(step: &Step) -> Option<(&QName, &str)> {
+    let Kind::Binary(op, left, right) = &step.predicates.first()?.kind else {
+        return None;
+    };
+    if !matches!(op.as_str(), "=" | "eq") {
+        return None;
+    }
+    let Kind::Literal(Atomic::String(value)) = &right.kind else {
+        return None;
+    };
+    let Kind::Path(Start::Focus, steps) = &left.kind else {
+        return None;
+    };
+    let [
+        Step {
+            deep: false,
+            axis: Axis::Attribute,
+            test: Test::Name(name),
+            predicates,
+        },
+    ] = steps.as_slice()
+    else {
+        return None;
+    };
+    predicates.is_empty().then_some((name, value.as_str()))
+}
+
+// Only collapse // into a single range when no positional predicate can
+// observe the individual child lists. Exact attribute equality is focus-safe.
+fn indexed<'a>(ctx: &DynamicContext<'a>, node: Node<'a>, step: &Step) -> Option<Vec<usize>> {
+    let doc = node.document();
+    let Test::Name(name) = &step.test else {
+        return None;
+    };
+    if ctx.scan_only || !matches!(step.axis, Axis::Child | Axis::Descendant | Axis::Attribute) {
+        return None;
+    }
+    let eq = equality(step);
+    if !step.predicates.is_empty() && (eq.is_none() || step.predicates.len() != 1) {
+        return None;
+    }
+    if step.axis == Axis::Attribute && (!step.deep || eq.is_some()) {
+        return None;
+    }
+    let index = ctx.index_for(doc)?;
+    let t = doc.table();
+    let p = node.pre();
+    let end = p + t.records()[p].subtree_size() as usize;
+    // Restrict sorted postings to this subtree before examining parents.
+    let within = |hits: &[u32]| {
+        hits.partition_point(|&i| i as usize <= p)..hits.partition_point(|&i| (i as usize) < end)
+    };
+    let deep = step.deep || step.axis == Axis::Descendant;
+    let in_scope = |&i: &usize| i > p && i < end && (deep || t.parent(i) == Some(p));
+    Some(if let Some((attr, value)) = eq {
+        let hits = index.lookup_attribute_value_positions(&attr.uri, &attr.local, value);
+        hits[within(hits)]
+            .iter()
+            .filter_map(|&i| t.parent(i as usize))
+            .filter(in_scope)
+            .filter(|&i| matches_test(doc, i, step))
+            .collect()
+    } else {
+        let kind = if step.axis == Axis::Attribute {
+            NameKind::Attribute
+        } else {
+            NameKind::Element
+        };
+        let hits = index.lookup_positions(kind, &name.uri, &name.local);
+        hits[within(hits)]
+            .iter()
+            .map(|&i| i as usize)
+            .filter(in_scope)
+            .collect()
+    })
+}
+
+pub(super) fn normalize(items: &mut Sequence<'_>) {
+    items.sort_unstable_by_key(|item| match item {
+        Item::Node(n) => n.order_key(),
+        _ => unreachable!(),
+    });
+    items.dedup();
+}
+
+impl Query {
+    pub(super) fn filter<'a, 'q>(
+        &'q self,
+        mut items: Sequence<'a>,
+        predicates: &'q [Expr],
+        ctx: &DynamicContext<'a>,
+        locals: &mut Locals<'q, 'a>,
+    ) -> Result<Sequence<'a>, Error> {
+        for pred in predicates {
+            let size = items.len();
+            let mut kept = Vec::new();
+            let mut nested = ctx.clone();
+            for (i, item) in items.into_iter().enumerate() {
+                nested.focus = Some((item.clone(), i + 1, size));
+                let result = self.eval(pred, &nested, locals)?;
+                let pass = match result.as_slice() {
+                    [Item::Atomic(Atomic::Integer(n))] => *n == (i + 1) as i64,
+                    [Item::Atomic(Atomic::Decimal(n))] => *n == Decimal::from(i + 1),
+                    [Item::Atomic(Atomic::Double(n))] => *n == (i + 1) as f64,
+                    _ => effective_boolean(&result).ok_or_else(|| {
+                        Error::at(&self.source, pred.offset, "invalid predicate value")
+                    })?,
+                };
+                if pass {
+                    kept.push(item)
+                }
+            }
+            items = kept;
+        }
+        Ok(items)
+    }
+
+    pub(super) fn steps<'a, 'q>(
+        &'q self,
+        mut items: Sequence<'a>,
+        steps: &'q [Step],
+        ctx: &DynamicContext<'a>,
+        locals: &mut Locals<'q, 'a>,
+        offset: usize,
+    ) -> Result<Sequence<'a>, Error> {
+        for step in steps {
+            let mut output = vec![];
+            for item in items {
+                let Item::Node(n) = item else {
+                    return Err(Error::at(&self.source, offset, "path requires nodes"));
+                };
+                let doc = n.document();
+                if let Some(hits) = indexed(ctx, n, step) {
+                    output.extend(hits.into_iter().map(|i| Item::Node(n.at(i))));
+                    continue;
+                }
+                let mut visit = |p| {
+                    let candidates = axis(doc, p, step)
+                        .into_iter()
+                        .map(|i| Item::Node(n.at(i)))
+                        .collect();
+                    output.extend(self.filter(candidates, &step.predicates, ctx, locals)?);
+                    Ok::<_, Error>(())
+                };
+                visit(n.pre())?;
+                if step.deep {
+                    for p in doc.table().descendants(n.pre()).unwrap() {
+                        visit(p)?
+                    }
+                }
+            }
+            normalize(&mut output);
+            items = output;
+        }
+        Ok(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equality_uses_the_value_index_only_when_enabled() {
+        let doc = Document::from_xml("<r><a key='x'/><a key='y'/></r>").unwrap();
+        let mut ctx = DynamicContext::document(&doc);
+        let query = Query::xpath("//a[@key='y']").unwrap();
+        ctx.use_indexes(false);
+        let expected = query.evaluate(&ctx).unwrap();
+        assert!(ctx.index.get().is_none());
+        ctx.use_indexes(true);
+        Query::xpath("//a").unwrap().evaluate(&ctx).unwrap();
+        let index = &ctx.index.get().unwrap().1;
+        assert!(!index.has_value_index("", "key"));
+        assert_eq!(query.evaluate(&ctx).unwrap(), expected);
+        assert!(index.has_value_index("", "key"));
+        assert_eq!(query.evaluate(&ctx).unwrap(), expected);
+    }
+}

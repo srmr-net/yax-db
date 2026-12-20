@@ -113,6 +113,11 @@ impl NameIndex<'_> {
         uri: &str,
         local: &str,
     ) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.lookup_positions(kind, uri, local)
+            .iter()
+            .map(|&pre| pre as usize)
+    }
+    pub(crate) fn lookup_positions(&self, kind: NameKind, uri: &str, local: &str) -> &[u32] {
         self.doc
             .names()
             .lookup(uri, local)
@@ -121,8 +126,6 @@ impl NameIndex<'_> {
                 NameKind::Attribute => self.attributes.get(id as usize - 1).map(|a| &a.positions),
             })
             .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .map(|&pre| pre as usize)
     }
 
     /// Return attribute positions in document order for an exact UTF-8 value.
@@ -134,6 +137,16 @@ impl NameIndex<'_> {
         local: &str,
         value: &str,
     ) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.lookup_attribute_value_positions(uri, local, value)
+            .iter()
+            .map(|&pre| pre as usize)
+    }
+    pub(crate) fn lookup_attribute_value_positions(
+        &self,
+        uri: &str,
+        local: &str,
+        value: &str,
+    ) -> &[u32] {
         self.doc
             .names()
             .lookup(uri, local)
@@ -152,7 +165,16 @@ impl NameIndex<'_> {
                 values.get(value)
             })
             .map_or(&[][..], Hits::positions)
-            .iter()
-            .map(|&pre| pre as usize)
+    }
+}
+
+#[cfg(test)]
+impl NameIndex<'_> {
+    pub(crate) fn has_value_index(&self, uri: &str, local: &str) -> bool {
+        self.doc
+            .names()
+            .lookup(uri, local)
+            .and_then(|id| self.attributes.get(id as usize - 1))
+            .is_some_and(|attrs| attrs.values.get().is_some())
     }
 }

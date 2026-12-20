@@ -1,0 +1,188 @@
+use yax_db::{
+    Document,
+    query::{DynamicContext, Item, Language, Query, StaticContext},
+};
+
+const XML: &str = r#"<r><g><a k="x" n="1">A</a><a k="y" n="2">B</a><a k="x" n="3">C</a></g><g><a k="x" n="4">D</a></g><!--ok--><?p data?></r>"#;
+
+fn compare(expressions: &[&str]) {
+    let doc = Document::from_xml(XML).unwrap();
+    let mut xee = doc.xpath().unwrap();
+    let indexed = DynamicContext::document(&doc);
+    let mut scan = DynamicContext::document(&doc);
+    scan.use_indexes(false);
+    for source in expressions {
+        let query = Query::xpath(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        let items = query
+            .evaluate(&indexed)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(items, query.evaluate(&scan).unwrap(), "{source}");
+        assert_eq!(
+            items,
+            Query::xquery(source).unwrap().evaluate(&indexed).unwrap(),
+            "{source}"
+        );
+        let actual: Vec<_> = items.iter().map(Item::string_value).collect();
+        let expected = xee
+            .query(source)
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(actual, expected, "{source}");
+    }
+}
+
+#[test]
+fn axes_and_proximity() {
+    compare(&[
+        "/child::r/descendant::a/attribute::n",
+        "//a[1]",
+        "(//a)[1]",
+        "//a[last()]",
+        "//a[position() mod 2 = 1]",
+        "//a[@k='x'][last()]",
+        "//a[@k='x']/text()",
+        "//a[2]/preceding-sibling::*[1]",
+        "//a[3]/preceding-sibling::a[1]",
+        "(//a[3]/preceding-sibling::a)[1]",
+        "//a[1]/following-sibling::a[1]",
+        "//a[@n='3']/ancestor::*[1]",
+        "//a/ancestor-or-self::element()",
+        "//a[2]/preceding::a[1]",
+        "//a[@n='2']/following::a[1]",
+        "//@n/parent::a",
+        "//a/../self::g",
+        "//g/descendant-or-self::*",
+        "/r/node()",
+        "//comment()",
+        "//processing-instruction()",
+        "//a/@*",
+        "/r/g/a[text()='B']",
+        "/r/*[a[@n > 2]]",
+        "//a[not(@k = 'y')]",
+        "//a[@n >= 2 and @n < 4]",
+        "//a[.='A' or .='D']",
+        "(//g)[1]/a[last()-1]",
+        "let $g := //g return $g/a[1]",
+        "//a/ancestor::document-node()",
+    ]);
+}
+
+#[test]
+fn operators_and_precedence() {
+    compare(&[
+        "1 + 2 * 3",
+        "10 - 2 - 3",
+        "-(1 + 2)",
+        "-5 idiv 2",
+        "-5 mod 2",
+        "5 div 2",
+        "1.5 + 2.5",
+        "1 to 2 + 2",
+        "(1 to 5)[position() > 2]",
+        "'a' || 'b'",
+        "true() or false() and false()",
+        "(1,2) = 2",
+        "(1,2) != 2",
+        "() eq 3",
+        "3 ge 3",
+        "4 lt 2",
+        "2 ne 3",
+        "3 le 4",
+        "(//a)[1] is (//a)[1]",
+        "(//a)[1] << (//a)[2]",
+        "(//a)[2] >> (//a)[1]",
+        "//a[1] | //a[2]",
+        "//a except //a[1]",
+        "//a intersect //a[@k='x']",
+        "count(//a[@k='x']) + 1",
+        "//a[@n = (1,3)]",
+        "//a[@n + 1 = 3]",
+    ]);
+}
+
+#[test]
+fn namespace_wildcards_and_index_scope() {
+    let doc =
+        Document::from_xml(r#"<r xmlns:p="urn:p"><p:a p:id="x"/><a/><g><p:a p:id="x"/></g></r>"#)
+            .unwrap();
+    let mut sc = StaticContext::default();
+    sc.namespace("n", "urn:p");
+    let ctx = DynamicContext::document(&doc);
+    for (source, count) in [
+        ("//n:*", 2),
+        ("//*:a", 3),
+        ("/r/n:a[@n:id='x']", 1),
+        ("//n:a[@n:id='x']", 2),
+        ("//@*:id", 2),
+        ("//n:a[@id='x']", 0),
+    ] {
+        let q = sc.compile(Language::XPath, source).unwrap();
+        let indexed = q.evaluate(&ctx).unwrap();
+        assert_eq!(indexed.len(), count, "{source}");
+        let mut scan = DynamicContext::document(&doc);
+        scan.use_indexes(false);
+        assert_eq!(indexed, q.evaluate(&scan).unwrap());
+    }
+}
+
+#[test]
+fn invalid_operands_and_short_circuit() {
+    let doc = Document::from_xml(XML).unwrap();
+    for source in [
+        "1 div 0",
+        "true() + 1",
+        "(1,2) eq 2",
+        "//a is //a",
+        "1 | 2",
+        "//a[1,2]",
+        "1 = 2 = 3",
+        "1 to 2 to 3",
+        "//a[]",
+        "//a[1",
+        "unknown::a",
+        "1/child::*",
+        "9223372036854775807 + 1",
+    ] {
+        assert!(doc.query_typed(source).is_err(), "{source}");
+    }
+    for source in ["false() and (1 div 0)", "true() or (1 div 0)"] {
+        assert!(doc.query_typed(source).is_ok())
+    }
+}
+
+#[test]
+fn kind_tests_map_focus_and_text_identity() {
+    let doc = Document::from_xml(XML).unwrap();
+    for (source, expected) in [
+        ("//processing-instruction('p')", vec!["data"]),
+        ("//processing-instruction('other')", vec![]),
+        (
+            "//element(a)/attribute::attribute(n)",
+            vec!["1", "2", "3", "4"],
+        ),
+        (
+            "//a ! (position() || ':' || string(.))",
+            vec!["1:A", "2:B", "3:C", "4:D"],
+        ),
+        ("(3,1,3) ! (. * 2)", vec!["6", "2", "6"]),
+    ] {
+        assert_eq!(
+            doc.query_typed(source)
+                .unwrap()
+                .iter()
+                .map(Item::string_value)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    let mut b = yax_db::DocumentBuilder::default();
+    b.start_element(yax_db::Name::unqualified("r")).unwrap();
+    b.text("one").unwrap();
+    b.text("two").unwrap();
+    b.end_element().unwrap();
+    let d = b.finish().unwrap();
+    assert_eq!(d.query_typed("//text()").unwrap().len(), 1);
+    assert_eq!(
+        d.query_typed("//text()[1]").unwrap()[0].string_value(),
+        "onetwo"
+    );
+}

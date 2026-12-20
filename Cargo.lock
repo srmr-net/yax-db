@@ -2225,6 +2225,7 @@ version = "0.1.0"
 dependencies = [
  "memmap2",
  "quick-xml",
+ "rust_decimal",
  "rustix",
  "sha2",
  "thiserror",

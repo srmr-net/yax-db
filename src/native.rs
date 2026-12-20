@@ -1,20 +1,20 @@
-//! Conservative XPath subset. A failed parse always delegates the entire
-//! original expression to Xee, including unknown prefixes and syntax errors.
+//! Try specialized plans, then the shared typed engine, then Xee on the
+//! entire original expression. Both native paths share a snapshot index.
+use crate::query::{DynamicContext, Item, Language, StaticContext};
 use crate::{
     Document, NameIndex, NameKind, NodeKind, QueryError, ValueKind, XPath, import::ncname,
 };
-use std::cell::OnceCell;
 
 /// Reuse the name index and, when needed, an independent Xee tree.
 pub struct Queries<'a> {
     doc: &'a Document,
-    index: OnceCell<NameIndex<'a>>,
+    context: DynamicContext<'a>,
     xee: Option<XPath>,
     cache_values: bool,
 }
 
 impl Document {
-    /// Evaluate once without building a reusable attribute value map.
+    /// Evaluate once. Specialized plans scan attribute postings on one-shot calls.
     pub fn query_with_namespaces(
         &self,
         expr: &str,
@@ -28,7 +28,7 @@ impl Document {
     pub fn queries(&self) -> Queries<'_> {
         Queries {
             doc: self,
-            index: OnceCell::new(),
+            context: DynamicContext::document(self),
             xee: None,
             cache_values: true,
         }
@@ -46,8 +46,17 @@ impl Queries<'_> {
         bindings: &[(&str, &str)],
     ) -> Result<Vec<String>, QueryError> {
         if let Some(plan) = Plan::parse(expr, bindings) {
-            let index = self.index.get_or_init(|| self.doc.name_index());
+            let index = self.context.index_for(self.doc).unwrap();
             return Ok(plan.execute(self.doc, index, self.cache_values));
+        }
+        let mut context = StaticContext::default();
+        for &(prefix, uri) in bindings {
+            context.namespace(prefix, uri);
+        }
+        if let Ok(query) = context.compile(Language::XPath, expr)
+            && let Ok(items) = query.evaluate(&self.context)
+        {
+            return Ok(items.iter().map(Item::string_value).collect());
         }
         if self.xee.is_none() {
             self.xee = Some(self.doc.xpath()?);
@@ -322,7 +331,6 @@ mod tests {
             );
             assert!(queries.xee.is_none(), "{expr}");
         }
-        assert!(queries.index.get().is_some());
     }
 
     #[test]
@@ -355,11 +363,17 @@ mod tests {
         let doc = Document::from_xml("<r><a>first</a><a>second</a></r>").unwrap();
         let mut queries = doc.queries();
         assert_eq!(queries.query("/r/a[2]").unwrap(), ["second"]);
+        assert!(queries.xee.is_none());
+        assert_eq!(
+            queries.query("//a[2]/preceding-sibling::a[1]").unwrap(),
+            ["first"]
+        );
+        assert_eq!(queries.query("1 + count(//a)").unwrap(), ["3"]);
+        assert!(queries.xee.is_none());
+        assert_eq!(queries.query("upper-case('hi')").unwrap(), ["HI"]);
         assert!(queries.xee.is_some());
-        assert!(queries.index.get().is_none());
         assert_eq!(queries.query("string(//a[1])").unwrap(), ["first"]);
         assert!(queries.query("//*[").is_err());
         assert_eq!(queries.query("//a/text()").unwrap(), ["first", "second"]);
-        assert!(queries.index.get().is_some());
     }
 }

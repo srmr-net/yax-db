@@ -239,18 +239,19 @@ Each result item becomes its XPath string value. An empty sequence returns
 an empty vector. Use `xpath.query_with_namespaces("/b:books", &[("b", "urn:books")])`
 to bind query prefixes independently of source prefixes.
 
-`doc.query()` and the CLI automatically use the name index for supported
-absolute paths. Use `doc.queries()` to reuse the index across expressions.
-Reusable sessions build attribute value indexes lazily for equality
-predicates. One-shot calls and the CLI scan the named attribute positions
-instead, avoiding the cost of a disposable value index.
-The native evaluator handles named child and descendant steps, terminal
-attributes or direct text children, simple attribute equality predicates,
-and `count()`. Examples include `//book`, `/books/book[@id='7']/text()`,
-`//@id`, and `count(//book)`. Name matching uses namespace URIs.
+`doc.query()` and the CLI try specialized indexed plans, then the shared
+native evaluator. Reuse `doc.queries()` to share indexes between expressions.
+Exact attribute string predicates can use a lazy value index. Specialized
+one-shot plans scan attribute postings instead.
 
-Other expressions, including wildcards, positional predicates, and unions,
-go to Xee unchanged. The session builds its Xee tree only on first use.
+The native evaluator supports named and wildcard steps, forward and reverse
+axes, predicates, arithmetic, comparisons and node sets. For example,
+`//book[1]` selects the first book under each parent. `(//book)[1]` selects
+one book in document order. `//book[@id='7']/preceding-sibling::book[1]`
+finds the closest earlier book sibling of each matching book.
+
+If native evaluation cannot complete, the string API sends the original
+expression to Xee. The session builds its Xee tree on first use.
 Call `doc.xpath()?` to explicitly use Xee for all expressions. Xee rebuilds
 namespace bindings from stored names, so unused declarations are unavailable.
 
@@ -269,6 +270,28 @@ assert_eq!(doc.table().first_child(root), Some(text));
 assert_eq!(doc.name(root).unwrap().local, "book");
 assert_eq!(doc.value(text), Some("A long title café"));
 ```
+
+## Experimental typed queries
+
+Use `query_typed` to keep nodes and atomic values distinct. Compile once
+with `Query::xpath` or `Query::xquery` to reuse an expression across snapshots.
+
+```rust
+use yax_db::{Document, query::{Atomic, DynamicContext, Item, Query}};
+
+let doc = Document::from_xml("<r><a>one</a><a>two</a></r>")?;
+let query = Query::xquery("let $items := /r/a return ($items, count($items))")?;
+let items = query.evaluate(&DynamicContext::document(&doc))?;
+assert_eq!(items[2], Item::Atomic(Atomic::Integer(2)));
+let Item::Node(first) = items[0] else { panic!() };
+assert_eq!(first.reference(), doc.node_ref(2));
+assert_eq!(first.string_value(), "one");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The [typed subset](docs/query-engine.md#current-typed-subset) reports an
+error for unsupported syntax. Use `Document::query` or the CLI for string
+results with the existing Xee fallback.
 
 ## Experimental batch edits
 

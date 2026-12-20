@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 quick-xml = "0.42.0"
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
 xot = "0.31.2"
 thiserror = "2"
 xee-xpath = "0.1.5"

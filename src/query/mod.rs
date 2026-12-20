@@ -1,0 +1,272 @@
+//! Experimental shared XPath and XQuery subset. Unsupported expressions
+//! return diagnostics. Use [Document::query] for the string API with Xee fallback.
+mod axes;
+mod lexer;
+mod operators;
+use crate::NameIndex;
+use std::sync::{Arc, OnceLock};
+type Locals<'q, 'a> = Vec<(&'q QName, Sequence<'a>)>;
+mod parser;
+mod xdm;
+use crate::{Document, NameKind};
+use parser::{Expr, Kind, Step};
+use std::collections::HashMap;
+pub use xdm::*;
+
+const FN: &str = "http://www.w3.org/2005/xpath-functions";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    XPath,
+    XQuery,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{line}:{column}: {message}")]
+pub struct Error {
+    pub line: usize,
+    pub column: usize,
+    pub offset: usize,
+    pub message: String,
+}
+impl Error {
+    fn at(source: &str, offset: usize, message: &str) -> Self {
+        let prefix = &source[..offset];
+        Self {
+            offset,
+            line: prefix.bytes().filter(|&b| b == b'\n').count() + 1,
+            column: prefix.rsplit('\n').next().unwrap().chars().count() + 1,
+            message: message.into(),
+        }
+    }
+}
+
+pub struct StaticContext {
+    namespaces: HashMap<String, String>,
+}
+impl Default for StaticContext {
+    fn default() -> Self {
+        Self {
+            namespaces: HashMap::from([
+                ("fn".into(), FN.into()),
+                ("xml".into(), "http://www.w3.org/XML/1998/namespace".into()),
+            ]),
+        }
+    }
+}
+impl StaticContext {
+    /// An empty prefix sets the default element namespace.
+    pub fn namespace(&mut self, prefix: &str, uri: &str) {
+        self.namespaces.insert(prefix.into(), uri.into());
+    }
+    pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
+        Ok(Query {
+            expr: parser::parse(source, self, language)?,
+            source: source.into(),
+        })
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct DynamicContext<'a> {
+    focus: Option<(Item<'a>, usize, usize)>,
+    variables: Arc<HashMap<QName, Sequence<'a>>>,
+    index: Arc<OnceLock<(&'a Document, NameIndex<'a>)>>,
+    scan_only: bool,
+}
+impl<'a> DynamicContext<'a> {
+    pub(crate) fn index_for(&self, doc: &'a Document) -> Option<&NameIndex<'a>> {
+        let (owner, index) = self.index.get_or_init(|| (doc, doc.name_index()));
+        std::ptr::eq(*owner, doc).then_some(index)
+    }
+
+    pub fn document(doc: &'a Document) -> Self {
+        Self {
+            focus: Some((Item::Node(Node::stored(doc, 0).unwrap()), 1, 1)),
+            ..Self::default()
+        }
+    }
+    /// Disable indexed lookups for differential testing and one-off scans.
+    pub fn use_indexes(&mut self, enabled: bool) {
+        self.scan_only = !enabled;
+    }
+    pub fn set_focus(
+        &mut self,
+        item: Item<'a>,
+        position: usize,
+        size: usize,
+    ) -> Result<(), &'static str> {
+        if position == 0 || position > size || size > i64::MAX as usize {
+            return Err("focus requires 1 <= position <= size <= i64::MAX");
+        }
+        self.focus = Some((item, position, size));
+        Ok(())
+    }
+    pub fn bind(&mut self, name: QName, value: Sequence<'a>) {
+        Arc::make_mut(&mut self.variables).insert(name, value);
+    }
+}
+
+/// A parsed expression with expanded names, reusable across snapshots.
+#[derive(Debug)]
+pub struct Query {
+    source: String,
+    expr: Expr,
+}
+impl Query {
+    pub fn xpath(source: &str) -> Result<Self, Error> {
+        StaticContext::default().compile(Language::XPath, source)
+    }
+    pub fn xquery(source: &str) -> Result<Self, Error> {
+        StaticContext::default().compile(Language::XQuery, source)
+    }
+    pub fn evaluate<'a>(&self, context: &DynamicContext<'a>) -> Result<Sequence<'a>, Error> {
+        self.eval(&self.expr, context, &mut Vec::new())
+    }
+
+    fn eval<'a, 'q>(
+        &'q self,
+        expr: &'q Expr,
+        ctx: &DynamicContext<'a>,
+        locals: &mut Vec<(&'q QName, Sequence<'a>)>,
+    ) -> Result<Sequence<'a>, Error> {
+        let error = |msg| Error::at(&self.source, expr.offset, msg);
+        let focus = || {
+            ctx.focus
+                .as_ref()
+                .ok_or_else(|| error("absent context item"))
+        };
+        let atomic = match &expr.kind {
+            Kind::Literal(a) => a.clone(),
+            Kind::Context => return Ok(vec![focus()?.0.clone()]),
+            Kind::Variable(name) => {
+                return locals
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, v)| v)
+                    .or_else(|| ctx.variables.get(name))
+                    .cloned()
+                    .ok_or_else(|| error("unbound variable"));
+            }
+            Kind::Let(name, value, body) => {
+                let value = self.eval(value, ctx, locals)?;
+                locals.push((name, value));
+                let result = self.eval(body, ctx, locals);
+                locals.pop();
+                return result;
+            }
+            Kind::Sequence(items) => {
+                let mut out = vec![];
+                for item in items {
+                    out.extend(self.eval(item, ctx, locals)?);
+                }
+                return Ok(out);
+            }
+            Kind::Path(start, steps) => {
+                let input = match start {
+                    parser::Start::Input(e) => self.eval(e, ctx, locals)?,
+                    parser::Start::Focus => vec![focus()?.0.clone()],
+                    parser::Start::Root => {
+                        let Item::Node(n) = focus()?.0 else {
+                            return Err(error("path requires a node"));
+                        };
+                        vec![Item::Node(n.at(0))]
+                    }
+                };
+                return self.steps(input, steps, ctx, locals, expr.offset);
+            }
+            Kind::Filter(input, predicates) => {
+                let items = self.eval(input, ctx, locals)?;
+                return self.filter(items, predicates, ctx, locals);
+            }
+            Kind::Unary(negative, e) => {
+                let items = self.eval(e, ctx, locals)?;
+                return operators::unary(*negative, items).map_err(error);
+            }
+            Kind::Binary(op, left, right) => {
+                let a = self.eval(left, ctx, locals)?;
+                if op == "!" {
+                    let mut nested = ctx.clone();
+                    let size = a.len();
+                    let mut out = vec![];
+                    for (i, item) in a.into_iter().enumerate() {
+                        nested.focus = Some((item, i + 1, size));
+                        out.extend(self.eval(right, &nested, locals)?);
+                    }
+                    return Ok(out);
+                }
+                if matches!(op.as_str(), "and" | "or") {
+                    let first =
+                        effective_boolean(&a).ok_or_else(|| error("invalid boolean operand"))?;
+                    let result = if first == (op == "or") {
+                        first
+                    } else {
+                        effective_boolean(&self.eval(right, ctx, locals)?)
+                            .ok_or_else(|| error("invalid boolean operand"))?
+                    };
+                    Atomic::Boolean(result)
+                } else {
+                    let b = self.eval(right, ctx, locals)?;
+                    return operators::binary(op, a, b).map_err(error);
+                }
+            }
+            Kind::Call(name, args) => {
+                let mut input = match args.as_slice() {
+                    [] => vec![],
+                    [arg] => self.eval(arg, ctx, locals)?,
+                    _ => return Err(error("unsupported function arity")),
+                };
+                match (name.as_str(), args.len()) {
+                    ("true", 0) => Atomic::Boolean(true),
+                    ("false", 0) => Atomic::Boolean(false),
+                    ("position", 0) => Atomic::Integer(focus()?.1 as i64),
+                    ("last", 0) => Atomic::Integer(focus()?.2 as i64),
+                    ("count", 1) => Atomic::Integer(input.len() as i64),
+                    ("exists", 1) => Atomic::Boolean(!input.is_empty()),
+                    ("empty", 1) => Atomic::Boolean(input.is_empty()),
+                    ("data", 0 | 1) => {
+                        if args.is_empty() {
+                            input.push(focus()?.0.clone());
+                        }
+                        return Ok(input.iter().map(|i| Item::Atomic(i.atomize())).collect());
+                    }
+                    ("string", 0) => Atomic::String(focus()?.0.string_value()),
+                    ("string", 1) if input.len() <= 1 => {
+                        Atomic::String(input.first().map(Item::string_value).unwrap_or_default())
+                    }
+                    ("boolean" | "not", 1) => Atomic::Boolean(
+                        (name == "not")
+                            ^ effective_boolean(&input)
+                                .ok_or_else(|| error("undefined effective boolean value"))?,
+                    ),
+                    _ => return Err(error("unsupported function, arity or argument type")),
+                }
+            }
+        };
+        Ok(vec![Item::Atomic(atomic)])
+    }
+}
+
+fn effective_boolean(items: &[Item<'_>]) -> Option<bool> {
+    Some(match items {
+        [] => false,
+        [Item::Node(_), ..] => true,
+        [Item::Atomic(a)] => match a {
+            Atomic::String(s) | Atomic::UntypedAtomic(s) => !s.is_empty(),
+            Atomic::Boolean(b) => *b,
+            Atomic::Integer(n) => *n != 0,
+            Atomic::Decimal(n) => !n.is_zero(),
+            Atomic::Double(n) => *n != 0.0 && !n.is_nan(),
+            Atomic::QName(_) => return None,
+        },
+        _ => return None,
+    })
+}
+
+impl Document {
+    /// Evaluate the shared typed XPath subset against this snapshot.
+    pub fn query_typed(&self, source: &str) -> Result<Sequence<'_>, Error> {
+        Query::xpath(source)?.evaluate(&DynamicContext::document(self))
+    }
+}

@@ -1,15 +1,77 @@
 # A shared native XPath and XQuery engine
 
-**Proposed direction.** Build one engine with XPath 3.1 and XQuery 3.1
+**Incremental implementation.** Build one engine with XPath 3.1 and XQuery 3.1
 entry points. Keep Xee available for unsupported XPath queries during the
 transition. Track implementation progress in the [roadmap](../TODO.md).
 
+## Current typed subset
+
+The experimental [Rust API](../src/query/mod.rs) parses both languages into
+a shared AST. `StaticContext::compile` resolves namespace prefixes and checks
+supported function names and arities. Use `DynamicContext::bind` for external
+variables and `set_focus` for an item, one-based position and size.
+Diagnostics carry a byte offset and one-based line and character column.
+
+- Both entry points support literals, nested comments, sequences, variables,
+  single-binding `let` expressions, context items and named paths using
+  `/`, `//` and `@`. XQuery also accepts a 3.1 version declaration and
+  character references in strings.
+- Functions include `count`, `exists`, `empty`, `data`, `string`, `boolean`,
+  `true`, `false`, `not`, `position` and `last`. Conversions cover atomization,
+  string values and effective boolean values. General casts remain future work.
+- Results are materialized. Integers use `i64`, decimals use `rust_decimal`,
+  and doubles use `f64`. Expression nesting is limited to 64 levels.
+  `ConstructedTree` wraps an in-memory document with transient node identity.
+  XML constructors, full FLWOR, type operators and higher-order calls
+  remain outside this subset.
+- Paths support all twelve non-namespace axes, kind tests, namespace
+  wildcards and chained predicates. The deprecated namespace axis is
+  unsupported. Reverse steps evaluate predicates in proximity order before
+  sorting and removing duplicates. Parenthesized filters preserve input
+  sequence order. Each predicate receives a fresh position and size.
+- Operators include unary signs, arithmetic, short-circuit `and` and `or`,
+  general, value and node comparisons, concatenation, simple map, ranges,
+  union, intersection and difference. A materialized range is limited to
+  one million items. Each operator chain allows up to 64 binary operations.
+
+### Native execution
+
+Reuse a `DynamicContext` to share the snapshot's lazy name and attribute
+value indexes. Named lookups use binary search to restrict postings to the
+context subtree. A single exact attribute string predicate can start with
+matching attribute positions and check the owner and path. A predicate
+such as `//a[1]` retains the separate child lists for each parent.
+Call `context.use_indexes(false)` to compare typed results against traversal.
+
+The string API first tries specialized plans, then the shared evaluator.
+It delegates the entire original expression to Xee if native evaluation
+fails. The typed API returns a diagnostic instead of inferring types from
+Xee strings.
+
+### Verification
+
+Run `cargo test --test query --test native_xpath --test qt3` for typed and differential checks
+and a synthetic QT3 runner fixture. To run a local W3C QT3 test-set file,
+set `QT3_SET` to its path and use the following command.
+
+```sh
+QT3_LANGUAGE=xpath cargo test --test qt3 external_set -- --ignored --nocapture
+```
+
+Choose `xquery` for the other entry point. Optionally set `QT3_CASES` to a
+space-separated list of case names. The adapter accepts inline context-free
+tests with a single boolean, empty, count or string-value assertion. It
+reports skips for dependencies, environments, external queries and other
+assertions. Selected expressions that fail compilation or evaluation fail
+the test. A run with no eligible cases also fails. The fixture tests the
+adapter only and provides no W3C conformance score.
+
 ## Why own the evaluator?
 
-Today [the native fast path](../src/native.rs) recognizes a small set of
-indexed queries. Other expressions go to [the Xee adapter](../src/xpath.rs),
+[The specialized fast path](../src/native.rs) recognizes common indexed
+queries. Expressions beyond both native paths go to [the Xee adapter](../src/xpath.rs),
 which builds a separate Xot tree from the snapshot. Reusing a session
-amortizes construction, but the tree still consumes memory. Both public
+amortizes construction, but the tree still consumes memory. Both original
 query paths return strings, losing the distinction between a node, its
 string value and a typed atomic value.
 

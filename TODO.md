@@ -48,16 +48,18 @@ fallback for unsupported standalone XPath expressions during migration.
 
 ### Shared foundations
 
-- [ ] Define XDM sequences, atomic types, stored and constructed node identity, and typed results. Preserve the string query API.
-- [ ] Build a shared lexer, expression parser and AST with language-specific entry points and source diagnostics.
-- [ ] Implement static and dynamic contexts, variable bindings, focus and type conversions.
-- [ ] Set up W3C QT3 conformance and differential tests. Track unsupported features and skipped cases.
+- [x] Define initial XDM sequences, atomic types, stored and constructed node identity, and typed results. Preserve the string query API.
+- [x] Build a shared lexer, expression parser and AST with language-specific entry points and source diagnostics.
+- [x] Implement namespace and dynamic contexts, variable bindings, focus, atomization and basic conversions.
+- [x] Add Xee differential tests and a [QT3 test-set adapter](docs/query-engine.md#verification) with skip reporting.
+- [ ] Run external W3C QT3 cases, record baseline results and expand dependency and assertion coverage.
 
 ### Native XPath
 
-- [ ] Port the existing native fast path and indexes to the shared evaluator.
-- [ ] Implement axes, node tests, wildcards, namespaces and predicates. Test ordering and duplicate removal.
-- [ ] Add sequence operations, arithmetic, comparisons, conditionals and core functions.
+- [x] Share name and attribute value indexes across specialized plans and typed evaluation. Compare indexed results with scans.
+- [x] Implement twelve non-namespace axes, node tests, wildcards, namespaces and predicates. Test ordering and duplicate removal.
+- [x] Add arithmetic, boolean, comparison, string concatenation, range, node set and simple map operators.
+- [ ] Add conditional expressions, type operators and more core functions.
 
 ### XQuery
 
