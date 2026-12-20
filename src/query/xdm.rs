@@ -93,16 +93,25 @@ impl ConstructedTree {
     }
 }
 
+#[derive(Debug, Clone)]
+enum Tree<'a> {
+    Borrowed(&'a Document),
+    // A function result must outlive the evaluation that created it.
+    Generated(std::sync::Arc<Document>),
+}
+
 /// Identity is local to a particular live tree, even across identical snapshots.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Node<'a> {
-    doc: &'a Document,
+    tree: Tree<'a>,
     pre: usize,
     stored: bool,
 }
 impl PartialEq for Node<'_> {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.doc, other.doc) && self.pre == other.pre && self.stored == other.stored
+        std::ptr::eq(self.document(), other.document())
+            && self.pre == other.pre
+            && self.stored == other.stored
     }
 }
 impl Eq for Node<'_> {}
@@ -110,50 +119,73 @@ impl<'a> Node<'a> {
     pub fn stored(doc: &'a Document, pre: usize) -> Option<Self> {
         doc.table().records().get(pre)?;
         Some(Self {
-            doc,
+            tree: Tree::Borrowed(doc),
             pre,
             stored: true,
         })
     }
-    pub(super) fn order_key(self) -> (*const Document, usize) {
-        (self.doc, self.pre)
+    pub(super) fn generated(doc: Document, pre: usize) -> Self {
+        Self {
+            tree: Tree::Generated(std::sync::Arc::new(doc)),
+            pre,
+            stored: false,
+        }
     }
-    pub fn pre(self) -> usize {
+    pub(super) fn order_key(&self) -> (*const Document, usize) {
+        (self.document(), self.pre)
+    }
+    pub fn pre(&self) -> usize {
         self.pre
     }
-    pub fn reference(self) -> Option<NodeRef> {
+    pub fn reference(&self) -> Option<NodeRef> {
         if self.stored {
-            self.doc.node_ref(self.pre)
+            self.document().node_ref(self.pre)
         } else {
             None
         }
     }
-    pub fn kind(self) -> NodeKind {
-        self.doc.table().records()[self.pre].kind()
+    pub fn kind(&self) -> NodeKind {
+        self.document().table().records()[self.pre].kind()
     }
-    pub(super) fn document(self) -> &'a Document {
-        self.doc
-    }
-    pub(super) fn at(self, pre: usize) -> Self {
-        Self { pre, ..self }
-    }
-    pub fn string_value(self) -> String {
-        if self.kind() == NodeKind::Value(ValueKind::Text) {
-            let records = self.doc.table().records();
-            return std::iter::successors(Some(self.pre), |&p| self.doc.table().next_sibling(p))
-                .take_while(|&p| records[p].kind() == self.kind())
-                .filter_map(|p| self.doc.value(p))
-                .collect();
+    pub(super) fn borrowed(&self) -> Option<&'a Document> {
+        match self.tree {
+            Tree::Borrowed(doc) => Some(doc),
+            Tree::Generated(_) => None,
         }
-        if let Some(v) = self.doc.value(self.pre) {
+    }
+    pub(super) fn document(&self) -> &Document {
+        match &self.tree {
+            Tree::Borrowed(doc) => doc,
+            Tree::Generated(doc) => doc,
+        }
+    }
+    pub(super) fn at(&self, pre: usize) -> Self {
+        Self {
+            pre,
+            ..self.clone()
+        }
+    }
+    pub fn string_value(&self) -> String {
+        if self.kind() == NodeKind::Value(ValueKind::Text) {
+            let records = self.document().table().records();
+            return std::iter::successors(Some(self.pre), |&p| {
+                self.document().table().next_sibling(p)
+            })
+            .take_while(|&p| records[p].kind() == self.kind())
+            .filter_map(|p| self.document().value(p))
+            .collect();
+        }
+        if let Some(v) = self.document().value(self.pre) {
             return v.into();
         }
-        self.doc
+        self.document()
             .table()
             .descendants(self.pre)
             .unwrap()
-            .filter(|&i| self.doc.table().records()[i].kind() == NodeKind::Value(ValueKind::Text))
-            .filter_map(|i| self.doc.value(i))
+            .filter(|&i| {
+                self.document().table().records()[i].kind() == NodeKind::Value(ValueKind::Text)
+            })
+            .filter_map(|i| self.document().value(i))
             .collect()
     }
 }

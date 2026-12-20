@@ -139,8 +139,8 @@ fn equality(step: &Step) -> Option<(&QName, &str)> {
 
 // Only collapse // into a single range when no positional predicate can
 // observe the individual child lists. Exact attribute equality is focus-safe.
-fn indexed<'a>(ctx: &DynamicContext<'a>, node: Node<'a>, step: &Step) -> Option<Vec<usize>> {
-    let doc = node.document();
+fn indexed<'a>(ctx: &DynamicContext<'a>, node: &Node<'a>, step: &Step) -> Option<Vec<usize>> {
+    let doc = node.borrowed()?;
     let Test::Name(name) = &step.test else {
         return None;
     };
@@ -256,13 +256,15 @@ impl Query {
                     ));
                 };
                 let doc = n.document();
-                if let Some(hits) = indexed(ctx, n, step) {
+                if let Some(hits) = indexed(ctx, &n, step) {
                     output.extend(hits.into_iter().map(|i| Item::Node(n.at(i))));
                     continue;
                 }
                 let mut visit = |p| {
                     let candidates = axis(doc, p, step)
                         .into_iter()
+                        // Generated elements have no XDM document parent.
+                        .filter(|&i| i != 0 || n.borrowed().is_some())
                         .map(|i| Item::Node(n.at(i)))
                         .collect();
                     output.extend(self.filter(candidates, &step.predicates, ctx, locals)?);

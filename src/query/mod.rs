@@ -34,6 +34,7 @@ pub enum ErrorCode {
     XPST0017,
     XPST0081,
     XPDY0002,
+    XPDY0050,
     XPTY0004,
     XPTY0019,
     XPTY0020,
@@ -53,6 +54,10 @@ pub enum ErrorCode {
     FORG0006,
     FOCH0001,
     FOCH0002,
+    FORX0001,
+    FORX0002,
+    FORX0003,
+    FORX0004,
     FONS0004,
     Unsupported,
 }
@@ -227,6 +232,20 @@ impl Query {
                     .cloned()
                     .ok_or_else(|| error(XPST0008, "unbound variable"));
             }
+            Kind::Quantified(every, name, source, body) => {
+                let mut result = *every;
+                for item in self.eval(source, ctx, locals)? {
+                    locals.push((name, vec![item]));
+                    let test = self.eval(body, ctx, locals);
+                    locals.pop();
+                    result = effective_boolean(&test?)
+                        .ok_or_else(|| error(FORG0006, "invalid quantified expression"))?;
+                    if result != *every {
+                        break;
+                    }
+                }
+                Atomic::Boolean(result)
+            }
             Kind::Let(name, value, body) => {
                 let value = self.eval(value, ctx, locals)?;
                 locals.push((name, value));
@@ -245,15 +264,18 @@ impl Query {
                 let input = match start {
                     parser::Start::Input(e) => self.eval(e, ctx, locals)?,
                     parser::Start::Focus => {
-                        let Item::Node(n) = focus()?.0 else {
+                        let Item::Node(n) = &focus()?.0 else {
                             return Err(error(XPTY0020, "axis requires a node context"));
                         };
-                        vec![Item::Node(n)]
+                        vec![Item::Node(n.clone())]
                     }
                     parser::Start::Root => {
-                        let Item::Node(n) = focus()?.0 else {
+                        let Item::Node(n) = &focus()?.0 else {
                             return Err(error(XPTY0020, "path requires a node"));
                         };
+                        if n.borrowed().is_none() {
+                            return Err(error(XPDY0050, "root is not a document node"));
+                        }
                         vec![Item::Node(n.at(0))]
                     }
                 };

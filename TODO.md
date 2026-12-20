@@ -65,7 +65,9 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Add arithmetic, boolean, comparison, string concatenation, range, node set and simple map operators.
 - [x] Expand numeric, aggregate, string, sequence and cardinality functions.
 - [ ] Add conditional expressions and type operators.
-- [ ] Extend core functions with regular expressions, distinct values, deep equality and locale-sensitive collations.
+- [x] Implement XPath regex functions, navigable analysis results and quantified expressions.
+- [ ] Resolve QT4 regex cases `fn-matches-70` and `fn-matches-72` ([details](docs/qt-conformance.md#current-state)).
+- [ ] Extend core functions with distinct values, deep equality and locale-sensitive collations.
 
 ### XQuery
 

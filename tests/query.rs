@@ -51,7 +51,7 @@ fn identity_is_tree_local_and_atomization_is_typed() {
     let result = doc
         .query_typed("(/a, data(/a), string(/a), 1, 1.00, 1e0, true())")
         .unwrap();
-    let Item::Node(first) = result[0] else {
+    let Item::Node(first) = result[0].clone() else {
         panic!()
     };
     assert_eq!(first, Node::stored(&doc, 1).unwrap());
@@ -65,7 +65,7 @@ fn identity_is_tree_local_and_atomization_is_typed() {
     let mut ctx = DynamicContext::default();
     ctx.set_focus(Item::Node(tree.node(0).unwrap()), 1, 1)
         .unwrap();
-    let Item::Node(copy) = Query::xpath("/a").unwrap().evaluate(&ctx).unwrap()[0] else {
+    let Item::Node(copy) = Query::xpath("/a").unwrap().evaluate(&ctx).unwrap()[0].clone() else {
         panic!()
     };
     assert_ne!(first, copy);
@@ -168,10 +168,11 @@ fn compiled_paths_reuse_owned_and_mapped_snapshots() {
     let query = Query::xpath("/r/a").unwrap();
     // SAFETY: this private file stays immutable for the mapping's lifetime.
     let mapped = unsafe { Document::open_mapped(&path) }.unwrap();
-    let Item::Node(a) = query.evaluate(&DynamicContext::document(&doc)).unwrap()[0] else {
+    let Item::Node(a) = query.evaluate(&DynamicContext::document(&doc)).unwrap()[0].clone() else {
         panic!()
     };
-    let Item::Node(b) = query.evaluate(&DynamicContext::document(&mapped)).unwrap()[0] else {
+    let Item::Node(b) = query.evaluate(&DynamicContext::document(&mapped)).unwrap()[0].clone()
+    else {
         panic!()
     };
     assert_ne!(a, b);

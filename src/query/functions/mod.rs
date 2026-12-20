@@ -2,6 +2,7 @@
 use super::*;
 use operators::{Fault, MATH, TYPE, double, numeric, single};
 mod numbers;
+mod patterns;
 mod strings;
 type Result<T> = std::result::Result<T, Fault>;
 
@@ -35,6 +36,9 @@ pub(super) fn arity(name: &str, n: usize) -> Option<bool> {
             (1..=2).contains(&n)
         }
         "concat" => n >= 2,
+        "matches" | "analyze-string" => (2..=3).contains(&n),
+        "replace" => (3..=4).contains(&n),
+        "tokenize" => (1..=3).contains(&n),
         "remove" | "codepoint-equal" => n == 2,
         "insert-before" => n == 3,
         "subsequence" | "substring" | "compare" | "contains" | "starts-with" | "ends-with"
@@ -198,6 +202,9 @@ pub(super) fn call<'a>(
                 .map(Item::Atomic)
                 .into_iter()
                 .collect());
+        }
+        "matches" | "replace" | "tokenize" | "analyze-string" => {
+            return patterns::call(name, &input, &args);
         }
         _ => return strings::call(name, &input, &args),
     };

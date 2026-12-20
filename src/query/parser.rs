@@ -15,6 +15,7 @@ pub(super) enum Kind {
     Context,
     Variable(QName),
     Sequence(Vec<Expr>),
+    Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
     Constructor(String, Box<Expr>),
@@ -272,6 +273,31 @@ impl<'a> Parser<'a> {
         }
         if self.take("$") {
             return Ok(Kind::Variable(self.name("")?));
+        }
+        if matches!(s, "every" | "some") && self.next_is("$") {
+            self.pos += 1;
+            let mut bindings = Vec::new();
+            loop {
+                if self.depth + bindings.len() >= 64 {
+                    return Err(self.error("expression nesting limit exceeded"));
+                }
+                self.expect("$")?;
+                let name = self.name("")?;
+                self.expect("in")?;
+                bindings.push((name, self.single()?));
+                if !self.take(",") {
+                    break;
+                }
+            }
+            self.expect("satisfies")?;
+            let mut body = self.single()?;
+            for (name, source) in bindings.into_iter().rev() {
+                body = Expr {
+                    offset: source.offset,
+                    kind: Kind::Quantified(s == "every", name, Box::new(source), Box::new(body)),
+                };
+            }
+            return Ok(body.kind);
         }
         if s == "let" && self.next_is("$") {
             self.pos += 2;

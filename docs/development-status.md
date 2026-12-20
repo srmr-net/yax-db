@@ -1,6 +1,6 @@
 # YAX-DB development status
 
-The native engine now includes numeric, aggregate, string and sequence functions.
+The native engine supports XPath regular expressions and quantified expressions.
 See the [roadmap](../TODO.md) for
 the wider backlog and the [README](../README.md) for public APIs and CLI
 examples.
@@ -40,13 +40,13 @@ examples.
 
 ## Conformance checkpoint
 
-| Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 8,886 (39.53%) | 7,241 | 6,262 | 91 |
-| QT4 | 23,232 | 9,099 (39.17%) | 7,380 | 6,648 | 105 |
+| Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| QT3 | 22,480 | 10,400 (46.26%) | 6,086 | 5,903 | 91 | 0 |
+| QT4 | 23,232 | 10,648 (45.83%) | 6,191 | 6,286 | 105 | 2 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 7,568 with no lost passes. A green
+1,318 passes. The checkpoint gained 9,082 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -54,8 +54,8 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Add conditionals and type operators. Prioritize regular expressions
-   and locale-sensitive collations in the function library.
+1. Add conditionals and type operators. Investigate the two remaining
+   [QT4 regex mismatches](qt-conformance.md#current-state).
 2. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.
 3. Track the three oversized QT3 ranges when introducing lazy evaluation.

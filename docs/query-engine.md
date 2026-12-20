@@ -15,7 +15,8 @@ one-based line and character column. Unsupported syntax and execution gaps
 are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 
 - Both entry points support literals, nested comments, sequences, variables,
-  single-binding `let` expressions, context items and named paths using
+  single-binding `let`, quantified `some` and `every` expressions, context
+  items and named paths using
   `/`, `//` and `@`. XQuery also accepts a 3.1 version declaration and
   character references in strings.
 - Functions include `count`, `exists`, `empty`, `data`, `string`, `boolean`,
@@ -34,6 +35,18 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   `insert-before`, `zero-or-one`, `one-or-more` and `exactly-one`. For example,
   `subsequence(reverse(/log/event), 1, 5)` returns up to five nodes in
   reverse document order.
+- [Regular expressions](../src/query/functions/patterns.rs) use `regexml`
+  directly for XPath patterns. Functions include `matches`, `replace`,
+  `tokenize` and `analyze-string`. Flags are `i` (ignore case), `m`
+  (multiline), `s` (dot matches newlines), `x` (ignore pattern whitespace)
+  and `q` (literal pattern and replacement). A thread-local cache retains
+  up to eight compiled patterns. Backtracking has no execution timeout.
+- Use `//book[matches(@isbn, '^\d{13}$')]` to filter stored nodes.
+  `analyze-string('A12', '([A-Z])(\d+)')//fn:group[@nr='2']` selects
+  the group containing `12`. Generated elements share ownership of their
+  transient tree and have no persistent reference. Rust `Node` handles
+  implement `Clone` and no longer implement `Copy`. Borrow nodes from
+  sequences with `let Item::Node(node) = &items[0] else { return };`.
 - Results are materialized. Integers use `i64`, decimals use `rust_decimal`,
   and doubles use `f64`. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.

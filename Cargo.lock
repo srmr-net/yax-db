@@ -2239,6 +2239,7 @@ dependencies = [
  "icu_casemap",
  "memmap2",
  "quick-xml",
+ "regexml",
  "rust_decimal",
  "rustix",
  "sha2",

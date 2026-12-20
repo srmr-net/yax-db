@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 8,886 | 9,099 |
-| Compilation rejected | 7,241 | 7,380 |
-| Unverified or skipped | 6,262 | 6,648 |
+| Passed | 10,400 | 10,648 |
+| Compilation rejected | 6,086 | 6,191 |
+| Unverified or skipped | 5,903 | 6,286 |
 | Unsupported during evaluation | 91 | 105 |
-| Explicit mismatches | 0 | 0 |
-| Passes / in scope | 39.53% | 39.17% |
+| Explicit mismatches | 0 | 2 |
+| Passes / in scope | 46.26% | 45.83% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -29,10 +29,16 @@ The first QT3 run passed 1,299 cases. Restricting text merging to siblings
 raised the initial baseline to 1,318. Standard error checks and schema
 constructors added 3,656 passes without losing any. Temporal operators and general
 comparison conversions added another 1,144 passes with no regressions.
-The expanded core library added 2,768 more passes with no lost passes.
+The expanded core library added 2,768 passes. Regular expressions and
+quantified expressions added 1,514 more without losing any previous passes.
 Indexed and scan-only reports matched case by case. Of the 91 unsupported
 QT3 evaluations, 88 require UCA collations and three exceed the materialized
 range limit.
+
+Two QT4 cases disagree with `regexml` 0.2.2 under the XPath 3.1 profile.
+In `fn-matches-70`, `\n$` with flag `m` matches the final newline in
+`a` followed by LF. The catalog expects false. In `fn-matches-72`,
+`^(a)*b\1$` fails to match `aaaba`. The catalog expects true.
 
 ## 1. Populate the pinned suites
 

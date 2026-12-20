@@ -130,7 +130,7 @@ fn standard_codes_are_structured_and_located() {
         ("9223372036854775807 + 1", FOAR0002),
         ("1/child::a", XPTY0019),
         ("error()", FOER0000),
-        ("matches('x', 'x')", Unsupported),
+        ("translate('x', 'x', 'y')", Unsupported),
     ] {
         let err = Query::xpath(expr)
             .and_then(|q| q.evaluate(&DynamicContext::default()))
@@ -154,7 +154,7 @@ fn standard_codes_are_structured_and_located() {
 #[test]
 fn string_api_retains_native_error_and_fallback() {
     let doc = Document::from_xml("<r/>").unwrap();
-    assert_eq!(doc.query("matches('ok', 'o')").unwrap(), ["true"]);
+    assert_eq!(doc.query("translate('ok', 'o', 'O')").unwrap(), ["Ok"]);
     let yax_db::QueryError::Native(e) = doc.query("xs:int('bad')").unwrap_err() else {
         panic!()
     };

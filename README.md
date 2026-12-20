@@ -283,7 +283,7 @@ let doc = Document::from_xml("<r><a>one</a><a>two</a></r>")?;
 let query = Query::xquery("let $items := /r/a return ($items, count($items))")?;
 let items = query.evaluate(&DynamicContext::document(&doc))?;
 assert_eq!(items[2], Item::Atomic(Atomic::Integer(2)));
-let Item::Node(first) = items[0] else { panic!() };
+let Item::Node(first) = &items[0] else { panic!() };
 assert_eq!(first.reference(), doc.node_ref(2));
 assert_eq!(first.string_value(), "one");
 # Ok::<(), Box<dyn std::error::Error>>(())
