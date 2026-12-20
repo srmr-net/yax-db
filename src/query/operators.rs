@@ -3,10 +3,10 @@ use super::*;
 use rust_decimal::prelude::ToPrimitive;
 use std::cmp::Ordering;
 
-type Fault = (ErrorCode, &'static str);
+pub(super) type Fault = (ErrorCode, &'static str);
 type Result<T> = std::result::Result<T, Fault>;
-const TYPE: Fault = (XPTY0004, "incompatible operand types");
-const MATH: Fault = (FOAR0002, "numeric overflow");
+pub(super) const TYPE: Fault = (XPTY0004, "incompatible operand types");
+pub(super) const MATH: Fault = (FOAR0002, "numeric overflow");
 const ZERO: Fault = (FOAR0001, "division by zero");
 const LEXICAL: Fault = (FORG0001, "invalid lexical value");
 
@@ -21,7 +21,7 @@ fn temporal_error(code: ErrorCode) -> Fault {
     }
 }
 
-fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
+pub(super) fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
     match seq {
         [] => Ok(None),
         [item] => Ok(Some(item.atomize())),
@@ -29,14 +29,14 @@ fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
     }
 }
 
-fn numeric(a: Atomic) -> Result<Atomic> {
+pub(super) fn numeric(a: Atomic) -> Result<Atomic> {
     match a {
         Atomic::UntypedAtomic(s) => schema::parse_double(&s).map(Atomic::Double).ok_or(LEXICAL),
         Atomic::Integer(_) | Atomic::Decimal(_) | Atomic::Double(_) => Ok(a),
         _ => Err(TYPE),
     }
 }
-fn double(n: &Atomic) -> Result<f64> {
+pub(super) fn double(n: &Atomic) -> Result<f64> {
     match n {
         Atomic::Integer(n) => Ok(*n as f64),
         Atomic::Decimal(n) => n.to_f64().ok_or(MATH),
@@ -70,7 +70,7 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
     Ok(vec![Item::Atomic(value)])
 }
 
-fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atomic> {
+pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atomic> {
     if matches!(a.primitive(), Atomic::Schema(_)) || matches!(b.primitive(), Atomic::Schema(_)) {
         return temporal::arithmetic(op, a.into_primitive(), b.into_primitive(), tz)
             .map_err(temporal_error);
@@ -166,7 +166,7 @@ fn convert(a: Atomic, b: &Atomic, general: bool) -> Result<Atomic> {
     Ok(Atomic::String(s))
 }
 
-fn compare(op: &str, a: Atomic, b: Atomic, general: bool, tz: i16) -> Result<bool> {
+pub(super) fn compare(op: &str, a: Atomic, b: Atomic, general: bool, tz: i16) -> Result<bool> {
     use Ordering::*;
     let promote_float = (a.type_name() == "float" || b.type_name() == "float")
         && !matches!(a.type_name(), "double" | "untypedAtomic")

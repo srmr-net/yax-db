@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 base64 = "0.22"
 hex = "0.4"
+icu_casemap = "1.5"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 quick-xml = "0.42.0"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }

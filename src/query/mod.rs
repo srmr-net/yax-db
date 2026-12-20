@@ -1,6 +1,7 @@
 //! Experimental shared XPath and XQuery subset. Unsupported expressions
 //! return diagnostics. Use [Document::query] for the string API with Xee fallback.
 mod axes;
+mod functions;
 mod schema;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 use ErrorCode::*;
@@ -46,7 +47,12 @@ pub enum ErrorCode {
     FOCA0005,
     FOER0000,
     FORG0001,
+    FORG0003,
+    FORG0004,
+    FORG0005,
     FORG0006,
+    FOCH0001,
+    FOCH0002,
     FONS0004,
     Unsupported,
 }
@@ -306,43 +312,11 @@ impl Query {
                     .map_err(|code| error(code, &format!("cannot construct xs:{target}")));
             }
             Kind::Call(name, args) => {
-                let mut input = match args.as_slice() {
-                    [] => vec![],
-                    [arg] => self.eval(arg, ctx, locals)?,
-                    _ => return Err(error(XPST0017, "unsupported function arity")),
-                };
-                match (name.as_str(), args.len()) {
-                    ("error", 0) => return Err(error(FOER0000, "explicit error")),
-                    ("true", 0) => Atomic::Boolean(true),
-                    ("false", 0) => Atomic::Boolean(false),
-                    ("position", 0) => Atomic::Integer(focus()?.1 as i64),
-                    ("last", 0) => Atomic::Integer(focus()?.2 as i64),
-                    ("count", 1) => Atomic::Integer(input.len() as i64),
-                    ("exists", 1) => Atomic::Boolean(!input.is_empty()),
-                    ("empty", 1) => Atomic::Boolean(input.is_empty()),
-                    ("data", 0 | 1) => {
-                        if args.is_empty() {
-                            input.push(focus()?.0.clone());
-                        }
-                        return Ok(input.iter().map(|i| Item::Atomic(i.atomize())).collect());
-                    }
-                    ("string", 0) => Atomic::String(focus()?.0.string_value()),
-                    ("string", 1) if input.len() <= 1 => {
-                        Atomic::String(input.first().map(Item::string_value).unwrap_or_default())
-                    }
-                    ("boolean" | "not", 1) => Atomic::Boolean(
-                        (name == "not")
-                            ^ effective_boolean(&input).ok_or_else(|| {
-                                error(FORG0006, "undefined effective boolean value")
-                            })?,
-                    ),
-                    _ => {
-                        return Err(error(
-                            XPTY0004,
-                            "unsupported function, arity or argument type",
-                        ));
-                    }
-                }
+                let values = args
+                    .iter()
+                    .map(|arg| self.eval(arg, ctx, locals))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return functions::call(name, values, ctx).map_err(|(code, msg)| error(code, msg));
             }
         };
         Ok(vec![Item::Atomic(atomic)])

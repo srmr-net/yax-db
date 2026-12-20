@@ -63,7 +63,9 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Share name and attribute value indexes across specialized plans and typed evaluation. Compare indexed results with scans.
 - [x] Implement twelve non-namespace axes, node tests, wildcards, namespaces and predicates. Test ordering and duplicate removal.
 - [x] Add arithmetic, boolean, comparison, string concatenation, range, node set and simple map operators.
-- [ ] Add conditional expressions, type operators and more core functions.
+- [x] Expand numeric, aggregate, string, sequence and cardinality functions.
+- [ ] Add conditional expressions and type operators.
+- [ ] Extend core functions with regular expressions, distinct values, deep equality and locale-sensitive collations.
 
 ### XQuery
 

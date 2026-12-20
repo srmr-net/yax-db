@@ -2236,6 +2236,7 @@ dependencies = [
  "base64",
  "chrono",
  "hex",
+ "icu_casemap",
  "memmap2",
  "quick-xml",
  "rust_decimal",

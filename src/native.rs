@@ -380,6 +380,8 @@ mod tests {
         assert_eq!(queries.query("1 + count(//a)").unwrap(), ["3"]);
         assert!(queries.xee.is_none());
         assert_eq!(queries.query("upper-case('hi')").unwrap(), ["HI"]);
+        assert!(queries.xee.is_none());
+        assert_eq!(queries.query("matches('hi', 'h')").unwrap(), ["true"]);
         assert!(queries.xee.is_some());
         assert_eq!(queries.query("string(//a[1])").unwrap(), ["first"]);
         assert!(queries.query("//*[").is_err());

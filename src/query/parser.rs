@@ -355,26 +355,9 @@ impl<'a> Parser<'a> {
                 }
                 return Ok(Kind::Constructor(name.local, Box::new(args.remove(0))));
             }
-            if !matches!(
-                (name.local.as_str(), args.len()),
-                ("error" | "true" | "false" | "position" | "last", 0)
-                    | ("exists" | "empty" | "count" | "boolean" | "not", 1)
-                    | ("string" | "data", 0 | 1)
-            ) {
-                if matches!(
-                    name.local.as_str(),
-                    "true"
-                        | "false"
-                        | "position"
-                        | "last"
-                        | "exists"
-                        | "empty"
-                        | "count"
-                        | "boolean"
-                        | "not"
-                        | "string"
-                        | "data"
-                ) {
+            match functions::arity(&name.local, args.len()) {
+                Some(true) => {}
+                Some(false) => {
                     return Err(Error::new(
                         self.source,
                         start,
@@ -382,11 +365,13 @@ impl<'a> Parser<'a> {
                         "wrong function arity",
                     ));
                 }
-                return Err(Error::at(
-                    self.source,
-                    start,
-                    "unsupported function or arity",
-                ));
+                None => {
+                    return Err(Error::at(
+                        self.source,
+                        start,
+                        "unsupported function or arity",
+                    ));
+                }
             }
             return Ok(Kind::Call(name.local, args));
         }

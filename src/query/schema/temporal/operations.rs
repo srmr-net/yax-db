@@ -43,6 +43,22 @@ fn fraction_digits(n: Decimal) -> String {
     s.strip_prefix("0.").unwrap_or("").to_owned()
 }
 
+// Accumulate signed months directly so a long aggregate does not need to
+// serialize and parse a fresh duration for every intermediate result.
+pub(in crate::query) fn sum_months(values: &[Atomic]) -> Cast<Atomic> {
+    let total = values.iter().try_fold(0i64, |sum, value| {
+        let Atomic::Schema(v) = value else {
+            return Err(FORG0006);
+        };
+        if kind(v) != YM {
+            return Err(FORG0006);
+        }
+        let months = magnitude(v)?.to_i64().ok_or(FODT0002)?;
+        sum.checked_add(months).ok_or(FODT0002)
+    })?;
+    duration_value(YM, total.into())
+}
+
 fn duration_value(name: &str, n: Decimal) -> Cast<Atomic> {
     let value = n.abs().trunc().to_u64().ok_or(FODT0002)?;
     let (months, seconds) = if name == YM { (value, 0) } else { (0, value) };

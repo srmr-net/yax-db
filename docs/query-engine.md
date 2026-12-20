@@ -21,6 +21,19 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 - Functions include `count`, `exists`, `empty`, `data`, `string`, `boolean`,
   `true`, `false`, `not`, `position` and `last`. Conversions cover atomization,
   string values and effective boolean values. General casts remain future work.
+- [Core functions](../src/query/functions/) include numeric rounding,
+  `number`, `sum`, `avg`, `min` and `max`. For example, `sum(/order/item/@price)`
+  atomizes the attributes and converts untyped values to doubles.
+  Year-month duration aggregates accumulate signed 64-bit months.
+- String functions include `concat`, `string-join`, `normalize-space`, case
+  conversion, codepoint conversion, substring searches and comparisons.
+  Positions count Unicode codepoints. Collations support codepoint order,
+  HTML ASCII case folding and simple Unicode case folding. Locale-sensitive
+  Unicode Collation Algorithm (UCA) support is pending.
+- Sequence functions include `head`, `tail`, `reverse`, `subsequence`, `remove`,
+  `insert-before`, `zero-or-one`, `one-or-more` and `exactly-one`. For example,
+  `subsequence(reverse(/log/event), 1, 5)` returns up to five nodes in
+  reverse document order.
 - Results are materialized. Integers use `i64`, decimals use `rust_decimal`,
   and doubles use `f64`. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.

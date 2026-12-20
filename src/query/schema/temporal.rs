@@ -2,7 +2,7 @@
 use super::*;
 mod operations;
 use chrono::{Datelike, NaiveDate};
-pub(in crate::query) use operations::{arithmetic, compare};
+pub(in crate::query) use operations::{arithmetic, compare, sum_months};
 
 fn digits(s: &str) -> Cast<u32> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {

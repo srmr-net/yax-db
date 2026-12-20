@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 6,118 | 6,262 |
-| Compilation rejected | 9,827 | 10,030 |
-| Unverified or skipped | 6,532 | 6,931 |
-| Unsupported during evaluation | 3 | 9 |
+| Passed | 8,886 | 9,099 |
+| Compilation rejected | 7,241 | 7,380 |
+| Unverified or skipped | 6,262 | 6,648 |
+| Unsupported during evaluation | 91 | 105 |
 | Explicit mismatches | 0 | 0 |
-| Passes / in scope | 27.22% | 26.95% |
+| Passes / in scope | 39.53% | 39.17% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -29,8 +29,10 @@ The first QT3 run passed 1,299 cases. Restricting text merging to siblings
 raised the initial baseline to 1,318. Standard error checks and schema
 constructors added 3,656 passes without losing any. Temporal operators and general
 comparison conversions added another 1,144 passes with no regressions.
-Indexed and scan-only reports matched case by case. The three remaining
-unsupported QT3 evaluations exceed the materialized range limit.
+The expanded core library added 2,768 more passes with no lost passes.
+Indexed and scan-only reports matched case by case. Of the 91 unsupported
+QT3 evaluations, 88 require UCA collations and three exceed the materialized
+range limit.
 
 ## 1. Populate the pinned suites
 

@@ -193,11 +193,11 @@ mod tests {
         outcome("<test>1 div 0</test><result><any-of><assert-empty/><error code='FOAR0001'/></any-of></result>").unwrap();
         outcome("<test>xs:int('abc')</test><result><error code='FORG0001'/></result>").unwrap();
         for (expr, result, status) in [
-            ("upper-case('a')", "<error code='*'/>", "SKIP"),
+            ("replace('a', 'a', 'A')", "<error code='*'/>", "SKIP"),
             ("1 div 0", "<error code='FOAR0002'/>", "FAIL"),
             ("1", "<error code='XPST0003'/>", "FAIL"),
             (
-                "upper-case('a')",
+                "replace('a', 'a', 'A')",
                 "<assert-string-value>A</assert-string-value>",
                 "REJECTED",
             ),

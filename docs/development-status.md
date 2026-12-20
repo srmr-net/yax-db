@@ -1,6 +1,6 @@
 # YAX-DB development status
 
-The native engine now supports calendar and duration operators.
+The native engine now includes numeric, aggregate, string and sequence functions.
 See the [roadmap](../TODO.md) for
 the wider backlog and the [README](../README.md) for public APIs and CLI
 examples.
@@ -42,11 +42,11 @@ examples.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 6,118 (27.22%) | 9,827 | 6,532 | 3 |
-| QT4 | 23,232 | 6,262 (26.95%) | 10,030 | 6,931 | 9 |
+| QT3 | 22,480 | 8,886 (39.53%) | 7,241 | 6,262 | 91 |
+| QT4 | 23,232 | 9,099 (39.17%) | 7,380 | 6,648 | 105 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 4,800 with no lost passes. A green
+1,318 passes. The checkpoint gained 7,568 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -54,7 +54,8 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Expand core functions, conditionals and type operators.
+1. Add conditionals and type operators. Prioritize regular expressions
+   and locale-sensitive collations in the function library.
 2. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.
 3. Track the three oversized QT3 ranges when introducing lazy evaluation.
