@@ -1,0 +1,6 @@
+[submodule "tests/suites/qt3"]
+	path = tests/suites/qt3
+	url = https://github.com/w3c/qt3tests.git
+[submodule "tests/suites/qt4"]
+	path = tests/suites/qt4
+	url = https://github.com/qt4cg/qt4tests.git
