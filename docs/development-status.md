@@ -1,6 +1,6 @@
 # YAX-DB development status
 
-The native engine supports [locale-sensitive collations](query-engine.md#locale-sensitive-collations) in XPath and XQuery.
+The native engine supports [conditional expressions](query-engine.md#current-typed-subset) in XPath and XQuery.
 See the [roadmap](../TODO.md) for
 the wider backlog and the [README](../README.md) for public APIs and CLI
 examples.
@@ -42,11 +42,11 @@ examples.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 10,534 (46.86%) | 6,102 | 5,841 | 3 | 0 |
-| QT4 | 23,232 | 10,791 (46.45%) | 6,211 | 6,213 | 15 | 2 |
+| QT3 | 22,480 | 10,571 (47.02%) | 6,076 | 5,830 | 3 | 0 |
+| QT4 | 23,232 | 10,828 (46.61%) | 6,185 | 6,202 | 15 | 2 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 9,216 with no lost passes. A green
+1,318 passes. The checkpoint gained 9,253 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -54,7 +54,7 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Add conditionals and type operators. Investigate the two remaining
+1. Add type operators. Investigate the two remaining
    [QT4 regex mismatches](qt-conformance.md#current-state).
 2. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.

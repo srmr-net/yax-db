@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 10,534 | 10,791 |
-| Compilation rejected | 6,102 | 6,211 |
-| Unverified or skipped | 5,841 | 6,213 |
+| Passed | 10,571 | 10,828 |
+| Compilation rejected | 6,076 | 6,185 |
+| Unverified or skipped | 5,830 | 6,202 |
 | Unsupported during evaluation | 3 | 15 |
 | Explicit mismatches | 0 | 2 |
-| Passes / in scope | 46.86% | 46.45% |
+| Passes / in scope | 47.02% | 46.61% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -32,7 +32,8 @@ comparison conversions added another 1,144 passes with no regressions.
 The expanded core library added 2,768 passes. Regular expressions and
 quantified expressions added 1,514 more without losing any previous passes.
 Locale-sensitive collations and catalog support added 134 QT3 passes
-and 143 QT4 passes without regressions. Indexed and scan-only QT3 reports
+and 143 QT4 passes without regressions. Conditional expressions and syntax
+checks added 37 passes in each suite. Indexed and scan-only QT3 reports
 matched case by case. The three remaining unsupported QT3 evaluations
 exceed the materialized range limit.
 

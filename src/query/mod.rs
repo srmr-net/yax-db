@@ -247,6 +247,20 @@ impl Query {
                     .cloned()
                     .ok_or_else(|| error(XPST0008, "unbound variable"));
             }
+            Kind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let test =
+                    effective_boolean(&self.eval(condition, ctx, locals)?).ok_or_else(|| {
+                        error(
+                            FORG0006,
+                            "undefined effective boolean value in if condition",
+                        )
+                    })?;
+                return self.eval(if test { then_branch } else { else_branch }, ctx, locals);
+            }
             Kind::Quantified(every, name, source, body) => {
                 let mut result = *every;
                 for item in self.eval(source, ctx, locals)? {

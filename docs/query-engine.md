@@ -19,6 +19,12 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   items and named paths using
   `/`, `//` and `@`. XQuery also accepts a 3.1 version declaration and
   character references in strings.
+- Both languages support nested `if (condition) then expression else expression`.
+  The engine parses both branches and evaluates only the selected one.
+  For example, `if (exists(@price)) then xs:decimal(@price) else ()`
+  returns an empty sequence when the attribute is absent. Parenthesize a
+  branch that returns a sequence, as in `if ($ok) then (1, 2) else ()`.
+  A condition without an effective boolean value raises `FORG0006`.
 - Functions include `count`, `exists`, `empty`, `data`, `string`, `boolean`,
   `true`, `false`, `not`, `position` and `last`. Conversions cover atomization,
   string values and effective boolean values. General casts remain future work.

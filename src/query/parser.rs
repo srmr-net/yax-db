@@ -15,6 +15,11 @@ pub(super) enum Kind {
     Context,
     Variable(QName),
     Sequence(Vec<Expr>),
+    If {
+        condition: Box<Expr>,
+        then_branch: Box<Expr>,
+        else_branch: Box<Expr>,
+    },
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
@@ -211,7 +216,55 @@ impl<'a> Parser<'a> {
         })
     }
     fn single(&mut self) -> Result<Expr, Error> {
-        self.binary(1)
+        // IfExpr is an ExprSingle. Only the condition admits an unparenthesized
+        // sequence, so a comma after the else branch belongs to the caller.
+        if self.peek() != "if" {
+            return self.binary(1);
+        }
+        if !self.next_is("(") {
+            // A bare "if" can also be the first step of a path.
+            let expr = self.binary(1)?;
+            if self.peek() == "then" {
+                return Err(Error::new(
+                    self.source,
+                    expr.offset,
+                    XPST0003,
+                    "expected parentheses around condition",
+                ));
+            }
+            return Ok(expr);
+        }
+        if self.depth >= 64 {
+            return Err(self.error("expression nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let offset = self.tokens[self.pos].start;
+        self.pos += 2;
+        let condition = Box::new(self.sequence()?);
+        if self.peek() == "then" {
+            return Err(self.coded(XPST0003, "expected ) after condition"));
+        }
+        self.expect(")")?;
+        if !self.take("then") {
+            return Err(self.coded(XPST0003, "expected then after condition"));
+        }
+        let then_branch = Box::new(self.single()?);
+        if !self.take("else") {
+            if matches!(self.peek(), "cast" | "castable" | "instance" | "treat") {
+                return Err(self.error("unsupported type operator"));
+            }
+            return Err(self.coded(XPST0003, "expected else after then branch"));
+        }
+        let else_branch = Box::new(self.single()?);
+        self.depth -= 1;
+        Ok(Expr {
+            offset,
+            kind: Kind::If {
+                condition,
+                then_branch,
+                else_branch,
+            },
+        })
     }
     fn binary(&mut self, min: u8) -> Result<Expr, Error> {
         if self.depth >= 64 {
@@ -295,6 +348,12 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| t.text == "collation")
     }
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if s == "!" {
+            return Err(self.coded(XPST0003, "simple map requires a left operand"));
+        }
+        if s == "if" && self.next_is("(") {
+            return Err(self.coded(XPST0003, "parenthesize a conditional used as an operand"));
+        }
         if self.take("(") {
             if self.take(")") {
                 return Ok(Kind::Sequence(vec![]));
