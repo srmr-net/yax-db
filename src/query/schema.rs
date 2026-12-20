@@ -1,6 +1,6 @@
 //! XML Schema constructor functions. Resolve names at compile time and
 //! atomize the optional argument before casting it at evaluation time.
-mod temporal;
+pub(super) mod temporal;
 use super::*;
 use crate::import::ncname;
 use base64::{Engine, engine::general_purpose::STANDARD};

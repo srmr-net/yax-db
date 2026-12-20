@@ -54,8 +54,14 @@ dynamic type and `Atomic::string_value()` for its lexical representation.
   return a sequence of typed tokens.
 - Calendar constructors validate dates, timezone offsets and end-of-day
   rollover. Dates use Chrono's supported range. Duration normalization
-  uses checked 64-bit month and second counts. Calendar and duration
-  arithmetic and comparisons are incomplete.
+  uses checked 64-bit month and second counts. Year-month shifts clamp to
+  the last valid day. Day-time shifts use decimal seconds and wrap times
+  at midnight. Calendar subtraction and comparisons use explicit offsets
+  or the implicit timezone (UTC by default). Set it with
+  `ctx.set_implicit_timezone(330)?` for UTC+05:30. Arithmetic preserves
+  timezone absence. Fractional precision is bounded by `rust_decimal`.
+  Only matching duration subtypes support ordering and arithmetic.
+  Equality compares months and elapsed seconds across duration types.
 - XML Schema constructors create atomic values. XQuery element constructors
   and the general `cast as` grammar remain separate work.
 

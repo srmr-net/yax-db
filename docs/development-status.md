@@ -1,0 +1,79 @@
+# YAX-DB development status
+
+The native engine now supports calendar and duration operators.
+See the [roadmap](../TODO.md) for
+the wider backlog and the [README](../README.md) for public APIs and CLI
+examples.
+
+## Implementation decisions
+
+- **Storage.** Each [snapshot](snapshot-format.md) contains one XML document
+  in preorder, with 32-byte little-endian records. Names are interned.
+  Values up to 15 UTF-8 bytes fit inline. Longer values use the blob store.
+  Import uses `quick-xml`. Readers can load owned data or map an immutable file.
+- **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
+  node IDs across generations. Rust commits validate a batch and rebuild
+  the entire snapshot. CLI edits require an explicit generation. The
+  [commit protocol](transaction-design.md) rechecks the base under an
+  exclusive lock, syncs and validates the candidate, renames it and syncs
+  the directory. Reconcile uncertain outcomes before retrying.
+- **Queries.** XPath and XQuery share the [typed engine](query-engine.md)
+  in `src/query/`. Use `Document::query_typed` or `Query::evaluate` to
+  exercise native execution. The string API and CLI try specialized plans,
+  then the shared engine, then Xee. Keep Xee available for fallback and
+  differential testing. Never count fallback results as native passes.
+- **Errors.** Preserve the standard error code, phase and location.
+  Use `Unsupported` for implementation gaps. It cannot satisfy an expected
+  error in the conformance runner.
+
+## Known limitations
+
+- Calendar operations use Chrono's date range. Fractional seconds use
+  bounded decimal precision. The implicit timezone defaults to UTC.
+  Integer and decimal precision are bounded. Sequences are materialized and ranges stop at one million items.
+- Native XQuery supports a shared expression subset and single-binding
+  `let`. Direct XML constructors, full FLWOR, modules and updates are pending.
+  Both catalogs below were run in XPath 3.1 mode. Version 4.0 is future work.
+- Editing remains experimental. Process termination tests cover creation
+  and replacement. Physical power-loss testing on isolated hardware is
+  deferred. Storage assumes cooperating processes on a local Linux filesystem.
+
+## Conformance checkpoint
+
+| Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| QT3 | 22,480 | 6,118 (27.22%) | 9,827 | 6,532 | 3 |
+| QT4 | 23,232 | 6,262 (26.95%) | 10,030 | 6,931 | 9 |
+
+The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
+1,318 passes. The checkpoint gained 4,800 with no lost passes. A green
+baseline check alone can miss regressions among those gains. Compare
+per-case reports before and after changes. Review any baseline refresh
+separately. The [runner guide](qt-conformance.md) explains the outcome
+categories and suite revisions.
+
+## Immediate next steps
+
+1. Expand core functions, conditionals and type operators.
+2. Extend QT assertions and dependency coverage. Compare native indexed
+   and scan-only outcomes against the same catalog.
+3. Track the three oversized QT3 ranges when introducing lazy evaluation.
+
+## Resume development
+
+Run from the repository root. The [suite submodules](qt-submodules.md)
+are optional for ordinary workspace tests. Use pinned revisions for comparisons.
+
+```sh
+cargo test --workspace --locked
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+
+git submodule update --init tests/suites/qt3 tests/suites/qt4
+cargo run --locked -p qt-runner -- --compare-baseline tests/baselines/xpath-31.json --report target/qt3-before.json
+cargo run --locked -p qt-runner -- --scan --report target/qt3-scan.json
+```
+
+After editing, rerun the indexed command with `--report target/qt3-after.json`.
+Compare the `cases` objects by test ID. Update this handoff when the
+checkpoint, constraints or recommended next task changes.

@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 4,974 | 5,100 |
+| Passed | 6,118 | 6,262 |
 | Compilation rejected | 9,827 | 10,030 |
-| Unverified or skipped | 6,677 | 7,066 |
-| Unsupported during evaluation | 1,002 | 1,036 |
+| Unverified or skipped | 6,532 | 6,931 |
+| Unsupported during evaluation | 3 | 9 |
 | Explicit mismatches | 0 | 0 |
-| Passes / in scope | 22.13% | 21.95% |
+| Passes / in scope | 27.22% | 26.95% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -27,10 +27,10 @@ establish W3C conformance. Both suites overlap, so keep their counts separate.
 
 The first QT3 run passed 1,299 cases. Restricting text merging to siblings
 raised the initial baseline to 1,318. Standard error checks and schema
-constructors added 3,656 passes without losing any. Index and scan reports
-matched case by case. Runtime gaps now have a separate outcome. Of the
-1,002 unsupported QT3 evaluations, 500 need schema arithmetic, 499 need
-schema comparisons and three exceed the materialized range limit.
+constructors added 3,656 passes without losing any. Temporal operators and general
+comparison conversions added another 1,144 passes with no regressions.
+Indexed and scan-only reports matched case by case. The three remaining
+unsupported QT3 evaluations exceed the materialized range limit.
 
 ## 1. Populate the pinned suites
 

@@ -43,6 +43,7 @@ pub enum ErrorCode {
     FODT0001,
     FODT0002,
     FOCA0003,
+    FOCA0005,
     FOER0000,
     FORG0001,
     FORG0006,
@@ -132,6 +133,7 @@ pub struct DynamicContext<'a> {
     variables: Arc<HashMap<QName, Sequence<'a>>>,
     index: Arc<OnceLock<(&'a Document, NameIndex<'a>)>>,
     scan_only: bool,
+    implicit_timezone: i16,
 }
 impl<'a> DynamicContext<'a> {
     pub(crate) fn index_for(&self, doc: &'a Document) -> Option<&NameIndex<'a>> {
@@ -145,6 +147,16 @@ impl<'a> DynamicContext<'a> {
             ..Self::default()
         }
     }
+    /// Set the offset in minutes east of UTC for timezone-less comparisons
+    /// and subtraction. The default is UTC.
+    pub fn set_implicit_timezone(&mut self, minutes: i16) -> Result<(), &'static str> {
+        if !(-840..=840).contains(&minutes) {
+            return Err("timezone must be within ±14 hours");
+        }
+        self.implicit_timezone = minutes;
+        Ok(())
+    }
+
     /// Disable indexed lookups for differential testing and one-off scans.
     pub fn use_indexes(&mut self, enabled: bool) {
         self.scan_only = !enabled;
@@ -273,7 +285,8 @@ impl Query {
                     Atomic::Boolean(result)
                 } else {
                     let b = self.eval(right, ctx, locals)?;
-                    return operators::binary(op, a, b).map_err(|(code, msg)| error(code, msg));
+                    return operators::binary(op, a, b, ctx.implicit_timezone)
+                        .map_err(|(code, msg)| error(code, msg));
                 }
             }
             Kind::Constructor(target, arg) => {

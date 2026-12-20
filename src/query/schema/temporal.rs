@@ -1,6 +1,8 @@
 //! Calendar and duration lexical spaces. Keep timezone absence distinct from UTC.
 use super::*;
+mod operations;
 use chrono::{Datelike, NaiveDate};
+pub(in crate::query) use operations::{arithmetic, compare};
 
 fn digits(s: &str) -> Cast<u32> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -116,7 +118,7 @@ fn calendar(target: &str, s: &str) -> Cast<String> {
     }
     Ok(s.into())
 }
-fn duration(target: &str, source: &str, s: &str) -> Cast<String> {
+fn components<'a>(target: &str, source: &str, s: &'a str) -> Cast<(bool, u64, u64, &'a str)> {
     let negative = s.starts_with('-');
     let mut rest = s
         .strip_prefix('-')
@@ -190,6 +192,15 @@ fn duration(target: &str, source: &str, s: &str) -> Cast<String> {
         secs = 0;
         frac = ""
     }
+    Ok((negative, months, secs, frac))
+}
+
+fn duration(target: &str, source: &str, s: &str) -> Cast<String> {
+    let (negative, months, secs, frac) = components(target, source, s)?;
+    Ok(format_duration(target, negative, months, secs, frac))
+}
+
+fn format_duration(target: &str, negative: bool, months: u64, secs: u64, frac: &str) -> String {
     let mut out = String::from(
         if negative && (months != 0 || secs != 0 || !frac.is_empty()) {
             "-P"
@@ -202,7 +213,7 @@ fn duration(target: &str, source: &str, s: &str) -> Cast<String> {
             out.push_str(&format!("{v}{u}"))
         }
     }
-    if secs % 86400 != 0 || !frac.is_empty() {
+    if !secs.is_multiple_of(86400) || !frac.is_empty() {
         out.push('T');
         for (v, u) in [(secs / 3600 % 24, 'H'), (secs / 60 % 60, 'M')] {
             if v != 0 {
@@ -211,7 +222,7 @@ fn duration(target: &str, source: &str, s: &str) -> Cast<String> {
         }
         if !frac.is_empty() {
             out.push_str(&format!("{}.{frac}S", secs % 60))
-        } else if secs % 60 != 0 {
+        } else if !secs.is_multiple_of(60) {
             out.push_str(&format!("{}S", secs % 60))
         }
     }
@@ -222,7 +233,7 @@ fn duration(target: &str, source: &str, s: &str) -> Cast<String> {
             "T0S"
         })
     }
-    Ok(out)
+    out
 }
 
 pub(super) fn cast(target: &str, source: &str, s: &str, lexical: bool) -> Cast<String> {

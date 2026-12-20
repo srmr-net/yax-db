@@ -1,3 +1,4 @@
+use super::schema::temporal;
 use super::*;
 use rust_decimal::prelude::ToPrimitive;
 use std::cmp::Ordering;
@@ -8,6 +9,17 @@ const TYPE: Fault = (XPTY0004, "incompatible operand types");
 const MATH: Fault = (FOAR0002, "numeric overflow");
 const ZERO: Fault = (FOAR0001, "division by zero");
 const LEXICAL: Fault = (FORG0001, "invalid lexical value");
+
+fn temporal_error(code: ErrorCode) -> Fault {
+    match code {
+        XPTY0004 => TYPE,
+        FOAR0001 => ZERO,
+        FODT0001 => (code, "calendar overflow"),
+        FODT0002 => (code, "duration overflow"),
+        FOCA0005 => (code, "NaN duration factor"),
+        _ => (code, "invalid temporal value"),
+    }
+}
 
 fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
     match seq {
@@ -58,9 +70,10 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
     Ok(vec![Item::Atomic(value)])
 }
 
-fn arithmetic(op: &str, a: Atomic, b: Atomic) -> Result<Atomic> {
+fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atomic> {
     if matches!(a.primitive(), Atomic::Schema(_)) || matches!(b.primitive(), Atomic::Schema(_)) {
-        return Err((Unsupported, "schema arithmetic not implemented"));
+        return temporal::arithmetic(op, a.into_primitive(), b.into_primitive(), tz)
+            .map_err(temporal_error);
     }
     let (a, b) = (numeric(a.into_primitive())?, numeric(b.into_primitive())?);
     if let (Atomic::Integer(x), Atomic::Integer(y)) = (&a, &b)
@@ -129,6 +142,17 @@ fn convert(a: Atomic, b: &Atomic, general: bool) -> Result<Atomic> {
             Atomic::Integer(_) | Atomic::Decimal(_) | Atomic::Double(_) => {
                 return numeric(Atomic::UntypedAtomic(s));
             }
+            Atomic::Schema(v) => {
+                let name = if v.name == "dateTimeStamp" {
+                    "dateTime"
+                } else {
+                    &v.name
+                };
+                return schema::construct(name, Atomic::UntypedAtomic(s), &HashMap::new())
+                    .map_err(|code| (code, "invalid comparison operand"))?
+                    .pop()
+                    .ok_or(TYPE);
+            }
             Atomic::Boolean(_) => {
                 return match s.trim() {
                     "true" | "1" => Ok(Atomic::Boolean(true)),
@@ -142,7 +166,7 @@ fn convert(a: Atomic, b: &Atomic, general: bool) -> Result<Atomic> {
     Ok(Atomic::String(s))
 }
 
-fn compare(op: &str, a: Atomic, b: Atomic, general: bool) -> Result<bool> {
+fn compare(op: &str, a: Atomic, b: Atomic, general: bool, tz: i16) -> Result<bool> {
     use Ordering::*;
     let promote_float = (a.type_name() == "float" || b.type_name() == "float")
         && !matches!(a.type_name(), "double" | "untypedAtomic")
@@ -177,31 +201,8 @@ fn compare(op: &str, a: Atomic, b: Atomic, general: bool) -> Result<bool> {
                 )
             }
         }
-        (Atomic::Schema(x), Atomic::Schema(y))
-            if x.name == y.name
-                && matches!(
-                    x.name.as_str(),
-                    "duration" | "yearMonthDuration" | "dayTimeDuration"
-                )
-                && matches!(op, "=" | "!=" | "eq" | "ne") =>
-        {
-            Some(x.lexical.cmp(&y.lexical))
-        }
-        (Atomic::Schema(x), Atomic::Schema(y))
-            if x.name == y.name
-                && matches!(
-                    x.name.as_str(),
-                    "duration" | "gYear" | "gMonth" | "gMonthDay" | "gDay" | "gYearMonth"
-                )
-                && !matches!(op, "=" | "!=" | "eq" | "ne") =>
-        {
-            return Err(TYPE);
-        }
-        (Atomic::Schema(x), Atomic::Schema(y)) if x.name == y.name && x.lexical == y.lexical => {
-            Some(Equal)
-        }
-        (Atomic::Schema(_), _) | (_, Atomic::Schema(_)) => {
-            return Err((Unsupported, "schema comparison not implemented"));
+        (Atomic::Schema(x), Atomic::Schema(y)) => {
+            Some(temporal::compare(op, x, y, tz).map_err(temporal_error)?)
         }
         _ => Some(decimal(&a)?.cmp(&decimal(&b)?)),
     };
@@ -216,7 +217,12 @@ fn compare(op: &str, a: Atomic, b: Atomic, general: bool) -> Result<bool> {
     })
 }
 
-pub(super) fn binary<'a>(op: &str, mut a: Sequence<'a>, b: Sequence<'a>) -> Result<Sequence<'a>> {
+pub(super) fn binary<'a>(
+    op: &str,
+    mut a: Sequence<'a>,
+    b: Sequence<'a>,
+    tz: i16,
+) -> Result<Sequence<'a>> {
     let atom = match op {
         "union" | "|" | "intersect" | "except" => {
             if a.iter().chain(&b).any(|i| !matches!(i, Item::Node(_))) {
@@ -256,7 +262,7 @@ pub(super) fn binary<'a>(op: &str, mut a: Sequence<'a>, b: Sequence<'a>) -> Resu
         "=" | "!=" | "<" | ">" | "<=" | ">=" => {
             for x in &a {
                 for y in &b {
-                    if compare(op, x.atomize(), y.atomize(), true)? {
+                    if compare(op, x.atomize(), y.atomize(), true, tz)? {
                         return Ok(vec![Item::Atomic(Atomic::Boolean(true))]);
                     }
                 }
@@ -275,7 +281,7 @@ pub(super) fn binary<'a>(op: &str, mut a: Sequence<'a>, b: Sequence<'a>) -> Resu
             };
             match op {
                 "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
-                    Atomic::Boolean(compare(op, x, y, false)?)
+                    Atomic::Boolean(compare(op, x, y, false, tz)?)
                 }
                 "to" => {
                     let bound = |v: Atomic| match v.into_primitive() {
@@ -294,7 +300,7 @@ pub(super) fn binary<'a>(op: &str, mut a: Sequence<'a>, b: Sequence<'a>) -> Resu
                         .map(|n| Item::Atomic(Atomic::Integer(n)))
                         .collect());
                 }
-                _ => arithmetic(op, x, y)?,
+                _ => arithmetic(op, x, y, tz)?,
             }
         }
     };
