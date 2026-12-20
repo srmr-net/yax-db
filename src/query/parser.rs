@@ -23,6 +23,7 @@ pub(super) enum Kind {
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+    Type(types::Operator, Box<Expr>),
     Constructor(String, Box<Expr>),
     Path(Start, Vec<Step>),
     Filter(Box<Expr>, Vec<Expr>),
@@ -56,9 +57,9 @@ pub(super) enum Test {
     Text,
     Comment,
     Pi(Option<String>),
-    Document,
-    Element(Option<QName>),
-    Attribute(Option<QName>),
+    Document(Option<Box<Test>>),
+    Element(Option<QName>, Option<String>),
+    Attribute(Option<QName>, Option<String>),
     Name(QName),
     Wildcard {
         uri: Option<String>,
@@ -72,6 +73,16 @@ pub(super) struct Step {
     pub test: Test,
     pub predicates: Vec<Expr>,
 }
+#[derive(Clone, Copy, PartialEq)]
+enum TypeUse {
+    Cast,
+    Item,
+    Annotation,
+}
+
+const TYPE_PRECEDENCE: std::ops::RangeInclusive<u8> = 10..=13;
+const UNARY_PRECEDENCE: u8 = 14;
+
 fn precedence(s: &str) -> u8 {
     match s {
         "or" => 1,
@@ -84,7 +95,11 @@ fn precedence(s: &str) -> u8 {
         "*" | "div" | "idiv" | "mod" => 7,
         "|" | "union" => 8,
         "intersect" | "except" => 9,
-        "!" => 11,
+        "instance" => 10,
+        "treat" => 11,
+        "castable" => 12,
+        "cast" => 13,
+        "!" => 15,
         _ => 0,
     }
 }
@@ -250,9 +265,6 @@ impl<'a> Parser<'a> {
         }
         let then_branch = Box::new(self.single()?);
         if !self.take("else") {
-            if matches!(self.peek(), "cast" | "castable" | "instance" | "treat") {
-                return Err(self.error("unsupported type operator"));
-            }
             return Err(self.coded(XPST0003, "expected else after then branch"));
         }
         let else_branch = Box::new(self.single()?);
@@ -277,7 +289,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             Expr {
                 offset,
-                kind: Kind::Unary(s == "-", Box::new(self.binary(10)?)),
+                kind: Kind::Unary(s == "-", Box::new(self.binary(UNARY_PRECEDENCE)?)),
             }
         } else {
             let kind = self.primary(s)?;
@@ -302,7 +314,11 @@ impl<'a> Parser<'a> {
         while precedence(self.peek()) >= min {
             let op = self.tokens[self.pos];
             let prec = precedence(op.text);
-            if previous == prec && matches!(prec, 3 | 5) {
+            // Type operators take a type on the right, not an expression.
+            // They may only chain in descending precedence order.
+            if (previous == prec && matches!(prec, 3 | 5))
+                || (TYPE_PRECEDENCE.contains(&previous) && prec >= previous)
+            {
                 return Err(self.coded(XPST0003, "operator requires parentheses"));
             }
             count += 1;
@@ -311,6 +327,14 @@ impl<'a> Parser<'a> {
             }
             previous = prec;
             self.pos += 1;
+            if TYPE_PRECEDENCE.contains(&prec) {
+                let operator = self.type_operator(op.text)?;
+                expr = Expr {
+                    offset: op.start,
+                    kind: Kind::Type(operator, Box::new(expr)),
+                };
+                continue;
+            }
             let rhs = self.binary(prec + 1)?;
             expr = Expr {
                 offset: op.start,
@@ -547,6 +571,142 @@ impl<'a> Parser<'a> {
         }
         Ok(Kind::Path(start, steps))
     }
+    fn schema_name(&mut self, usage: TypeUse) -> Result<String, Error> {
+        let offset = self.tokens[self.pos].start;
+        let default = self.context.namespaces.get("").map_or("", String::as_str);
+        let name = self.name(default)?;
+        let local = name.local.as_str();
+        if usage == TypeUse::Cast
+            && name.uri == XS
+            && matches!(local, "anyAtomicType" | "anySimpleType" | "NOTATION")
+        {
+            return Err(Error::new(
+                self.source,
+                offset,
+                XPST0080,
+                "abstract cast target",
+            ));
+        }
+        let known = if usage == TypeUse::Annotation {
+            schema::known(local)
+                || matches!(
+                    local,
+                    "anyAtomicType" | "anySimpleType" | "anyType" | "untyped" | "NOTATION"
+                )
+        } else if usage == TypeUse::Cast {
+            schema::known(local)
+        } else {
+            matches!(local, "anyAtomicType" | "NOTATION")
+                || schema::known(local) && !matches!(local, "NMTOKENS" | "IDREFS" | "ENTITIES")
+        };
+        if name.uri != XS || !known {
+            let code = if usage == TypeUse::Cast && self.language == Language::XQuery {
+                XQST0052
+            } else {
+                XPST0051
+            };
+            return Err(Error::new(
+                self.source,
+                offset,
+                code,
+                "unknown or invalid type name",
+            ));
+        }
+        Ok(name.local)
+    }
+
+    fn type_operator(&mut self, op: &str) -> Result<types::Operator, Error> {
+        use types::{Occurrence, Operator, SequenceType};
+        let keyword = if op == "instance" { "of" } else { "as" };
+        if !self.take(keyword) {
+            return Err(self.coded(XPST0003, "expected type operator keyword"));
+        }
+        if matches!(op, "cast" | "castable") {
+            if self.next_is("(") || self.peek() == "(" {
+                return Err(self.coded(XPST0003, "expected a single type name"));
+            }
+            let target = self.schema_name(TypeUse::Cast)?;
+            return Ok(Operator::Cast {
+                target,
+                optional: self.take("?"),
+                test: op == "castable",
+            });
+        }
+        let target = if self.peek() == "empty-sequence" && self.next_is("(") {
+            self.pos += 2;
+            self.expect(")")?;
+            if self.peek() == "?" {
+                return Err(self.coded(
+                    XPST0003,
+                    "empty-sequence cannot have an occurrence indicator",
+                ));
+            }
+            SequenceType::Empty
+        } else {
+            let item = self.item_type()?;
+            let occurrence = if self.take("?") {
+                Occurrence::Optional
+            } else if self.take("*") {
+                Occurrence::Many
+            } else if self.take("+") {
+                Occurrence::NonEmpty
+            } else {
+                Occurrence::One
+            };
+            SequenceType::Items(item, occurrence)
+        };
+        Ok(if op == "instance" {
+            Operator::Instance(target)
+        } else {
+            Operator::Treat(target)
+        })
+    }
+
+    fn item_type(&mut self) -> Result<types::ItemType, Error> {
+        use types::ItemType;
+        let mut parens = 0;
+        while self.take("(") {
+            parens += 1;
+            if parens + self.depth > 64 {
+                return Err(self.error("type nesting limit exceeded"));
+            }
+        }
+        let item = if !self.next_is("(") {
+            ItemType::Atomic(self.schema_name(TypeUse::Item)?)
+        } else {
+            match self.peek() {
+                "item" => {
+                    self.pos += 2;
+                    self.expect(")")?;
+                    ItemType::Any
+                }
+                "function" | "map" | "array" => {
+                    self.pos += 2;
+                    self.expect("*")?;
+                    self.expect(")")?;
+                    ItemType::Function
+                }
+                "empty-sequence" => {
+                    return Err(self.coded(XPST0003, "empty-sequence is not an item type"));
+                }
+                "element"
+                | "attribute"
+                | "document-node"
+                | "node"
+                | "text"
+                | "comment"
+                | "processing-instruction" => ItemType::Node(Box::new(self.test(false)?)),
+                "schema-element" | "schema-attribute" | "namespace-node" => {
+                    return Err(self.error("unsupported node type"));
+                }
+                _ => return Err(self.coded(XPST0003, "invalid item type")),
+            }
+        };
+        for _ in 0..parens {
+            self.expect(")")?
+        }
+        Ok(item)
+    }
     fn test(&mut self, attribute: bool) -> Result<Test, Error> {
         let token = self.peek();
         if self.next_is("(") {
@@ -566,13 +726,29 @@ impl<'a> Parser<'a> {
                     } else {
                         Some(self.name(default)?)
                     };
-                    if token == "element" {
-                        Test::Element(name)
+                    let annotation = if self.take(",") {
+                        let name = self.schema_name(TypeUse::Annotation)?;
+                        if token == "element" {
+                            self.take("?");
+                        }
+                        Some(name)
                     } else {
-                        Test::Attribute(name)
+                        None
+                    };
+                    if token == "element" {
+                        Test::Element(name, annotation)
+                    } else {
+                        Test::Attribute(name, annotation)
                     }
                 }
-                "document-node" => Test::Document,
+                "document-node" => {
+                    let child = if self.peek() == "element" && self.next_is("(") {
+                        Some(Box::new(self.test(false)?))
+                    } else {
+                        None
+                    };
+                    Test::Document(child)
+                }
                 "processing-instruction" => {
                     let target = if self.peek() == ")" {
                         None

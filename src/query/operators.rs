@@ -56,6 +56,14 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
     let Some(a) = single(&seq)? else {
         return Ok(vec![]);
     };
+    if a.type_name() == "float" {
+        let n = double(a.primitive())? as f32;
+        return Ok(vec![Item::Atomic(schema::float(if negative {
+            -n
+        } else {
+            n
+        }))]);
+    }
     let n = numeric(a.into_primitive())?;
     let value = if !negative {
         n
@@ -70,12 +78,32 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
     Ok(vec![Item::Atomic(value)])
 }
 
+fn promotes_to_float(a: &Atomic, b: &Atomic) -> bool {
+    (a.type_name() == "float" || b.type_name() == "float")
+        && !matches!(a.type_name(), "double" | "untypedAtomic")
+        && !matches!(b.type_name(), "double" | "untypedAtomic")
+}
+
 pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atomic> {
     if matches!(a.primitive(), Atomic::Schema(_)) || matches!(b.primitive(), Atomic::Schema(_)) {
         return temporal::arithmetic(op, a.into_primitive(), b.into_primitive(), tz)
             .map_err(temporal_error);
     }
+    let float = promotes_to_float(&a, &b);
     let (a, b) = (numeric(a.into_primitive())?, numeric(b.into_primitive())?);
+    if float {
+        let (x, y) = (double(&a)? as f32, double(&b)? as f32);
+        return Ok(schema::float(match op {
+            "+" => x + y,
+            "-" => x - y,
+            "*" => x * y,
+            "div" => x / y,
+            "mod" => x % y,
+            "idiv" if y == 0.0 => return Err(ZERO),
+            "idiv" => return (x / y).trunc().to_i64().map(Atomic::Integer).ok_or(MATH),
+            _ => return Err(TYPE),
+        }));
+    }
     if let (Atomic::Integer(x), Atomic::Integer(y)) = (&a, &b)
         && op != "div"
     {
@@ -175,9 +203,7 @@ pub(super) fn compare(
     collation: &Collation,
 ) -> Result<bool> {
     use Ordering::*;
-    let promote_float = (a.type_name() == "float" || b.type_name() == "float")
-        && !matches!(a.type_name(), "double" | "untypedAtomic")
-        && !matches!(b.type_name(), "double" | "untypedAtomic");
+    let promote_float = promotes_to_float(&a, &b);
     let (a, b) = (a.into_primitive(), b.into_primitive());
     let a = convert(a, &b, general)?;
     let b = convert(b, &a, general)?;

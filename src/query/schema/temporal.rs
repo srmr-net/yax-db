@@ -46,11 +46,12 @@ fn year(s: &str) -> Cast<i32> {
 fn date(s: &str) -> Cast<NaiveDate> {
     let (ym, d) = s.rsplit_once('-').ok_or(FORG0001)?;
     let (y, m) = ym.rsplit_once('-').ok_or(FORG0001)?;
+    let (m, d) = (pair(m)?, pair(d)?);
     let y = year(y)?;
     if !(NaiveDate::MIN.year()..=NaiveDate::MAX.year()).contains(&y) {
         return Err(FODT0001);
     }
-    NaiveDate::from_ymd_opt(y, pair(m)?, pair(d)?).ok_or(FORG0001)
+    NaiveDate::from_ymd_opt(y, m, d).ok_or(FORG0001)
 }
 fn fraction(s: &str) -> Cast<(&str, &str)> {
     if let Some((whole, frac)) = s.split_once('.') {
@@ -118,6 +119,14 @@ fn calendar(target: &str, s: &str) -> Cast<String> {
     }
     Ok(s.into())
 }
+// Keep duration values representable in the signed month accumulator.
+fn check_months(negative: bool, months: u64) -> Cast<()> {
+    if months > i64::MAX as u64 + u64::from(negative) {
+        return Err(FODT0002);
+    }
+    Ok(())
+}
+
 fn components<'a>(target: &str, source: &str, s: &'a str) -> Cast<(bool, u64, u64, &'a str)> {
     let negative = s.starts_with('-');
     let mut rest = s
@@ -181,6 +190,7 @@ fn components<'a>(target: &str, source: &str, s: &'a str) -> Cast<(bool, u64, u6
             .and_then(|y| y.checked_add(parts[1]))
             .ok_or(FODT0002)?
     };
+    check_months(negative, months)?;
     let mut secs = parts[2];
     for (scale, component) in [(24, parts[3]), (60, parts[4]), (60, parts[5])] {
         secs = secs

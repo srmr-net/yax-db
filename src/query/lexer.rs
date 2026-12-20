@@ -55,7 +55,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                     return Err(error("expected wildcard local name"));
                 }
             }
-            b'!' | b'[' | b']' | b'<' | b'>' | b'=' | b'*' | b'|' => i += 1,
+            b'?' | b'!' | b'[' | b']' | b'<' | b'>' | b'=' | b'*' | b'|' => i += 1,
             b' ' | b'\t' | b'\r' | b'\n' => {
                 i += 1;
                 continue;

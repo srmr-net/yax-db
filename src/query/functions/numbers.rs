@@ -169,6 +169,9 @@ pub(super) fn aggregate(
         });
         values.push(a);
     }
+    if name == "sum" && values.len() == 1 {
+        return Ok(values.pop());
+    }
     if !select && values[0].type_name() == "yearMonthDuration" {
         let total = schema::temporal::sum_months(&values)
             .map_err(|code| (code, "invalid year-month duration sum"))?;

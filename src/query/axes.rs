@@ -13,19 +13,52 @@ fn matches_test(doc: &Document, p: usize, step: &Step) -> bool {
     {
         return false;
     }
+    matches_kind(doc, p, &step.test, step.axis == Axis::Attribute)
+}
+
+pub(super) fn matches_kind(doc: &Document, p: usize, test: &Test, attribute: bool) -> bool {
+    let kind = doc.table().records()[p].kind();
     let named = |name: &Option<QName>| {
         name.as_ref().is_none_or(|q| {
             doc.name(p)
                 .is_some_and(|n| n.uri == q.uri && n.local == q.local)
         })
     };
-    match &step.test {
+    match test {
         Test::Any => true,
-        Test::Element(name) => matches!(kind, NodeKind::Element(_)) && named(name),
-        Test::Attribute(name) => {
-            matches!(kind, NodeKind::Value(ValueKind::Attribute(_))) && named(name)
+        Test::Element(name, annotation) => {
+            matches!(kind, NodeKind::Element(_))
+                && named(name)
+                && matches!(annotation.as_deref(), None | Some("untyped" | "anyType"))
         }
-        Test::Document => kind == NodeKind::Document,
+        Test::Attribute(name, annotation) => {
+            matches!(kind, NodeKind::Value(ValueKind::Attribute(_)))
+                && named(name)
+                && matches!(
+                    annotation.as_deref(),
+                    None | Some("untypedAtomic" | "anyAtomicType" | "anySimpleType" | "anyType")
+                )
+        }
+        Test::Document(child) => {
+            kind == NodeKind::Document
+                && child.as_ref().is_none_or(|t| {
+                    let table = doc.table();
+                    let mut children =
+                        std::iter::successors(table.first_child(p), |&i| table.next_sibling(i))
+                            .filter(|&i| {
+                                !matches!(
+                                    table.records()[i].kind(),
+                                    NodeKind::Value(
+                                        ValueKind::Comment | ValueKind::ProcessingInstruction(_)
+                                    )
+                                )
+                            });
+                    children
+                        .next()
+                        .is_some_and(|i| matches_kind(doc, i, t, false))
+                        && children.next().is_none()
+                })
+        }
         Test::Comment => kind == NodeKind::Value(ValueKind::Comment),
         Test::Text => kind == NodeKind::Value(ValueKind::Text),
         Test::Pi(target) => {
@@ -35,7 +68,7 @@ fn matches_test(doc: &Document, p: usize, step: &Step) -> bool {
                     .is_none_or(|s| doc.name(p).is_some_and(|n| n.local == s))
         }
         test => {
-            let principal = if step.axis == Axis::Attribute {
+            let principal = if attribute {
                 matches!(kind, NodeKind::Value(ValueKind::Attribute(_)))
             } else {
                 matches!(kind, NodeKind::Element(_))

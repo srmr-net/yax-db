@@ -27,7 +27,7 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   A condition without an effective boolean value raises `FORG0006`.
 - Functions include `count`, `exists`, `empty`, `data`, `string`, `boolean`,
   `true`, `false`, `not`, `position` and `last`. Conversions cover atomization,
-  string values and effective boolean values. General casts remain future work.
+  string values and effective boolean values.
 - [Core functions](../src/query/functions/) include numeric rounding,
   `number`, `sum`, `avg`, `min` and `max`. For example, `sum(/order/item/@price)`
   atomizes the attributes and converts untyped values to doubles.
@@ -56,7 +56,7 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 - Results are materialized. Integers use `i64`, decimals use `rust_decimal`,
   and doubles use `f64`. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
-  XML constructors, full FLWOR, type operators and higher-order calls
+  XML constructors, full FLWOR and higher-order calls
   remain outside this subset.
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
@@ -102,6 +102,33 @@ numeric runs intact in numeric mode. This approximates collation boundaries
 for languages with multi-character contractions. Attribute equality uses
 a scan when the collation can equate different byte strings.
 
+### Type operators
+
+Both language entry points share [sequence type matching](../src/query/types.rs).
+Use `instance of` to check a sequence and `treat as` to require a match.
+Neither converts the items. A failed `treat as` raises `XPDY0050`.
+An item type alone requires exactly one item. Append `?` for zero or one,
+`*` for zero or more, or `+` for one or more. Use `empty-sequence()` for
+exactly zero items.
+
+```xpath
+/books/book instance of element(book)+
+```
+
+`cast as` atomizes the operand and uses the XML Schema conversion rules.
+A target ending in `?` accepts empty input. `castable as` returns false for
+conversion failures and propagates errors raised while evaluating the operand.
+
+```xpath
+/books/book[@price castable as xs:decimal]/@price ! (. cast as xs:decimal)
+```
+
+The engine resolves type names against the static namespaces. It recognizes
+built-in atomic subtypes, node kinds, expanded names and untyped XML
+annotations. Imported elements have type `xs:untyped` and attributes have
+type `xs:untypedAtomic`. User-defined schema types and typed function
+signatures remain unsupported.
+
 ### XML Schema constructors
 
 Both entry points predeclare `xs` for `http://www.w3.org/2001/XMLSchema`.
@@ -120,7 +147,7 @@ dynamic type and `Atomic::string_value()` for its lexical representation.
   return a sequence of typed tokens.
 - Calendar constructors validate dates, timezone offsets and end-of-day
   rollover. Dates use Chrono's supported range. Duration normalization
-  uses checked 64-bit month and second counts. Year-month shifts clamp to
+  uses signed 64-bit months and unsigned 64-bit second magnitudes. Year-month shifts clamp to
   the last valid day. Day-time shifts use decimal seconds and wrap times
   at midnight. Calendar subtraction and comparisons use explicit offsets
   or the implicit timezone (UTC by default). Set it with
@@ -129,7 +156,7 @@ dynamic type and `Atomic::string_value()` for its lexical representation.
   Only matching duration subtypes support ordering and arithmetic.
   Equality compares months and elapsed seconds across duration types.
 - XML Schema constructors create atomic values. XQuery element constructors
-  and the general `cast as` grammar remain separate work.
+  remain separate work.
 
 ### Native execution
 

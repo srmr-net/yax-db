@@ -122,9 +122,6 @@ fn integer(name: &str, v: &Atomic, lo: i128, hi: i128) -> Cast<Atomic> {
 
 fn numeric(name: &str, v: &Atomic) -> Cast<Atomic> {
     use Atomic::*;
-    if name == "numeric" && matches!(v, Integer(_) | Decimal(_) | Double(_)) {
-        return Ok(v.clone());
-    }
     if name == "decimal" {
         return Ok(Decimal(match v {
             Integer(n) => (*n).into(),
@@ -151,24 +148,27 @@ fn numeric(name: &str, v: &Atomic) -> Cast<Atomic> {
         _ => return Err(XPTY0004),
     };
     if name == "float" {
-        let f = n as f32;
-        let value = Double(f as f64);
-        let lexical = if !f.is_finite() {
-            value.string_value()
-        } else if f != 0. && !(1e-6..1e6).contains(&f.abs()) {
-            let s = format!("{f:E}");
-            if s.contains('.') {
-                s
-            } else {
-                s.replace('E', ".0E")
-            }
-        } else {
-            f.to_string()
-        };
-        Ok(derived(name, lexical, Some(value)))
+        Ok(float(n as f32))
     } else {
         Ok(Double(n))
     }
+}
+
+pub(super) fn float(f: f32) -> Atomic {
+    let value = Atomic::Double(f as f64);
+    let lexical = if !f.is_finite() {
+        value.string_value()
+    } else if f != 0. && !(1e-6..1e6).contains(&f.abs()) {
+        let s = format!("{f:E}");
+        if s.contains('.') {
+            s
+        } else {
+            s.replace('E', ".0E")
+        }
+    } else {
+        f.to_string()
+    };
+    derived("float", lexical, Some(value))
 }
 
 fn string_type(name: &str, s: &str) -> Cast<Atomic> {
@@ -263,7 +263,7 @@ pub(super) fn construct(
             },
             _ => return Err(XPTY0004),
         }),
-        "numeric" if input.type_name() == "float" => input,
+        "numeric" if matches!(v, Integer(_) | Decimal(_) | Double(_)) => input,
         "float" | "double" | "decimal" | "numeric" => numeric(name, v)?,
         "QName" if matches!(v, QName(_)) => input,
         "QName" if from_string => {

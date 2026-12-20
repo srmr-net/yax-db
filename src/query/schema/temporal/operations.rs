@@ -61,6 +61,9 @@ pub(in crate::query) fn sum_months(values: &[Atomic]) -> Cast<Atomic> {
 
 fn duration_value(name: &str, n: Decimal) -> Cast<Atomic> {
     let value = n.abs().trunc().to_u64().ok_or(FODT0002)?;
+    if name == YM {
+        check_months(n.is_sign_negative(), value)?;
+    }
     let (months, seconds) = if name == YM { (value, 0) } else { (0, value) };
     Ok(derived(
         name,

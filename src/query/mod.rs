@@ -5,6 +5,7 @@ mod collation;
 use collation::Collation;
 mod functions;
 mod schema;
+mod types;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 use ErrorCode::*;
 mod lexer;
@@ -32,6 +33,9 @@ pub enum Language {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     XQST0038,
+    XQST0052,
+    XPST0051,
+    XPST0080,
     XPST0003,
     XPST0008,
     XPST0017,
@@ -72,7 +76,8 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0038 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XQST0038 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017
+            | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -346,20 +351,15 @@ impl Query {
                         .map_err(|(code, msg)| error(code, msg));
                 }
             }
+            Kind::Type(op, arg) => {
+                let values = self.eval(arg, ctx, locals)?;
+                return op
+                    .apply(values, &self.namespaces)
+                    .map_err(|(code, msg)| error(code, msg));
+            }
             Kind::Constructor(target, arg) => {
                 let values = self.eval(arg, ctx, locals)?;
-                let input = match values.as_slice() {
-                    [] => return Ok(vec![]),
-                    [v] => v.atomize(),
-                    _ => {
-                        return Err(error(
-                            XPTY0004,
-                            "constructor requires at most one atomic value",
-                        ));
-                    }
-                };
-                return schema::construct(target, input, &self.namespaces)
-                    .map(|values| values.into_iter().map(Item::Atomic).collect())
+                return types::cast(values, target, true, &self.namespaces)
                     .map_err(|code| error(code, &format!("cannot construct xs:{target}")));
             }
             Kind::Call(name, args) => {
