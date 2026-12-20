@@ -186,3 +186,17 @@ fn kind_tests_map_focus_and_text_identity() {
         "onetwo"
     );
 }
+
+#[test]
+fn text_runs_stop_at_the_parent_boundary() {
+    let doc = Document::from_xml("<r><a>inside</a>outside</r>").unwrap();
+    let items = doc.query_typed("//text()").unwrap();
+    assert_eq!(
+        items.iter().map(Item::string_value).collect::<Vec<_>>(),
+        ["inside", "outside"]
+    );
+    assert_eq!(
+        doc.query_typed("count(/r/child::node())").unwrap()[0].string_value(),
+        "2"
+    );
+}

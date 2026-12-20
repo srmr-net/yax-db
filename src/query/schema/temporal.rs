@@ -1,0 +1,263 @@
+//! Calendar and duration lexical spaces. Keep timezone absence distinct from UTC.
+use super::*;
+use chrono::{Datelike, NaiveDate};
+
+fn digits(s: &str) -> Cast<u32> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(FORG0001);
+    }
+    s.parse().map_err(|_| FORG0001)
+}
+fn pair(s: &str) -> Cast<u32> {
+    if s.len() != 2 {
+        return Err(FORG0001);
+    }
+    digits(s)
+}
+fn zone(s: &str) -> Cast<(&str, &str)> {
+    if let Some(v) = s.strip_suffix('Z') {
+        return Ok((v, "Z"));
+    }
+    if s.len() >= 6 {
+        let (body, z) = s.split_at(s.len() - 6);
+        if z.starts_with(['+', '-']) && z.as_bytes()[3] == b':' {
+            let h = pair(&z[1..3])?;
+            let m = pair(&z[4..])?;
+            if h > 14 || m > 59 || h == 14 && m != 0 {
+                return Err(FORG0001);
+            }
+            return Ok((body, if h == 0 && m == 0 { "Z" } else { z }));
+        }
+    }
+    Ok((s, ""))
+}
+fn year(s: &str) -> Cast<i32> {
+    let raw = s.strip_prefix('-').unwrap_or(s);
+    if raw.len() < 4 || raw.len() > 4 && raw.starts_with('0') || s == "-0000" {
+        return Err(FORG0001);
+    }
+    if !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(FORG0001);
+    }
+    s.parse().map_err(|_| FODT0001)
+}
+fn date(s: &str) -> Cast<NaiveDate> {
+    let (ym, d) = s.rsplit_once('-').ok_or(FORG0001)?;
+    let (y, m) = ym.rsplit_once('-').ok_or(FORG0001)?;
+    let y = year(y)?;
+    if !(NaiveDate::MIN.year()..=NaiveDate::MAX.year()).contains(&y) {
+        return Err(FODT0001);
+    }
+    NaiveDate::from_ymd_opt(y, pair(m)?, pair(d)?).ok_or(FORG0001)
+}
+fn fraction(s: &str) -> Cast<(&str, &str)> {
+    if let Some((whole, frac)) = s.split_once('.') {
+        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(FORG0001);
+        }
+        Ok((whole, frac.trim_end_matches('0')))
+    } else {
+        Ok((s, ""))
+    }
+}
+fn time(s: &str) -> Cast<(String, bool)> {
+    let (hm, seconds) = s.rsplit_once(':').ok_or(FORG0001)?;
+    let (hours, minutes) = hm.split_once(':').ok_or(FORG0001)?;
+    let (whole, frac) = fraction(seconds)?;
+    let (h, m, sec) = (pair(hours)?, pair(minutes)?, pair(whole)?);
+    if h > 24 || m > 59 || sec > 59 || h == 24 && (m != 0 || sec != 0 || !frac.is_empty()) {
+        return Err(FORG0001);
+    }
+    let mut t = format!("{:02}:{m:02}:{sec:02}", h % 24);
+    if !frac.is_empty() {
+        t.push('.');
+        t.push_str(frac)
+    }
+    Ok((t, h == 24))
+}
+fn calendar(target: &str, s: &str) -> Cast<String> {
+    match target {
+        "date" => {
+            date(s)?;
+        }
+        "time" => return Ok(time(s)?.0),
+        "dateTime" | "dateTimeStamp" => {
+            let (day, clock) = s.split_once('T').ok_or(FORG0001)?;
+            let d = date(day)?;
+            let (t, next) = time(clock)?;
+            if next {
+                let d = d.succ_opt().ok_or(FORG0001)?;
+                return Ok(format!("{}T{t}", d.to_string().trim_start_matches('+')));
+            }
+            return Ok(format!("{day}T{t}"));
+        }
+        "gYear" => {
+            year(s)?;
+        }
+        "gYearMonth" => {
+            date(&format!("{s}-01"))?;
+        }
+        "gMonthDay" => {
+            date(&format!("2000-{}", s.strip_prefix("--").ok_or(FORG0001)?))?;
+        }
+        "gMonth" => {
+            date(&format!(
+                "2000-{}-01",
+                s.strip_prefix("--").ok_or(FORG0001)?
+            ))?;
+        }
+        "gDay" => {
+            date(&format!(
+                "2000-01-{}",
+                s.strip_prefix("---").ok_or(FORG0001)?
+            ))?;
+        }
+        _ => return Err(XPTY0004),
+    }
+    Ok(s.into())
+}
+fn duration(target: &str, source: &str, s: &str) -> Cast<String> {
+    let negative = s.starts_with('-');
+    let mut rest = s
+        .strip_prefix('-')
+        .unwrap_or(s)
+        .strip_prefix('P')
+        .ok_or(FORG0001)?;
+    let mut parts = [0u64; 6];
+    let mut frac = "";
+    let mut found = false;
+    let mut clock = false;
+    let mut idx = 0;
+    while !rest.is_empty() {
+        if rest.starts_with('T') && !clock {
+            clock = true;
+            rest = &rest[1..];
+            idx = 3;
+            if rest.is_empty() {
+                return Err(FORG0001);
+            }
+        }
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .ok_or(FORG0001)?;
+        let mut number = &rest[..end];
+        let unit = rest.as_bytes()[end];
+        rest = &rest[end + 1..];
+        let i = match (clock, unit) {
+            (false, b'Y') => 0,
+            (false, b'M') => 1,
+            (false, b'D') => 2,
+            (true, b'H') => 3,
+            (true, b'M') => 4,
+            (true, b'S') => 5,
+            _ => return Err(FORG0001),
+        };
+        if i < idx
+            || source == "dayTimeDuration" && i < 2
+            || source == "yearMonthDuration" && i >= 2
+        {
+            return Err(FORG0001);
+        }
+        if i == 5 {
+            (number, frac) = fraction(number)?
+        }
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(FORG0001);
+        }
+        parts[i] = number.parse::<u64>().map_err(|_| FODT0002)?;
+        idx = i + 1;
+        found = true;
+    }
+    if !found {
+        return Err(FORG0001);
+    }
+    let months = if target == "dayTimeDuration" {
+        0
+    } else {
+        parts[0]
+            .checked_mul(12)
+            .and_then(|y| y.checked_add(parts[1]))
+            .ok_or(FODT0002)?
+    };
+    let mut secs = parts[2];
+    for (scale, component) in [(24, parts[3]), (60, parts[4]), (60, parts[5])] {
+        secs = secs
+            .checked_mul(scale)
+            .and_then(|n| n.checked_add(component))
+            .ok_or(FODT0002)?;
+    }
+    if target == "yearMonthDuration" {
+        secs = 0;
+        frac = ""
+    }
+    let mut out = String::from(
+        if negative && (months != 0 || secs != 0 || !frac.is_empty()) {
+            "-P"
+        } else {
+            "P"
+        },
+    );
+    for (v, u) in [(months / 12, 'Y'), (months % 12, 'M'), (secs / 86400, 'D')] {
+        if v != 0 {
+            out.push_str(&format!("{v}{u}"))
+        }
+    }
+    if secs % 86400 != 0 || !frac.is_empty() {
+        out.push('T');
+        for (v, u) in [(secs / 3600 % 24, 'H'), (secs / 60 % 60, 'M')] {
+            if v != 0 {
+                out.push_str(&format!("{v}{u}"))
+            }
+        }
+        if !frac.is_empty() {
+            out.push_str(&format!("{}.{frac}S", secs % 60))
+        } else if secs % 60 != 0 {
+            out.push_str(&format!("{}S", secs % 60))
+        }
+    }
+    if out == "P" {
+        out.push_str(if target == "yearMonthDuration" {
+            "0M"
+        } else {
+            "T0S"
+        })
+    }
+    Ok(out)
+}
+
+pub(super) fn cast(target: &str, source: &str, s: &str, lexical: bool) -> Cast<String> {
+    if !s.is_ascii() {
+        return Err(FORG0001);
+    }
+    let dur = |t: &str| matches!(t, "duration" | "yearMonthDuration" | "dayTimeDuration");
+    if dur(target) {
+        if !lexical && !dur(source) {
+            return Err(XPTY0004);
+        }
+        return duration(target, if lexical { target } else { source }, s);
+    }
+    let (body, z) = zone(s)?;
+    if target == "dateTimeStamp" && z.is_empty() {
+        return Err(FORG0001);
+    }
+    let value = if lexical || target == source {
+        calendar(target, body)?
+    } else if matches!(source, "date" | "dateTime" | "dateTimeStamp") {
+        let (day, t) = body.split_once('T').unwrap_or((body, "00:00:00"));
+        let d = date(day)?;
+        match target {
+            "dateTime" | "dateTimeStamp" => format!("{day}T{t}"),
+            "time" if source != "date" => t.into(),
+            "date" => day.into(),
+            "gYear" => day[..day.len() - 6].into(),
+            "gYearMonth" => day[..day.len() - 3].into(),
+            "gMonth" => format!("--{:02}", d.month()),
+            "gDay" => format!("---{:02}", d.day()),
+            "gMonthDay" => format!("--{:02}-{:02}", d.month(), d.day()),
+            _ => return Err(XPTY0004),
+        }
+    } else {
+        return Err(XPTY0004);
+    };
+    Ok(value + z)
+}

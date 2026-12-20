@@ -1,5 +1,6 @@
 [package]
 name = "yax-db"
+default-run = "yax-db"
 version = "0.1.0"
 edition = "2024"
 description = "Yet Another XML Database"
@@ -7,6 +8,9 @@ license = "BSD-3-Clause"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+hex = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 quick-xml = "0.42.0"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 xot = "0.31.2"
@@ -20,3 +24,8 @@ uuid = { version = "1", features = ["v4"] }
 [[bench]]
 name = "workloads"
 harness = false
+
+[workspace]
+members = ["tools/qt-runner"]
+default-members = [".", "tools/qt-runner"]
+resolver = "3"

@@ -1,6 +1,9 @@
 //! Experimental shared XPath and XQuery subset. Unsupported expressions
 //! return diagnostics. Use [Document::query] for the string API with Xee fallback.
 mod axes;
+mod schema;
+const XS: &str = "http://www.w3.org/2001/XMLSchema";
+use ErrorCode::*;
 mod lexer;
 mod operators;
 use crate::NameIndex;
@@ -21,9 +24,54 @@ pub enum Language {
     XQuery,
 }
 
+/// Local names in <http://www.w3.org/2005/xqt-errors>. Unsupported is
+/// reserved for implementation gaps and is never a standard error match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode {
+    XPST0003,
+    XPST0008,
+    XPST0017,
+    XPST0081,
+    XPDY0002,
+    XPTY0004,
+    XPTY0019,
+    XPTY0020,
+    FOAR0001,
+    FOAR0002,
+    FOCA0001,
+    FOCA0002,
+    FODT0001,
+    FODT0002,
+    FOCA0003,
+    FOER0000,
+    FORG0001,
+    FORG0006,
+    FONS0004,
+    Unsupported,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorPhase {
+    Static,
+    Dynamic,
+}
+impl ErrorCode {
+    fn phase(self) -> ErrorPhase {
+        match self {
+            XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            _ => ErrorPhase::Dynamic,
+        }
+    }
+}
+impl std::fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
 #[derive(Debug, thiserror::Error)]
-#[error("{line}:{column}: {message}")]
+#[error("{code} at {line}:{column}: {message}")]
 pub struct Error {
+    pub code: ErrorCode,
+    pub phase: ErrorPhase,
     pub line: usize,
     pub column: usize,
     pub offset: usize,
@@ -31,8 +79,16 @@ pub struct Error {
 }
 impl Error {
     fn at(source: &str, offset: usize, message: &str) -> Self {
+        Self {
+            phase: ErrorPhase::Static,
+            ..Self::new(source, offset, Unsupported, message)
+        }
+    }
+    fn new(source: &str, offset: usize, code: ErrorCode, message: &str) -> Self {
         let prefix = &source[..offset];
         Self {
+            code,
+            phase: code.phase(),
             offset,
             line: prefix.bytes().filter(|&b| b == b'\n').count() + 1,
             column: prefix.rsplit('\n').next().unwrap().chars().count() + 1,
@@ -49,6 +105,8 @@ impl Default for StaticContext {
         Self {
             namespaces: HashMap::from([
                 ("fn".into(), FN.into()),
+                ("xs".into(), XS.into()),
+                ("err".into(), "http://www.w3.org/2005/xqt-errors".into()),
                 ("xml".into(), "http://www.w3.org/XML/1998/namespace".into()),
             ]),
         }
@@ -63,6 +121,7 @@ impl StaticContext {
         Ok(Query {
             expr: parser::parse(source, self, language)?,
             source: source.into(),
+            namespaces: self.namespaces.clone(),
         })
     }
 }
@@ -112,6 +171,7 @@ impl<'a> DynamicContext<'a> {
 pub struct Query {
     source: String,
     expr: Expr,
+    namespaces: HashMap<String, String>,
 }
 impl Query {
     pub fn xpath(source: &str) -> Result<Self, Error> {
@@ -130,11 +190,11 @@ impl Query {
         ctx: &DynamicContext<'a>,
         locals: &mut Vec<(&'q QName, Sequence<'a>)>,
     ) -> Result<Sequence<'a>, Error> {
-        let error = |msg| Error::at(&self.source, expr.offset, msg);
+        let error = |code, msg: &str| Error::new(&self.source, expr.offset, code, msg);
         let focus = || {
             ctx.focus
                 .as_ref()
-                .ok_or_else(|| error("absent context item"))
+                .ok_or_else(|| error(XPDY0002, "absent context item"))
         };
         let atomic = match &expr.kind {
             Kind::Literal(a) => a.clone(),
@@ -147,7 +207,7 @@ impl Query {
                     .map(|(_, v)| v)
                     .or_else(|| ctx.variables.get(name))
                     .cloned()
-                    .ok_or_else(|| error("unbound variable"));
+                    .ok_or_else(|| error(XPST0008, "unbound variable"));
             }
             Kind::Let(name, value, body) => {
                 let value = self.eval(value, ctx, locals)?;
@@ -166,10 +226,15 @@ impl Query {
             Kind::Path(start, steps) => {
                 let input = match start {
                     parser::Start::Input(e) => self.eval(e, ctx, locals)?,
-                    parser::Start::Focus => vec![focus()?.0.clone()],
+                    parser::Start::Focus => {
+                        let Item::Node(n) = focus()?.0 else {
+                            return Err(error(XPTY0020, "axis requires a node context"));
+                        };
+                        vec![Item::Node(n)]
+                    }
                     parser::Start::Root => {
                         let Item::Node(n) = focus()?.0 else {
-                            return Err(error("path requires a node"));
+                            return Err(error(XPTY0020, "path requires a node"));
                         };
                         vec![Item::Node(n.at(0))]
                     }
@@ -182,7 +247,7 @@ impl Query {
             }
             Kind::Unary(negative, e) => {
                 let items = self.eval(e, ctx, locals)?;
-                return operators::unary(*negative, items).map_err(error);
+                return operators::unary(*negative, items).map_err(|(code, msg)| error(code, msg));
             }
             Kind::Binary(op, left, right) => {
                 let a = self.eval(left, ctx, locals)?;
@@ -197,27 +262,44 @@ impl Query {
                     return Ok(out);
                 }
                 if matches!(op.as_str(), "and" | "or") {
-                    let first =
-                        effective_boolean(&a).ok_or_else(|| error("invalid boolean operand"))?;
+                    let first = effective_boolean(&a)
+                        .ok_or_else(|| error(FORG0006, "invalid boolean operand"))?;
                     let result = if first == (op == "or") {
                         first
                     } else {
                         effective_boolean(&self.eval(right, ctx, locals)?)
-                            .ok_or_else(|| error("invalid boolean operand"))?
+                            .ok_or_else(|| error(FORG0006, "invalid boolean operand"))?
                     };
                     Atomic::Boolean(result)
                 } else {
                     let b = self.eval(right, ctx, locals)?;
-                    return operators::binary(op, a, b).map_err(error);
+                    return operators::binary(op, a, b).map_err(|(code, msg)| error(code, msg));
                 }
+            }
+            Kind::Constructor(target, arg) => {
+                let values = self.eval(arg, ctx, locals)?;
+                let input = match values.as_slice() {
+                    [] => return Ok(vec![]),
+                    [v] => v.atomize(),
+                    _ => {
+                        return Err(error(
+                            XPTY0004,
+                            "constructor requires at most one atomic value",
+                        ));
+                    }
+                };
+                return schema::construct(target, input, &self.namespaces)
+                    .map(|values| values.into_iter().map(Item::Atomic).collect())
+                    .map_err(|code| error(code, &format!("cannot construct xs:{target}")));
             }
             Kind::Call(name, args) => {
                 let mut input = match args.as_slice() {
                     [] => vec![],
                     [arg] => self.eval(arg, ctx, locals)?,
-                    _ => return Err(error("unsupported function arity")),
+                    _ => return Err(error(XPST0017, "unsupported function arity")),
                 };
                 match (name.as_str(), args.len()) {
+                    ("error", 0) => return Err(error(FOER0000, "explicit error")),
                     ("true", 0) => Atomic::Boolean(true),
                     ("false", 0) => Atomic::Boolean(false),
                     ("position", 0) => Atomic::Integer(focus()?.1 as i64),
@@ -237,10 +319,16 @@ impl Query {
                     }
                     ("boolean" | "not", 1) => Atomic::Boolean(
                         (name == "not")
-                            ^ effective_boolean(&input)
-                                .ok_or_else(|| error("undefined effective boolean value"))?,
+                            ^ effective_boolean(&input).ok_or_else(|| {
+                                error(FORG0006, "undefined effective boolean value")
+                            })?,
                     ),
-                    _ => return Err(error("unsupported function, arity or argument type")),
+                    _ => {
+                        return Err(error(
+                            XPTY0004,
+                            "unsupported function, arity or argument type",
+                        ));
+                    }
                 }
             }
         };
@@ -252,13 +340,13 @@ fn effective_boolean(items: &[Item<'_>]) -> Option<bool> {
     Some(match items {
         [] => false,
         [Item::Node(_), ..] => true,
-        [Item::Atomic(a)] => match a {
+        [Item::Atomic(a)] => match a.primitive() {
             Atomic::String(s) | Atomic::UntypedAtomic(s) => !s.is_empty(),
             Atomic::Boolean(b) => *b,
             Atomic::Integer(n) => *n != 0,
             Atomic::Decimal(n) => !n.is_zero(),
             Atomic::Double(n) => *n != 0.0 && !n.is_nan(),
-            Atomic::QName(_) => return None,
+            Atomic::QName(_) | Atomic::Schema(_) => return None,
         },
         _ => return None,
     })

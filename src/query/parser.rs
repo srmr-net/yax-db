@@ -17,6 +17,7 @@ pub(super) enum Kind {
     Sequence(Vec<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
+    Constructor(String, Box<Expr>),
     Path(Start, Vec<Step>),
     Filter(Box<Expr>, Vec<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
@@ -132,6 +133,9 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         true
     }
+    fn coded(&self, code: ErrorCode, msg: &str) -> Error {
+        Error::new(self.source, self.tokens[self.pos].start, code, msg)
+    }
     fn error(&self, msg: &str) -> Error {
         Error::at(self.source, self.tokens[self.pos].start, msg)
     }
@@ -139,23 +143,34 @@ impl<'a> Parser<'a> {
         if self.take(s) {
             Ok(())
         } else {
-            Err(self.error(&format!("expected {s}")))
+            Err(if self.peek().is_empty() {
+                self.coded(XPST0003, &format!("expected {s}"))
+            } else {
+                self.error(&format!("expected {s}"))
+            })
         }
     }
     fn name(&mut self, default: &str) -> Result<QName, Error> {
         let name = self.peek();
+        if name == "::" {
+            return Err(self.coded(XPST0003, "missing axis name"));
+        }
         let (uri, local) = if let Some((prefix, local)) = name.split_once(':') {
             let uri = self
                 .context
                 .namespaces
                 .get(prefix)
-                .ok_or_else(|| self.error("unknown namespace prefix"))?;
+                .ok_or_else(|| self.coded(XPST0081, "unknown namespace prefix"))?;
             (uri.as_str(), local)
         } else {
             (default, name)
         };
         if !ncname(local) {
-            return Err(self.error("expected a qualified name"));
+            return Err(if matches!(name, "" | ")" | "," | "]") {
+                self.coded(XPST0003, "expected a qualified name")
+            } else {
+                self.error("expected a qualified name")
+            });
         }
         self.pos += 1;
         Ok(QName {
@@ -218,7 +233,7 @@ impl<'a> Parser<'a> {
             let op = self.tokens[self.pos];
             let prec = precedence(op.text);
             if previous == prec && matches!(prec, 3 | 5) {
-                return Err(self.error("operator requires parentheses"));
+                return Err(self.coded(XPST0003, "operator requires parentheses"));
             }
             count += 1;
             if count > 64 {
@@ -305,8 +320,20 @@ impl<'a> Parser<'a> {
         {
             let start = self.tokens[self.pos].start;
             let name = self.name(FN)?;
-            if name.uri != FN {
-                return Err(self.error("unsupported function namespace"));
+            if name.uri != FN && name.uri != XS {
+                if !matches!(
+                    name.uri.as_str(),
+                    "http://www.w3.org/2005/xpath-functions/map"
+                        | "http://www.w3.org/2005/xpath-functions/array"
+                        | "http://www.w3.org/2005/xpath-functions/math"
+                ) {
+                    return Err(Error::new(self.source, start, XPST0017, "unknown function"));
+                }
+                return Err(Error::at(
+                    self.source,
+                    start,
+                    "unsupported function namespace",
+                ));
             }
             self.expect("(")?;
             let mut args = vec![];
@@ -317,12 +344,44 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(")")?;
             }
+            if name.uri == XS {
+                if !schema::known(&name.local) || args.len() != 1 {
+                    return Err(Error::new(
+                        self.source,
+                        start,
+                        XPST0017,
+                        "unknown XML Schema constructor or wrong arity",
+                    ));
+                }
+                return Ok(Kind::Constructor(name.local, Box::new(args.remove(0))));
+            }
             if !matches!(
                 (name.local.as_str(), args.len()),
-                ("true" | "false" | "position" | "last", 0)
+                ("error" | "true" | "false" | "position" | "last", 0)
                     | ("exists" | "empty" | "count" | "boolean" | "not", 1)
                     | ("string" | "data", 0 | 1)
             ) {
+                if matches!(
+                    name.local.as_str(),
+                    "true"
+                        | "false"
+                        | "position"
+                        | "last"
+                        | "exists"
+                        | "empty"
+                        | "count"
+                        | "boolean"
+                        | "not"
+                        | "string"
+                        | "data"
+                ) {
+                    return Err(Error::new(
+                        self.source,
+                        start,
+                        XPST0017,
+                        "wrong function arity",
+                    ));
+                }
                 return Err(Error::at(
                     self.source,
                     start,
@@ -454,7 +513,7 @@ impl<'a> Parser<'a> {
                 .context
                 .namespaces
                 .get(prefix)
-                .ok_or_else(|| self.error("unknown namespace prefix"))?;
+                .ok_or_else(|| self.coded(XPST0081, "unknown namespace prefix"))?;
             self.pos += 1;
             return Ok(Test::Wildcard {
                 uri: Some(uri.clone()),

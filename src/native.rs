@@ -53,11 +53,13 @@ impl Queries<'_> {
         for &(prefix, uri) in bindings {
             context.namespace(prefix, uri);
         }
-        if let Ok(query) = context.compile(Language::XPath, expr)
-            && let Ok(items) = query.evaluate(&self.context)
+        let native_error = match context
+            .compile(Language::XPath, expr)
+            .and_then(|q| q.evaluate(&self.context))
         {
-            return Ok(items.iter().map(Item::string_value).collect());
-        }
+            Ok(items) => return Ok(items.iter().map(Item::string_value).collect()),
+            Err(e) => e,
+        };
         if self.xee.is_none() {
             self.xee = Some(self.doc.xpath()?);
         }
@@ -65,6 +67,13 @@ impl Queries<'_> {
             .as_mut()
             .unwrap()
             .query_with_namespaces(expr, bindings)
+            .map_err(|fallback| {
+                if native_error.code == crate::query::ErrorCode::Unsupported {
+                    fallback
+                } else {
+                    QueryError::Native(native_error)
+                }
+            })
     }
 }
 

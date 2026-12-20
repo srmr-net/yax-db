@@ -4,6 +4,8 @@ use xot::{Node, Xot};
 
 #[derive(Debug, thiserror::Error)]
 pub enum QueryError {
+    #[error(transparent)]
+    Native(#[from] crate::query::Error),
     #[error("cannot construct XPath tree: {0}")]
     Tree(#[from] xot::Error),
     #[error("cannot register XPath document: {0}")]

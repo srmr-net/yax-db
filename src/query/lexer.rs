@@ -1,4 +1,4 @@
-use super::Error;
+use super::{Error, ErrorCode::XPST0003};
 use crate::import::ncname;
 
 #[derive(Clone, Copy, Debug)]
@@ -14,7 +14,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
     while i < bytes.len() {
         let start = i;
         let rest = &source[i..];
-        let error = |msg| Error::at(source, start, msg);
+        let error = |msg| Error::new(source, start, XPST0003, msg);
         if rest.starts_with("(:") {
             i += 2;
             let mut depth = 1;
@@ -102,6 +102,18 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                         return Err(error("expected exponent digits"));
                     }
                 }
+                if source[i..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| ncname(c.encode_utf8(&mut [0; 4])))
+                {
+                    return Err(Error::new(
+                        source,
+                        i,
+                        XPST0003,
+                        "missing separator after numeric literal",
+                    ));
+                }
             }
             b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-' | b'+' => i += 1,
             _ => {
@@ -124,7 +136,11 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                     || ncname(name),
                     |(p, l)| ncname(p) && (ncname(l) || l == "*"),
                 ) {
-                    return Err(error("invalid name or unsupported token"));
+                    return Err(Error::at(
+                        source,
+                        start,
+                        "invalid name or unsupported token",
+                    ));
                 }
             }
         }

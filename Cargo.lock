@@ -1343,6 +1343,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qt-runner"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "serde_json",
+ "sha2",
+ "yax-db",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.42.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2223,6 +2233,9 @@ dependencies = [
 name = "yax-db"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "chrono",
+ "hex",
  "memmap2",
  "quick-xml",
  "rust_decimal",

@@ -52,7 +52,10 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Build a shared lexer, expression parser and AST with language-specific entry points and source diagnostics.
 - [x] Implement namespace and dynamic contexts, variable bindings, focus, atomization and basic conversions.
 - [x] Add Xee differential tests and a [QT3 test-set adapter](docs/query-engine.md#verification) with skip reporting.
-- [ ] Run external W3C QT3 cases, record baseline results and expand dependency and assertion coverage.
+- [x] Run both pinned catalogs, [record the native XPath 3.1 baseline](docs/qt-conformance.md#current-state) and compare indexed and scan outcomes.
+- [x] Implement structured native XPath errors, XML Schema constructor functions and QT error-code matching.
+- [ ] Extend temporal arithmetic and comparisons, QT assertions and dependency coverage.
+- [ ] Add isolated workers, timeouts and automated CI comparison against the QT3 baseline.
 
 ### Native XPath
 

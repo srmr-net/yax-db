@@ -6,8 +6,11 @@ use crate::{NodeKind, ValueKind};
 
 fn matches_test(doc: &Document, p: usize, step: &Step) -> bool {
     let kind = doc.table().records()[p].kind();
-    // Adjacent text records from DocumentBuilder form one XDM text node.
-    if kind == NodeKind::Value(ValueKind::Text) && doc.table().records()[p - 1].kind() == kind {
+    // Adjacent sibling text records from DocumentBuilder form one XDM text node.
+    if kind == NodeKind::Value(ValueKind::Text)
+        && doc.table().records()[p - 1].kind() == kind
+        && doc.table().parent(p - 1) == doc.table().parent(p)
+    {
         return false;
     }
     let named = |name: &Option<QName>| {
@@ -207,12 +210,21 @@ impl Query {
             for (i, item) in items.into_iter().enumerate() {
                 nested.focus = Some((item.clone(), i + 1, size));
                 let result = self.eval(pred, &nested, locals)?;
-                let pass = match result.as_slice() {
-                    [Item::Atomic(Atomic::Integer(n))] => *n == (i + 1) as i64,
-                    [Item::Atomic(Atomic::Decimal(n))] => *n == Decimal::from(i + 1),
-                    [Item::Atomic(Atomic::Double(n))] => *n == (i + 1) as f64,
+                let singleton = match result.as_slice() {
+                    [Item::Atomic(a)] => Some(a.primitive()),
+                    _ => None,
+                };
+                let pass = match singleton {
+                    Some(Atomic::Integer(n)) => *n == (i + 1) as i64,
+                    Some(Atomic::Decimal(n)) => *n == Decimal::from(i + 1),
+                    Some(Atomic::Double(n)) => *n == (i + 1) as f64,
                     _ => effective_boolean(&result).ok_or_else(|| {
-                        Error::at(&self.source, pred.offset, "invalid predicate value")
+                        Error::new(
+                            &self.source,
+                            pred.offset,
+                            FORG0006,
+                            "invalid predicate value",
+                        )
                     })?,
                 };
                 if pass {
@@ -236,7 +248,12 @@ impl Query {
             let mut output = vec![];
             for item in items {
                 let Item::Node(n) = item else {
-                    return Err(Error::at(&self.source, offset, "path requires nodes"));
+                    return Err(Error::new(
+                        &self.source,
+                        offset,
+                        XPTY0019,
+                        "path requires nodes",
+                    ));
                 };
                 let doc = n.document();
                 if let Some(hits) = indexed(ctx, n, step) {

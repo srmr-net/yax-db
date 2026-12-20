@@ -1,98 +1,94 @@
 # XPath and XQuery conformance testing with QT3 and QT4
 
-Build a shared conformance runner before expanding the query language further.
-Start with a native XPath 3.1 baseline, use failures to prioritize development,
-and keep separate results for XQuery and future 4.0 profiles. This will also
-help determine when YAX-DB can retire its Xee fallback.
+The [Rust runner](../tools/qt-runner/src/main.rs) uses the native typed
+evaluator without Xee fallback. The first tracked [XPath 3.1 baseline](../tests/baselines/xpath-31.json)
+uses the pinned QT3 catalog. QT4 can also be run with the 3.1 profile.
+The language and suite choices are independent. Version 4.0 evaluation is
+still planned.
 
 ## Current state
 
-The [existing adapter](../tests/qt3.rs) reads one XML test-set file and
-evaluates inline XPath or XQuery expressions without a context document.
-It supports five assertions covering booleans, empty sequences, counts and
-basic string values. Its synthetic fixture passes. No external suite baseline
-has been established.
+| XPath 3.1 outcome | QT3 | QT4 |
+| --- | ---: | ---: |
+| Test sets | 428 | 787 |
+| Discovered cases | 31,821 | 50,891 |
+| Excluded by specification version | 9,341 | 27,659 |
+| In scope | 22,480 | 23,232 |
+| Passed | 4,974 | 5,100 |
+| Compilation rejected | 9,827 | 10,030 |
+| Unverified or skipped | 6,677 | 7,066 |
+| Unsupported during evaluation | 1,002 | 1,036 |
+| Explicit mismatches | 0 | 0 |
+| Passes / in scope | 22.13% | 21.95% |
 
-Run the fixture with `cargo test --test qt3`. To try a local test set today,
-point `QT3_SET` at a test-set XML file, not the catalog.
+These are development measurements. The denominator includes unsupported
+language features and incomplete harness support. The percentages do not
+establish W3C conformance. Both suites overlap, so keep their counts separate.
 
-```sh
-QT3_SET=/path/to/test-set.xml QT3_LANGUAGE=xpath \
-  cargo test --test qt3 external_set -- --ignored --nocapture
-```
+The first QT3 run passed 1,299 cases. Restricting text merging to siblings
+raised the initial baseline to 1,318. Standard error checks and schema
+constructors added 3,656 passes without losing any. Index and scan reports
+matched case by case. Runtime gaps now have a separate outcome. Of the
+1,002 unsupported QT3 evaluations, 500 need schema arithmetic, 499 need
+schema comparisons and three exceed the materialized range limit.
 
-Set `QT3_LANGUAGE=xquery` for XQuery. Optionally set `QT3_CASES` to a
-space-separated list of case names.
+## 1. Populate the pinned suites
 
-The adapter skips dependencies, environments, external queries and
-unsupported assertions. It stops on the first unexpected failure. It lacks
-catalog discovery, version selection, expected error matching, persistent
-reports and baseline comparison.
-
-## 1. Obtain and pin both suites
-
-| Suite | Coverage | Approximate size |
-| --- | --- | ---: |
-| [W3C QT3](https://github.com/w3c/qt3tests) | XPath and XQuery through 3.1 | 30,000 tests |
-| [QT4CG QT4](https://github.com/qt4cg/qt4tests) | Earlier versions and proposed 4.0 features | 40,000 tests |
-
-QT4 began as a fork of QT3. It retains earlier tests, adjusts expectations
-where results have changed and adds coverage for proposed 4.0 features.
-Both suites describe dependencies, environments and expected results in XML.
-
-For local exploration, clone the suites from the repository root.
+Follow the [submodule guide](qt-submodules.md). Ordinary workspace tests
+run without the suites. Use the recorded revisions for comparisons.
 
 ```sh
-git clone https://github.com/w3c/qt3tests.git tests/suites/qt3
-git clone https://github.com/qt4cg/qt4tests.git tests/suites/qt4
+git submodule update --init tests/suites/qt3 tests/suites/qt4
+git submodule status
 ```
 
-For reproducible project builds, prefer [optional Git submodules](qt-submodules.md) at those
-paths, pinned to reviewed commits. Choose either standalone clones or
-submodules. Ordinary `cargo test` runs should work without either checkout.
-Record suite revisions in every report and review suite upgrades separately
-from engine changes.
+The measurements above use [QT3 revision 201a6e4](https://github.com/w3c/qt3tests/tree/201a6e466940cdfc727f4babfedcde5332b9f578)
+and [QT4 revision 1910303](https://github.com/qt4cg/qt4tests/tree/1910303e0aaab9d378022125a47a9434392a2d1e).
+The runner checks for local changes in the selected suite.
 
-## 2. Create a dedicated runner
+## 2. Run and compare
 
-Make the runner a Rust workspace member so its reporting and test
-dependencies stay out of the database library. The proposed layout is
-
-```text
-tools/qt-runner/
-├── Cargo.toml
-└── src/
-    ├── main.rs
-    ├── catalog.rs
-    ├── test_set.rs
-    ├── dependency.rs
-    ├── environment.rs
-    ├── assertion.rs
-    ├── runner.rs
-    ├── report.rs
-    └── baseline.rs
-
-tests/
-├── suites/
-│   ├── qt3/
-│   └── qt4/
-└── baselines/
-    ├── xpath-31.json
-    ├── xquery-31.json
-    ├── xpath-40.json
-    └── xquery-40.json
-```
-
-These commands illustrate the proposed interface. They are not implemented yet.
+Run from the repository root. The default profile is `xpath31` on QT3.
 
 ```sh
-cargo run -p qt-runner -- --suite qt3 --language xpath31
-cargo run -p qt-runner -- --suite qt3 --language xquery31
-cargo run -p qt-runner -- --set fn-count
-cargo run -p qt-runner -- --case fn-count-1
-cargo run -p qt-runner -- --suite qt4 --language xquery40
-cargo run -p qt-runner -- --compare-baseline
+# Regression check against the tracked baseline
+cargo test --locked -p qt-runner --test baseline -- --ignored
+
+# Compare and retain per-case diagnostics
+cargo run --locked -p qt-runner -- --compare-baseline tests/baselines/xpath-31.json --report target/qt3.json
+
+# Isolate a case or run the same profile without indexes
+cargo run --locked -p qt-runner -- --set fn-true --case fn-true-1
+cargo run --locked -p qt-runner -- --scan --report target/qt3-scan.json
+
+# Other suite and language choices
+cargo run --locked -p qt-runner -- --suite qt4 --language xpath31
+cargo run --locked -p qt-runner -- --suite qt3 --language xquery31
 ```
+
+Full discovery runs report existing failures without treating them as
+regressions. A single-case run requires a pass. A set-only run fails on
+explicit failures or panics. Comparisons require the same suite revision,
+profile, index mode and ordered case identifiers. They list new passes and
+exit unsuccessfully on lost passes or new panics. Review changes before
+refreshing the tracked file with
+`cargo run --locked -p qt-runner -- --write-baseline tests/baselines/xpath-31.json`.
+
+Each baseline stores one character per case in catalog order within its
+set. The codes are P (pass), F (failure), R (compile rejection), N (out of
+scope), S (skip), U (unsupported evaluation) and C (caught panic). Reports add a `cases` object keyed
+by `set/case`, including diagnostics. A source digest covers engine and
+runner files alongside the base Git revision.
+
+The runner handles inline and external UTF-8 queries, specification
+dependencies, namespace bindings, named and inline environments, and basic
+XML context documents and document variables. It checks boolean, count,
+empty, string, basic type, literal equality, simple atomic sequence and
+compound assertions. Errors without verifiable standard codes cannot earn
+passes. Unknown dependencies and unsupported environments are skipped.
+Process isolation and timeouts are still pending. Run trusted suites only.
+
+The remaining sections describe the design and longer-term work.
 
 ## 3. Discover and execute cases
 
@@ -151,10 +147,12 @@ types, sequence order and node identity. Implement independent checks where
 practical. A defect in the evaluator's equality implementation could otherwise
 make an incorrect result appear correct.
 
-## 5. Introduce standard error codes
+## 5. Standard error codes
 
-Keep source locations and readable messages. Add standard error identities
-so the runner can distinguish expected failures from unrelated errors.
+Native errors expose a code, phase, location and diagnostic message.
+The runner compares the local error name with an expected code or wildcard,
+including alternatives inside `any-of`. A wrong code fails the case.
+`Unsupported` never satisfies an expected error, even with a wildcard.
 
 | Code | Meaning |
 | --- | --- |
@@ -168,27 +166,11 @@ so the runner can distinguish expected failures from unrelated errors.
 | `FOAR0002` | Numeric overflow or underflow |
 | `FORG0001` | Invalid lexical value for conversion |
 | `FORG0006` | Invalid effective boolean value |
-
-A proposed error representation is shown below. The Rust snippets in this
-note are design sketches.
-
-```rust
-pub struct QueryError {
-    pub code: ErrorCode,
-    pub phase: ErrorPhase,
-    pub message: String,
-    pub span: SourceSpan,
-}
-
-pub enum ErrorPhase {
-    Static,
-    Dynamic,
-    Serialization,
-}
-```
-
-Keep unsupported features distinct from standard syntax or type errors.
-An unimplemented feature must not accidentally pass a negative test.
+| `XPTY0019`, `XPTY0020` | Invalid path input or axis context |
+| `FOCA0001`, `FOCA0002`, `FOCA0003` | Invalid or out-of-range numeric conversion |
+| `FODT0001`, `FODT0002` | Calendar or duration overflow |
+| `FONS0004` | Unbound prefix in a QName value |
+| `FOER0000` | Explicit zero-argument `error()` |
 
 ## 6. Separate language and version
 
@@ -305,10 +287,9 @@ expected results as authoritative when engines disagree.
 
 ## 10. Implementation order
 
-1. **Establish a baseline.** Pin both suites, introduce language profiles,
-   discover catalogs, select version dependencies, load external queries
-   and collect JSON outcomes across failures. Start with native XPath 3.1.
-2. **Improve correctness measurement.** Add standard error codes, type and
+1. **Maintain the baseline.** Review new passes and investigate regressions
+   on the pinned suites before accepting baseline changes.
+2. **Improve correctness measurement.** Expand type and
    equality assertions, compound assertions, context documents, namespace
    bindings and external variables.
 3. **Automate regression testing.** Add bounded parallelism, isolated

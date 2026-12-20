@@ -10,7 +10,9 @@ The experimental [Rust API](../src/query/mod.rs) parses both languages into
 a shared AST. `StaticContext::compile` resolves namespace prefixes and checks
 supported function names and arities. Use `DynamicContext::bind` for external
 variables and `set_focus` for an item, one-based position and size.
-Diagnostics carry a byte offset and one-based line and character column.
+Diagnostics carry an `ErrorCode`, an `ErrorPhase`, a byte offset and
+one-based line and character column. Unsupported syntax and execution gaps
+are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 
 - Both entry points support literals, nested comments, sequences, variables,
   single-binding `let` expressions, context items and named paths using
@@ -34,6 +36,29 @@ Diagnostics carry a byte offset and one-based line and character column.
   union, intersection and difference. A materialized range is limited to
   one million items. Each operator chain allows up to 64 binary operations.
 
+### XML Schema constructors
+
+Both entry points predeclare `xs` for `http://www.w3.org/2001/XMLSchema`.
+An alias bound to that URI works equally well. Constructors accept one
+expression, atomize its result and propagate the empty sequence. More than
+one input item raises `XPTY0004`. Use `Atomic::type_name()` for the
+dynamic type and `Atomic::string_value()` for its lexical representation.
+
+- Numeric constructors include `xs:numeric`, float, double, decimal,
+  integer and the signed, unsigned and sign-restricted integer types.
+  Decimal precision is bounded by `rust_decimal`. Integers outside the
+  `i64` range can use decimal storage within those limits.
+- String, untyped atomic, boolean, URI, QName, binary, derived string and
+  list constructors validate and normalize their input. QName prefixes
+  resolve against the compiled namespace bindings. List constructors
+  return a sequence of typed tokens.
+- Calendar constructors validate dates, timezone offsets and end-of-day
+  rollover. Dates use Chrono's supported range. Duration normalization
+  uses checked 64-bit month and second counts. Calendar and duration
+  arithmetic and comparisons are incomplete.
+- XML Schema constructors create atomic values. XQuery element constructors
+  and the general `cast as` grammar remain separate work.
+
 ### Native execution
 
 Reuse a `DynamicContext` to share the snapshot's lazy name and attribute
@@ -49,6 +74,10 @@ fails. The typed API returns a diagnostic instead of inferring types from
 Xee strings.
 
 ### Verification
+
+See [QT conformance](qt-conformance.md) for full catalog runs and the
+tracked XPath 3.1 baseline. The older single-file adapter remains available
+for small context-free fixtures.
 
 Run `cargo test --test query --test native_xpath --test qt3` for typed and differential checks
 and a synthetic QT3 runner fixture. To run a local W3C QT3 test-set file,

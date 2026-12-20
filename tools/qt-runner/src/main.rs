@@ -1,0 +1,256 @@
+//! Native QT catalog runner. No automatic fallback to Xee.
+mod assertions;
+mod catalog;
+mod execute;
+use catalog::Element;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use yax_db::query::Language;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Check<T> = std::result::Result<T, (&'static str, String)>;
+
+const HELP: &str = "qt-runner [--suite qt3|qt4] [--language xpath31|xquery31] [--scan]
+          [--set NAME] [--case NAME] [--report FILE]
+          [--write-baseline FILE | --compare-baseline FILE]";
+#[derive(Default)]
+struct Options {
+    suite: String,
+    profile: String,
+    scan: bool,
+    set: Option<String>,
+    case: Option<String>,
+    report: Option<String>,
+    write: Option<String>,
+    compare: Option<String>,
+}
+impl Options {
+    fn parse() -> Result<Self> {
+        let mut opt = Self {
+            suite: "qt3".into(),
+            profile: "xpath31".into(),
+            ..Self::default()
+        };
+        let mut args = env::args().skip(1);
+        while let Some(key) = args.next() {
+            let mut value = || args.next().ok_or("missing option value");
+            match key.as_str() {
+                "--suite" => opt.suite = value()?,
+                "--language" => opt.profile = value()?,
+                "--set" => opt.set = Some(value()?),
+                "--case" => opt.case = Some(value()?),
+                "--report" => opt.report = Some(value()?),
+                "--write-baseline" => opt.write = Some(value()?),
+                "--compare-baseline" => opt.compare = Some(value()?),
+                "--scan" => opt.scan = true,
+                "-h" | "--help" => {
+                    println!("{HELP}");
+                    std::process::exit(0)
+                }
+                _ => return Err(format!("unknown flag {key}\n{HELP}").into()),
+            }
+        }
+        if !matches!(opt.suite.as_str(), "qt3" | "qt4")
+            || (opt.write.is_some() && opt.compare.is_some())
+            || (opt.report.is_some() && (opt.report == opt.compare || opt.report == opt.write))
+        {
+            return Err(HELP.into());
+        }
+        Ok(opt)
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git").current_dir(dir).args(args).output()?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned().into());
+    }
+    Ok(String::from_utf8(out.stdout)?.trim().to_string())
+}
+
+fn save(path: &str, doc: &Value) -> Result<()> {
+    fs::write(path, serde_json::to_string_pretty(doc)? + "\n")?;
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let opt = Options::parse()?;
+    let lang = match opt.profile.as_str() {
+        "xpath31" => Language::XPath,
+        "xquery31" => Language::XQuery,
+        _ => return Err(HELP.into()),
+    };
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    let root = repo.join("tests/suites").join(&opt.suite);
+    if !root.join("catalog.xml").exists() {
+        return Err("missing catalog; run git submodule update --init --recursive".into());
+    }
+    let revision = git(&root, &["rev-parse", "HEAD"])?;
+    if !git(&root, &["status", "--porcelain"])?.is_empty() {
+        return Err("test suite has local changes".into());
+    }
+    let catalog = Element::load(&root.join("catalog.xml"), "catalog")?;
+    let mut totals = BTreeMap::<&str, usize>::new();
+    let mut rows = BTreeMap::new();
+    let mut details = BTreeMap::new();
+    let mut ids = Vec::new();
+    let mut hash = Sha256::new();
+    let mut failures = 0;
+    let mut reasons = BTreeMap::<String, usize>::new();
+    for entry in catalog.named("test-set") {
+        let name = entry.get("name");
+        if opt.set.as_deref().is_some_and(|s| s != name) {
+            continue;
+        }
+        let file = root.join(entry.get("file")).canonicalize()?;
+        if !file.starts_with(&root) {
+            return Err("test set outside suite".into());
+        }
+        let tree = Element::load(&file, "test-set")?;
+        let set = execute::Set {
+            catalog: &catalog,
+            root: &root,
+            set: &tree,
+            dir: file.parent().unwrap(),
+            lang,
+            scan: opt.scan,
+        };
+        let mut codes = String::new();
+        for case in tree.named("test-case") {
+            let id = case.get("name");
+            if opt.case.as_deref().is_some_and(|s| s != id) {
+                continue;
+            }
+            let key = format!("{name}/{id}");
+            let outcome = std::panic::catch_unwind(|| set.run(case))
+                .unwrap_or_else(|_| Err(("CRASH", "panic".into())));
+            let (status, message) = match outcome {
+                Ok(()) => ("PASS", String::new()),
+                Err(reason) => reason,
+            };
+            if matches!(status, "REJECTED" | "SKIP" | "UNSUPPORTED") {
+                let reason = if message.starts_with("unverified error code") {
+                    "unverified error code"
+                } else if matches!(status, "REJECTED" | "UNSUPPORTED") {
+                    message
+                        .split_once(": ")
+                        .map_or(message.as_str(), |(_, m)| m)
+                } else {
+                    &message
+                };
+                *reasons.entry(format!("{status}: {reason}")).or_default() += 1;
+            }
+            if matches!(status, "FAIL" | "CRASH") {
+                failures += 1
+            }
+            *totals.entry(status).or_default() += 1;
+            codes.push(status.chars().next().unwrap());
+            hash.update(key.as_bytes());
+            hash.update([0]);
+            if opt.report.is_some() {
+                details.insert(key.clone(), json!({"status":status,"detail":message}));
+            }
+            if opt.case.is_some() {
+                println!("{key}: {status} {message}");
+            }
+            ids.push(key);
+        }
+        if !codes.is_empty() && rows.insert(name.to_string(), codes).is_some() {
+            return Err(format!("duplicate set {name}").into());
+        }
+    }
+    if ids.is_empty() {
+        return Err("no matching cases".into());
+    }
+    let applicable = ids.len() - totals.get("NA").copied().unwrap_or(0);
+    let passed = totals.get("PASS").copied().unwrap_or(0);
+    println!(
+        "{} {}: {} sets, {} cases, {} in scope, {:.2}% passing in scope\n{totals:?}",
+        opt.suite,
+        opt.profile,
+        rows.len(),
+        ids.len(),
+        applicable,
+        100. * passed as f64 / applicable.max(1) as f64
+    );
+    let meta = json!({"suite":opt.suite,"revision":revision,"profile":opt.profile,"scan":opt.scan,
+        "catalog_order_sha256":format!("{:x}",hash.finalize()),"format":1});
+    let mut source = Sha256::new();
+    let files = git(
+        &repo,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "src",
+            "Cargo.toml",
+            "Cargo.lock",
+            "tools/qt-runner/src",
+            "tools/qt-runner/Cargo.toml",
+        ],
+    )?;
+    for path in files.lines().collect::<std::collections::BTreeSet<_>>() {
+        source.update(path.as_bytes());
+        source.update([0]);
+        source.update(Sha256::digest(fs::read(repo.join(path))?));
+    }
+    let mut doc = json!({"config":meta,"base_commit":git(&repo,&["rev-parse","HEAD"])?,
+        "source_sha256":format!("{:x}",source.finalize()),"counts":totals,"reasons":reasons,"sets":rows});
+    if let Some(path) = opt.report {
+        doc["cases"] = json!(details);
+        save(&path, &doc)?;
+        doc.as_object_mut().unwrap().remove("cases");
+    }
+    if let Some(path) = opt.write {
+        if passed == 0 || totals.contains_key("CRASH") {
+            return Err("refusing empty or crashed baseline".into());
+        }
+        save(&path, &doc)?;
+    }
+    if let Some(path) = opt.compare {
+        let old: Value = serde_json::from_slice(&fs::read(path)?)?;
+        if old["config"] != meta {
+            return Err("baseline configuration or catalog differs".into());
+        }
+        let mut changes = (0, 0);
+        let mut offsets = BTreeMap::<&str, usize>::new();
+        for id in &ids {
+            let (set, _) = id.split_once('/').unwrap();
+            let i = offsets.entry(set).or_default();
+            let before = old["sets"][set]
+                .as_str()
+                .and_then(|s| s.as_bytes().get(*i))
+                .ok_or("incomplete baseline")?;
+            let after = rows[set].as_bytes()[*i];
+            *i += 1;
+            if (*before == b'P' && after != b'P') || (after == b'C' && *before != b'C') {
+                changes.0 += 1;
+                println!("regression {id}")
+            }
+            if *before != b'P' && after == b'P' {
+                changes.1 += 1;
+                println!("new pass {id}")
+            }
+        }
+        println!("{} regressions, {} new passes", changes.0, changes.1);
+        if changes.0 > 0 {
+            return Err("baseline regressions".into());
+        }
+    } else if (failures > 0 && (opt.case.is_some() || opt.set.is_some()))
+        || (opt.case.is_some() && passed != ids.len())
+        || totals.contains_key("CRASH")
+    {
+        return Err("case failures".into());
+    }
+    Ok(())
+}

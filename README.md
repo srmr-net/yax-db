@@ -293,6 +293,25 @@ The [typed subset](docs/query-engine.md#current-typed-subset) reports an
 error for unsupported syntax. Use `Document::query` or the CLI for string
 results with the existing Xee fallback.
 
+### XML Schema constructors and errors
+
+The typed API preserves derived types and reports standard error codes.
+
+```rust
+use yax_db::{Document, query::ErrorCode};
+
+let doc = Document::from_xml("<r n='42'/>")?;
+let value = doc.query_typed("xs:unsignedByte(/r/@n)")?;
+assert_eq!(value[0].atomize().type_name(), "unsignedByte");
+let error = doc.query_typed("xs:unsignedByte(256)").unwrap_err();
+assert_eq!(error.code, ErrorCode::FORG0001);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+See [constructor support and limits](docs/query-engine.md#xml-schema-constructors).
+When both native and fallback evaluation fail, the string API preserves
+standard native errors in `QueryError::Native`.
+
 ## Experimental batch edits
 
 Use `Document::commit` on an existing local snapshot. All targets refer to
@@ -327,6 +346,10 @@ and review the new generation before rebuilding the batch.
 check for `OutcomeUnknown` before retrying.
 
 ## Development
+
+To check native XPath 3.1 progress, initialize the QT3 submodule and run
+`cargo test --locked -p qt-runner --test baseline -- --ignored`.
+See [QT conformance](docs/qt-conformance.md) for results and per-case reports.
 
 Run `cargo bench --bench workloads` to reproduce the [XML workload benchmarks](docs/benchmarks.md).
 
