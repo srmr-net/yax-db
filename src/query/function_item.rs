@@ -67,14 +67,16 @@ impl<'a> FunctionItem<'a> {
     pub(super) fn random(seed: u64, permute: bool) -> Self {
         Self(Arc::new(Binding::Random(seed, permute)))
     }
-    pub(super) fn as_map(&self) -> Option<&[(Atomic, Sequence<'a>)]> {
+    /// Borrow map entries without imposing an order on the keys.
+    pub fn as_map(&self) -> Option<&[(Atomic, Sequence<'a>)]> {
         if let Binding::Map(m) = self.0.as_ref() {
             Some(m)
         } else {
             None
         }
     }
-    pub(super) fn as_array(&self) -> Option<&[Sequence<'a>]> {
+    /// Borrow array members in order, retaining empty and multi-item members.
+    pub fn as_array(&self) -> Option<&[Sequence<'a>]> {
         if let Binding::Array(m) = self.0.as_ref() {
             Some(m)
         } else {

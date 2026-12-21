@@ -1,8 +1,8 @@
 # YAX-DB development status
 
 The shared XPath and XQuery engine now supports [map and array lookup](query-engine.md#map-and-array-lookup)
-and arrow calls. The next collection work is typed map subtyping and
-verification of skipped assertions. See the [roadmap](../TODO.md) for
+and arrow calls, typed collection subtyping and simple `for … return`
+expressions. See the [roadmap](../TODO.md) for
 longer-term plans and the [README](../README.md) for public APIs and CLI examples.
 
 ## Implementation decisions
@@ -41,9 +41,8 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
 
 ## Known limitations
 
-- Typed maps can fail function subtype checks. The remaining map type
-  mismatch is `MapTest-054` in QT3 and `MapType-054` in QT4. Map key
-  searches are linear. Updates copy collection entries.
+- Integer-key merges use a temporary hash index. Ordinary map lookups and
+  mixed-key merges still scan entries. Updates copy collection entries.
 - Formatting pictures, JSON options and serialization parameters have
   partial coverage. ICU locale comparisons work, but `collation-key()`
   cannot produce locale sort keys. Stored trees omit unused namespace
@@ -52,7 +51,7 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
   blocks four QT4 folds over 100 million items. Integer and decimal
   precision are bounded. Calendar operations use Chrono's date range
   and default to UTC when no implicit timezone is configured.
-- Native XQuery supports sequential `let` bindings and shared expressions.
+- Native XQuery supports sequential `let` and simple `for` bindings.
   Direct XML constructors, full FLWOR, module compilation and XQuery
   Update remain pending. Native XSLT 3.0 and version 4.0 language support
   are on the roadmap.
@@ -67,16 +66,18 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 18,963 (84.35%) | 422 | 2,827 | 167 | 101 |
-| QT4 | 23,232 | 19,385 (83.44%) | 414 | 3,127 | 190 | 116 |
+| QT3 | 22,480 | 19,734 (87.78%) | 106 | 2,374 | 149 | 117 |
+| QT4 | 23,232 | 20,210 (86.99%) | 110 | 2,620 | 172 | 120 |
 
-The lookup and arrow changes added 192 QT3 passes and 205 QT4 passes
-without losing previous passes. Across `prod-Lookup` and `prod-UnaryLookup`,
-each catalog passed 99 cases with zero rejections or mismatches. QT3
-skipped 34 and QT4 skipped 35.
+All in-scope `prod-Lookup` and `prod-UnaryLookup` cases pass (133 in QT3,
+134 in QT4). The runner checks literal collections independently and
+evaluates XPath assertions with the original sequence bound to `$result`.
+All 133 previously skipped map and array assertions pass in each catalog.
+The collection sets pass 515 of 515 QT3 cases and 549 of 551 QT4 cases.
+Two QT4 cases use bare map constructors outside XPath 3.1.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 17,645 with no lost passes. A green
+1,318 passes. The checkpoint gained 18,416 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -84,22 +85,19 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Fix typed map subtyping in [types.rs](../src/query/types.rs). Check that
-   a function accepting `function(xs:anyAtomicType) as item()*` can accept
-   a `map(xs:integer, xs:string)`. Run both catalog cases named above.
-2. Extend [runner assertions](../tools/qt-runner/src/assertions.rs) for
-   `assert-deep-eq`, `assert` and `assert-permutation`. These account for
-   196 QT3 skips across the map, array and lookup test sets.
-3. Prioritize `fn:serialize` and `fn:format-number` (35 and 19 QT3
-   mismatches), then locale keys, JSON and XML parsing. Compare per-case
-   results after each change.
+1. Prioritize `fn:serialize` and `fn:format-number` (38 and 19 QT3
+   mismatches), then locale keys and namespace preservation.
+2. Extend [runner assertions](../tools/qt-runner/src/assertions.rs) for XML
+   results. Keep schema-dependent environments separate from untyped tests.
+3. Review integer precision for ranges beyond `i64`. Twelve QT3 range
+   cases now report `FOAR0002` instead of a parser rejection.
 4. Build shared XML construction for XQuery and XSLT. Start with direct
    constructors and enclosed expressions, then add FLWOR and establish
    an independent XSLT 3.0 baseline.
 
 ## Resume development
 
-The last workspace run passed 167 tests with two ignored.
+The last workspace run passed 173 tests with two ignored.
 `recovery_rejects_unexpected_temporary_entries` failed once during a parallel
 run and passed on serial and parallel reruns. The cause remains unknown.
 If it recurs, capture the failing assertion and compare with a serial run.

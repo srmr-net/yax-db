@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 18,963 | 19,385 |
-| Compilation rejected | 422 | 414 |
-| Unverified or skipped | 2,827 | 3,127 |
-| Unsupported during evaluation | 167 | 190 |
-| Explicit mismatches | 101 | 116 |
-| Passes / in scope | 84.35% | 83.44% |
+| Passed | 19,734 | 20,210 |
+| Compilation rejected | 106 | 110 |
+| Unverified or skipped | 2,374 | 2,620 |
+| Unsupported during evaluation | 149 | 172 |
+| Explicit mismatches | 117 | 120 |
+| Passes / in scope | 87.78% | 86.99% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -64,23 +64,35 @@ The [native library expansion](query-engine.md#native-standard-library)
 and runner support for collection types and bound resources added 3,810
 QT3 passes and 3,908 QT4 passes. Neither suite lost a pass. Indexed and
 scan-only reports matched case by case. The `fn-function-lookup` sets have
-no rejections or mismatches. QT3 passed 622 and skipped 44 in scope.
-QT4 passed 620 and skipped 46.
+no rejections or mismatches. QT3 now passes 646 and skips 20 in scope.
+QT4 passes 644 and skips 22.
 
 Of the previous explicit mismatches, 275 now pass in QT3 and 258 in QT4.
-Seven cases in each suite reached assertions the runner cannot verify.
+Seven cases in each suite originally reached unverified assertions.
 [Integration tests](../tests/standard_library.rs) check those scenarios
-separately. They remain skips in the catalog counts. The largest remaining
+separately. The largest remaining
 mismatch groups involve numeric formatting, serialization and locale sort
 keys. Four QT4 folds still exceed the materialized range limit.
 
 [Map and array lookup](query-engine.md#map-and-array-lookup), arrow calls
 and key comparison fixes added 192 QT3 passes and 205 QT4 passes without
-losing any. Indexed and scan-only reports matched exactly. Across
-`prod-Lookup` and `prod-UnaryLookup`, each catalog passed 99 cases with
-no rejections or mismatches. QT3 skipped 34 and QT4 skipped 35.
-Newly executable tests exposed remaining issues with ICU sort keys,
-unpaired JSON surrogates and, in QT4, URI resolution without a base.
+losing any. The runner now checks literal nested maps, arrays and sequences
+for `assert-deep-eq` and preserves multiplicity for `assert-permutation`.
+The parser rejects obsolete `??` syntax with `XPST0003`.
+
+All in-scope `prod-Lookup` and `prod-UnaryLookup` cases pass (133 in QT3,
+134 in QT4). The assertion and syntax changes added 116 QT3 passes and
+126 QT4 passes overall. Neither suite lost a pass. Indexed and scan-only
+reports matched case by case. Those checks exposed issues with unused
+namespace declarations and duplicate JSON keys. Duplicate handling is now fixed.
+
+The collection checkpoint added 655 QT3 passes and 699 QT4 passes. Every
+one of the 133 previously skipped map and array function cases requiring
+`assert` passed in each suite. The `map-*`, `array-*`, `prod-Map*` and
+`prod-Array*` sets passed all 515 in-scope QT3 cases. QT4 passed 549 and
+skipped `map-merge-420` and `map-merge-421`, which use bare map constructors
+outside the 3.1 grammar. The runner also exposed three serialization
+mismatches in both suites and twelve QT3 range cases beyond `i64`.
 
 ## 1. Populate the pinned suites
 
@@ -134,8 +146,12 @@ The runner handles inline and external UTF-8 queries, specification
 dependencies, UCA fallback features, supported collation URIs, namespace
 bindings, named and inline environments, and basic
 XML context documents and document variables. It checks boolean, count,
-empty, string, basic type, literal equality, simple atomic sequence and
-compound assertions. Errors without verifiable standard codes cannot earn
+empty, string, basic type, literal equality, sequence and compound
+assertions. For `assert`, the runner binds the original XDM sequence to
+`$result` and evaluates the assertion as native XPath in the case environment.
+A false effective boolean value fails the assertion. An unsupported expression,
+evaluation error or undefined effective boolean value leaves it unverified.
+An assertion error cannot satisfy an expected error on the test expression. Errors without verifiable standard codes cannot earn
 passes. Unknown dependencies and unsupported environments are skipped.
 Process isolation and timeouts are still pending. Run trusted suites only.
 

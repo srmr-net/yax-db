@@ -1,5 +1,6 @@
 //! Check primitive expectations independently of the XPath evaluator.
 use super::*;
+mod expected;
 use yax_db::query::{Atomic, Decimal, Item};
 use yax_db::{NodeKind, ValueKind};
 
@@ -110,6 +111,17 @@ fn literal(s: &str) -> Option<Atomic> {
 }
 
 fn equal(got: Atomic, expected: Atomic) -> bool {
+    // XPath promotes decimal and integer operands to float for xs:float
+    // comparisons. The primitive representation alone loses this distinction.
+    if got.type_name() == "float"
+        && let Atomic::Double(x) = got.primitive()
+    {
+        match &expected {
+            Atomic::Decimal(y) => return y.to_string().parse::<f32>() == Ok(*x as f32),
+            Atomic::Integer(y) => return *y as f32 == *x as f32,
+            _ => {}
+        }
+    }
     match (got.primitive().clone(), expected) {
         (Atomic::UntypedAtomic(x), Atomic::String(y)) => x == y,
         (Atomic::Integer(x), Atomic::Decimal(y)) | (Atomic::Decimal(y), Atomic::Integer(x)) => {
@@ -132,7 +144,11 @@ fn normalize(s: &str) -> String {
         .join(" ")
 }
 
-pub fn check(a: &Element, items: &[Item<'_>]) -> Check<bool> {
+pub fn check(
+    a: &Element,
+    items: &[Item<'_>],
+    evaluate: &mut impl FnMut(&str) -> Check<bool>,
+) -> Check<bool> {
     let kind = a.name.as_str();
     let text = &a.text;
     let skip = || ("SKIP", format!("assertion {kind}"));
@@ -144,7 +160,7 @@ pub fn check(a: &Element, items: &[Item<'_>]) -> Check<bool> {
             let any = kind == "any-of";
             let mut unknown = None;
             for child in &a.children {
-                match check(child, items) {
+                match check(child, items, evaluate) {
                     Ok(result) if result == any => return Ok(any),
                     Err(e) => unknown = Some(e),
                     _ => {}
@@ -155,10 +171,11 @@ pub fn check(a: &Element, items: &[Item<'_>]) -> Check<bool> {
             }
             !any
         }
-        "not" if a.children.len() == 1 => !check(&a.children[0], items)?,
+        "not" if a.children.len() == 1 => !check(&a.children[0], items, evaluate)?,
         "assert-true" | "assert-false" => {
             items == [Item::Atomic(Atomic::Boolean(kind == "assert-true"))]
         }
+        "assert" => evaluate(text)?,
         "assert-empty" => items.is_empty(),
         "assert-count" => items.len() == text.trim().parse::<usize>().map_err(|_| skip())?,
         "assert-string-value" => {
@@ -178,27 +195,25 @@ pub fn check(a: &Element, items: &[Item<'_>]) -> Check<bool> {
             let expected = literal(text).ok_or_else(skip)?;
             items.len() == 1 && items[0].atomize().is_ok_and(|a| equal(a, expected))
         }
-        "assert-deep-eq" => {
-            let s = text.trim();
-            let s = s
-                .strip_prefix('(')
-                .and_then(|x| x.strip_suffix(')'))
-                .unwrap_or(s);
-            let expected = if s.is_empty() {
-                vec![]
-            } else if let Some(v) = literal(s) {
-                vec![v]
-            } else {
-                s.split(',')
-                    .map(literal)
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(skip)?
-            };
-            items.len() == expected.len()
-                && items
-                    .iter()
-                    .zip(expected)
-                    .all(|(got, want)| matches!(got,Item::Atomic(v) if equal(v.clone(),want)))
+        "assert-deep-eq" | "assert-permutation" => {
+            // Check simple integer ranges without allocating the expected sequence.
+            if kind == "assert-deep-eq"
+                && let [lo, "to", hi] = text.split_whitespace().collect::<Vec<_>>().as_slice()
+                && let (Ok(lo), Ok(hi)) = (lo.parse::<i64>(), hi.parse::<i64>())
+            {
+                let mut range = lo..=hi;
+                for item in items {
+                    let (Item::Atomic(a), Some(n)) = (item, range.next()) else {
+                        return Ok(false);
+                    };
+                    if !equal(a.clone(), Atomic::Integer(n)) {
+                        return Ok(false);
+                    }
+                }
+                return Ok(range.next().is_none());
+            }
+            let expected = expected::parse(text).ok_or_else(skip)?;
+            expected::matches(items, &expected, kind == "assert-permutation")
         }
         "error" => false,
         _ => return Err(skip()),

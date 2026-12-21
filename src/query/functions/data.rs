@@ -3,65 +3,7 @@ use super::*;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 use serde_json::Value;
 
-fn json<'a>(v: &Value) -> Sequence<'a> {
-    let item = match v {
-        Value::Null => return vec![],
-        Value::Bool(b) => Item::Atomic(Atomic::Boolean(*b)),
-        Value::Number(n) => Item::Atomic(Atomic::Double(n.as_f64().unwrap())),
-        Value::String(s) => Item::Atomic(Atomic::String(s.clone())),
-        Value::Array(a) => Item::Function(FunctionItem::array(a.iter().map(json).collect())),
-        Value::Object(m) => Item::Function(FunctionItem::map(
-            m.iter()
-                .map(|(k, v)| (Atomic::String(k.clone()), json(v)))
-                .collect(),
-        )),
-    };
-    vec![item]
-}
-fn json_xml(
-    b: &mut DocumentBuilder,
-    v: &Value,
-    key: Option<&str>,
-) -> std::result::Result<(), BuildError> {
-    let local = match v {
-        Value::Object(_) => "map",
-        Value::Array(_) => "array",
-        Value::Bool(_) => "boolean",
-        Value::Null => "null",
-        Value::String(_) => "string",
-        Value::Number(_) => "number",
-    };
-    b.start_element(Name {
-        local,
-        uri: FN,
-        prefix: "",
-    })?;
-    if let Some(k) = key {
-        b.attribute(Name::unqualified("key"), k)?;
-    }
-    match v {
-        Value::Object(m) => {
-            for (k, value) in m {
-                json_xml(b, value, Some(k))?
-            }
-        }
-        Value::Array(a) => {
-            for value in a {
-                json_xml(b, value, None)?
-            }
-        }
-        Value::Null => (),
-        Value::String(s) => {
-            if !s.is_empty() {
-                b.text(s)?;
-            }
-        }
-        _ => {
-            b.text(&v.to_string())?;
-        }
-    }
-    b.end_element()
-}
+mod json;
 fn to_json(items: &[Item<'_>]) -> Result<Value> {
     let x = match items {
         [] => return Ok(Value::Null),
@@ -268,20 +210,5 @@ pub(super) fn call<'a>(
         }
         return scalar(Atomic::String(s.into()));
     }
-    if let Some(opts) = args.first()
-        && !collections::function(opts)?.as_map().unwrap().is_empty()
-    {
-        return Err((Unsupported, "JSON parsing options"));
-    }
-    let v: Value = serde_json::from_str(s).map_err(|_| (FOJS0001, "invalid JSON"))?;
-    if name == "json-to-xml" {
-        let mut b = DocumentBuilder::default();
-        let bad = |_| (FOJS0006, "cannot represent JSON as XML");
-        json_xml(&mut b, &v, None).map_err(bad)?;
-        return Ok(vec![Item::Node(Node::generated(
-            b.finish().map_err(bad)?,
-            0,
-        ))]);
-    }
-    Ok(json(&v))
+    json::parse(s, name == "json-to-xml", args.first())
 }

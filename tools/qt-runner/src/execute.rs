@@ -184,7 +184,28 @@ impl Set<'_> {
             Ok(items) => items,
             Err(e) => return handle(e, "FAIL"),
         };
-        if !assertions::check(result, &items)? {
+        // Bind the original XDM sequence once, only for cases with XPath assertions.
+        // Assertion errors cannot satisfy an expected error on the query itself.
+        let mut bound = false;
+        let mut evaluate = |source: &str| {
+            if !bound {
+                ctx.bind(
+                    QName {
+                        uri: String::new(),
+                        local: "result".into(),
+                    },
+                    items.clone(),
+                );
+                bound = true;
+            }
+            let values = sc
+                .compile(Language::XPath, source)
+                .and_then(|q| q.evaluate(&ctx))
+                .map_err(|e| skip(format!("unverified assert: {e}")))?;
+            yax_db::query::effective_boolean(&values)
+                .ok_or_else(|| skip("undefined effective boolean value in assert"))
+        };
+        if !assertions::check(result, &items, &mut evaluate)? {
             let sample: Vec<_> = items
                 .iter()
                 .take(3)
@@ -232,6 +253,60 @@ mod tests {
         );
     }
     #[test]
+    fn collection_assertions_check_member_boundaries_and_multiplicity() {
+        outcome("<test>map{'a': [(), (1,2)], 'b,c': 'x''y'}</test><result><assert-deep-eq>map{'b,c':'x''y','a':[(),(1,2)]}</assert-deep-eq></result>").unwrap();
+        outcome("<test>(xs:float('1.01'),2)</test><result><assert-permutation>2,1.01</assert-permutation></result>").unwrap();
+        outcome("<test>map{'x':(1,2),'y':1}?*</test><result><assert-permutation>2,1,1</assert-permutation></result>").unwrap();
+        for (expr, expected, status) in [
+            ("[(),1]", "<assert-deep-eq>[1,()]</assert-deep-eq>", "FAIL"),
+            ("[(1,2)]", "<assert-deep-eq>[1,2]</assert-deep-eq>", "FAIL"),
+            (
+                "map{'x':()}",
+                "<assert-deep-eq>map{'y':()}</assert-deep-eq>",
+                "FAIL",
+            ),
+            (
+                "(1,1,2)",
+                "<assert-permutation>2,2,1</assert-permutation>",
+                "FAIL",
+            ),
+            (
+                "[1,2]",
+                "<assert-permutation>[2,1]</assert-permutation>",
+                "FAIL",
+            ),
+            (
+                "[1,2]",
+                "<assert-deep-eq>array{1 to 2}</assert-deep-eq>",
+                "SKIP",
+            ),
+        ] {
+            assert_eq!(
+                outcome(&format!("<test>{expr}</test><result>{expected}</result>"))
+                    .unwrap_err()
+                    .0,
+                status
+            );
+        }
+    }
+
+    #[test]
+    fn xpath_assertions_bind_typed_results_and_apply_ebv() {
+        outcome("<test>map{'a':[1,2]}</test><result><all-of><assert>$result?a?2 eq 2</assert><not><assert>$result?missing</assert></not><assert>array:size($result?a)</assert></all-of></result>").unwrap();
+        outcome("<test>()</test><result><assert>empty($result)</assert></result>").unwrap();
+        outcome("<test>1 to 3</test><result><assert-deep-eq>1 to 3</assert-deep-eq></result>")
+            .unwrap();
+        outcome("<test>1 to 3</test><result><assert>sum($result) eq 6</assert></result>").unwrap();
+        outcome("<test>42</test><result><any-of><assert>unsupported-example()</assert><assert>$result eq 42</assert></any-of></result>").unwrap();
+        assert_eq!(
+            outcome("<test>[1]</test><result><assert>$result?1 eq 2</assert></result>")
+                .unwrap_err()
+                .0,
+            "FAIL"
+        );
+        assert_eq!(outcome("<test>1</test><result><any-of><error code='FOAR0001'/><assert>1 div 0</assert></any-of></result>").unwrap_err().0,"SKIP");
+    }
+    #[test]
     fn errors_are_not_false_passes() {
         outcome("<test>1 div 0</test><result><any-of><assert-empty/><error code='FOAR0001'/></any-of></result>").unwrap();
         outcome("<test>xs:int('abc')</test><result><error code='FORG0001'/></result>").unwrap();
@@ -244,7 +319,10 @@ mod tests {
                 "<assert-string-value>A</assert-string-value>",
                 "REJECTED",
             ),
-            ("true()", "<assert>1</assert>", "SKIP"),
+            ("true()", "<assert>0</assert>", "FAIL"),
+            ("true()", "<assert>unsupported-example()</assert>", "SKIP"),
+            ("true()", "<assert>1 div 0</assert>", "SKIP"),
+            ("true()", "<assert>(1,2)</assert>", "SKIP"),
         ] {
             assert_eq!(
                 outcome(&format!("<test>{expr}</test><result>{result}</result>"))

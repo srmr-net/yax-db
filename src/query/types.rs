@@ -107,8 +107,10 @@ impl ItemType {
             (Atomic(a), Atomic(b)) => subtype(a, b),
             (Node(a), Node(b)) => node_subtype(a, b),
             (Typed(a), Typed(b)) => a.conforms_to(b),
-            (Map | Array, Typed(b)) => {
-                let key = if matches!(self, Map) {
+            (Map | MapOf(..) | Array | ArrayOf(_), Typed(b)) => {
+                // Any atomic key is a valid map argument, including absent keys.
+                // Missing keys return (), while invalid array positions raise an error.
+                let key = if matches!(self, Map | MapOf(..)) {
                     "anyAtomicType"
                 } else {
                     "integer"
@@ -116,7 +118,13 @@ impl ItemType {
                 b.params.len() == 1
                     && b.params[0]
                         .subtype_of(&SequenceType::Items(Atomic(key.into()), Occurrence::One))
-                    && SequenceType::any().subtype_of(&b.result)
+                    && match self {
+                        MapOf(_, value) => {
+                            SequenceType::Empty.subtype_of(&b.result) && value.subtype_of(&b.result)
+                        }
+                        ArrayOf(member) => member.subtype_of(&b.result),
+                        _ => SequenceType::any().subtype_of(&b.result),
+                    }
             }
             _ => false,
         }

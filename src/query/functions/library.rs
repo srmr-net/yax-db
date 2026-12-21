@@ -372,15 +372,34 @@ pub(super) fn sorted<'a>(
         };
         keyed.push((item, key));
     }
-    let mut fault = None;
-    keyed.sort_by(|a, b| {
-        compare_keys(&a.1, &b.1, ctx.implicit_timezone, &col).unwrap_or_else(|e| {
-            fault = Some(e);
-            Ordering::Equal
-        })
-    });
-    if let Some(e) = fault {
-        return Err(error(e));
+    // Pairwise XPath numeric promotion can make equality non-transitive.
+    // Merge bounded runs of indices instead of passing a partial order to
+    // slice::sort_by. Keep the left item on ties and propagate comparison errors.
+    let mut order: Vec<_> = (0..keyed.len()).collect();
+    let mut scratch = order.clone();
+    let mut width = 1;
+    while width < order.len() {
+        for (run, merged) in order.chunks(2 * width).zip(scratch.chunks_mut(2 * width)) {
+            let (mut left, mut right) = run.split_at(width.min(run.len()));
+            for dest in merged {
+                let take_left = match (left.first(), right.first()) {
+                    (Some(&l), Some(&r)) => {
+                        compare_keys(&keyed[l].1, &keyed[r].1, ctx.implicit_timezone, &col)
+                            .map_err(error)?
+                            != Ordering::Greater
+                    }
+                    _ => right.is_empty(),
+                };
+                let side = if take_left { &mut left } else { &mut right };
+                *dest = side[0];
+                *side = &side[1..];
+            }
+        }
+        std::mem::swap(&mut order, &mut scratch);
+        width *= 2;
     }
-    Ok(keyed.into_iter().map(|(i, _)| i).collect())
+    Ok(order
+        .into_iter()
+        .map(|i| std::mem::take(&mut keyed[i].0))
+        .collect())
 }

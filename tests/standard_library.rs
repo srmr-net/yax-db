@@ -312,6 +312,8 @@ fn lookup_reports_syntax_focus_type_and_bounds_errors() {
         ("[1]?-1", XPST0003),
         ("map{}?xs:key", XPST0003),
         ("map{}?", XPST0003),
+        ("{}??a", XPST0003),
+        ("map{}??a", XPST0003),
         ("map{}?'key'", XPST0003),
     ] {
         for query in [Query::xpath(expr), Query::xquery(expr)] {
@@ -343,4 +345,133 @@ fn lookup_distinguishes_timezone_presence_and_precise_numeric_keys() {
         map:keys(map:merge((map{1:'a'},map{1e0:'b'}),map{'duplicates':'use-last'})) instance of xs:double)",
         &["z","true","true"]);
     assert!(Query::xpath(&format!("{}1{}", "[1]?(".repeat(500), ")".repeat(500))).is_err());
+}
+
+#[test]
+fn typed_collections_as_function_parameters() {
+    check("let $size := function($m as function(xs:anyAtomicType) as item()*) as xs:integer {map:size($m)}
+           return (
+             $size instance of function(map(xs:integer,xs:string)) as xs:integer,
+             function($m as function(xs:string) as xs:string?){0}
+                instance of function(map(xs:integer,xs:string)) as item()*,
+             function($m as function(xs:integer) as xs:string){0}
+                instance of function(map(xs:integer,xs:string)) as item()*,
+             function($m as function(xs:integer) as xs:string){0}
+                instance of function(array(xs:string)) as item()*,
+             function($m as function(xs:string) as xs:string){0}
+                instance of function(array(xs:string)) as item()*,
+             function($m as function(xs:integer) as xs:integer?){0}
+                instance of function(map(xs:integer,xs:string)) as item()*
+           )", &["true","true","false","true","false","false"]);
+}
+
+#[test]
+fn json_duplicate_policies_preserve_member_values_and_order() {
+    let mut ctx = DynamicContext::default();
+    ctx.bind_text("urn:duplicates", r#"{"a":1,"a":2}"#);
+    check_in(
+        r#"let $json := '{"outer":[{"a":null,"\u0061":2},{"a":3,"a":4}]}'
+        return (empty(parse-json($json)?outer?1?a),
+                map:contains(parse-json($json)?outer?1,'a'),
+                parse-json($json,map{'duplicates':'use-last'})?outer?*?a,
+                json-doc('urn:duplicates')?a,
+                json-doc('urn:duplicates',map{'duplicates':'use-last'})?a,
+                json-to-xml('{"b":1,"a":2,"b":3}')/*/*/string(),
+                json-to-xml('{"b":1,"a":2,"b":3}',map{'duplicates':'use-first'})/*/*/string())"#,
+        &ctx,
+        &["true", "true", "2", "4", "1", "2", "1", "2", "3", "1", "2"],
+    );
+    for (source, code) in [
+        (
+            r#"parse-json('[{"x":1,"\u0078":2}]',map{'duplicates':'reject'})"#,
+            FOJS0003,
+        ),
+        (
+            r#"parse-json('{"\n":1,"\u000A":2}',map{'escape':true(),'duplicates':'reject'})"#,
+            FOJS0003,
+        ),
+        (
+            r#"json-to-xml('{"x":1,"x":2}',map{'duplicates':'reject'})"#,
+            FOJS0003,
+        ),
+        (
+            "json-doc('urn:duplicates',map{'duplicates':'reject'})",
+            FOJS0003,
+        ),
+        ("parse-json('{}',map{'duplicates':'retain'})", FOJS0005),
+        ("parse-json('{}',map{'duplicates':false()})", XPTY0004),
+        ("json-to-xml('{}',map{'duplicates':'use-last'})", FOJS0005),
+        (
+            "json-to-xml('{}',map{'duplicates':'retain','validate':true()})",
+            FOJS0005,
+        ),
+        (
+            r#"parse-json('{"a":1,"a":}',map{'duplicates':'use-first'})"#,
+            FOJS0001,
+        ),
+    ] {
+        let err = Query::xpath(source)
+            .and_then(|q| q.evaluate(&ctx))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{source}: {err}");
+    }
+}
+
+#[test]
+fn map_comprehensions_bind_each_item_without_changing_focus() {
+    check(
+        "let $m := map:merge(for $i in 1 to 3, $j in 1 to $i return map:entry($i, $j),
+           map{'duplicates':'combine'}) return ($m?1, $m?2, $m?3)",
+        &["1", "1", "2", "1", "2", "3"],
+    );
+    check("let $m := map{'a':1} return map{$m?a:true()}?1", &["true"]);
+    check(
+        "let $i := 9 return ((1,2) ! (for $i in (4,5) return $i + .),$i)",
+        &["5", "6", "6", "7", "9"],
+    );
+    check(
+        "map:merge((map{1:'a'},map{2:'b'},map{1e0:'c'},map{1:'d'}),map{'duplicates':'combine'})?1",
+        &["a", "c", "d"],
+    );
+    check(
+        "if (false()) then [1]?(18446744073709551617) else 42",
+        &["42"],
+    );
+    for (expr, code) in [
+        ("map{1:2,}", XPST0003),
+        ("map{1,2:3}", XPST0003),
+        ("map{} instance of map(xs:integer)", XPST0003),
+        ("array:get([1],18446744073709551617)", FOAR0002),
+        ("map:get(map{},18446744073709551617)", FOAR0002),
+    ] {
+        let err = Query::xpath(expr)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{expr}: {err}");
+    }
+}
+
+#[test]
+fn sorting_handles_mixed_precision_stably_and_propagates_errors() {
+    check(
+        "let $v := (xs:float(1), 1.0000000000100000000001, 1.0000000000100000000002,
+           1.00000000001e0,xs:float(1.00000000001),1.00000000001000000000011,
+           1.00000000001000000000012,1.00000000001,1.0000000000100000000001e0)
+           return count(sort(($v,reverse($v),$v)))",
+        &["27"],
+    );
+    check(
+        "array:sort(['bbb','z','aa','y','bb'],(),string-length#1)?*",
+        &["z", "y", "aa", "bb", "bbb"],
+    );
+    for expr in ["sort((1,'x'))", "array:sort([1,'x'])"] {
+        assert_eq!(
+            Query::xpath(expr)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            XPTY0004
+        );
+    }
 }

@@ -229,10 +229,29 @@ pub(super) fn call<'a>(
                 return Err(err((FOJS0005, "invalid duplicates option")));
             }
             let mut m = vec![];
+            // Build a temporary index for homogeneous integer keys. Mixed key
+            // types require full XPath same-key comparisons (including numeric
+            // promotion), so discard the index on the first non-integer.
+            let mut integers = Some(HashMap::<i64, usize>::new());
             for x in &args[0] {
                 if let Item::Function(f) = x {
                     for (k, v) in f.as_map().unwrap() {
-                        if let Some(i) = position(&m, k).map_err(err)? {
+                        let existing =
+                            if let (Some(index), Integer(n)) = (&mut integers, k.primitive()) {
+                                match index.entry(*n) {
+                                    std::collections::hash_map::Entry::Occupied(entry) => {
+                                        Some(*entry.get())
+                                    }
+                                    std::collections::hash_map::Entry::Vacant(entry) => {
+                                        entry.insert(m.len());
+                                        None
+                                    }
+                                }
+                            } else {
+                                integers = None;
+                                position(&m, k).map_err(err)?
+                            };
+                        if let Some(i) = existing {
                             match policy.as_str() {
                                 "reject" => return Err(err((FOJS0003, "duplicate map key"))),
                                 "use-last" => m[i] = (k.clone(), v.clone()),

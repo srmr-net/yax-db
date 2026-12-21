@@ -422,6 +422,9 @@ impl Query {
         };
         let atomic = match &expr.kind {
             Kind::Literal(a) => a.clone(),
+            Kind::IntegerOverflow => {
+                return Err(error(FOAR0002, "integer literal exceeds supported range"));
+            }
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
             Kind::Variable(name) => {
                 return locals
@@ -460,6 +463,18 @@ impl Query {
                     }
                 }
                 Atomic::Boolean(result)
+            }
+            Kind::For(name, source, body) => {
+                let input = self.eval(source, ctx, locals)?;
+                let mut out = Vec::new();
+                for item in input {
+                    // A range variable changes the lexical scope, never the focus.
+                    locals.push((name, Arc::new(vec![item])));
+                    let result = self.eval(body, ctx, locals);
+                    locals.pop();
+                    out.extend(result?);
+                }
+                return Ok(out);
             }
             Kind::Let(name, value, body) => {
                 let value = self.eval(value, ctx, locals)?;
@@ -651,7 +666,8 @@ impl Query {
     }
 }
 
-fn effective_boolean(items: &[Item<'_>]) -> Option<bool> {
+/// XPath effective boolean value, or None when the sequence has no defined EBV.
+pub fn effective_boolean(items: &[Item<'_>]) -> Option<bool> {
     Some(match items {
         [] => false,
         [Item::Node(_), ..] => true,

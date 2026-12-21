@@ -8,7 +8,7 @@ pub(super) struct Token<'a> {
 }
 
 pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
-    let mut out = Vec::new();
+    let mut out: Vec<Token> = Vec::new();
     let mut i = 0;
     let bytes = source.as_bytes();
     while i < bytes.len() {
@@ -35,6 +35,9 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             continue;
         }
         match bytes[i] {
+            b'?' if rest.starts_with("??") => {
+                return Err(error("deep lookup is not valid XPath or XQuery 3.1 syntax"));
+            }
             _ if ["::", "..", "=>", "<=", ">=", "!=", "<<", ">>", "||"]
                 .iter()
                 .any(|op| rest.starts_with(op)) =>
@@ -129,7 +132,13 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             b'{' | b'}' | b'#' | b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-'
             | b'+' => i += 1,
             _ => {
+                // Lookup keys are NCNames. In map{$m?a:true()} the colon
+                // separates the key and value even without whitespace.
+                let lookup = out.last().is_some_and(|token| token.text == "?");
                 for c in rest.chars() {
+                    if lookup && c == ':' {
+                        break;
+                    }
                     if c.is_ascii()
                         && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
                     {

@@ -389,6 +389,11 @@ mod tests {
             queries.query("for $x in 1 to 2 return $x").unwrap(),
             ["1", "2"]
         );
+        assert!(queries.xee.is_none());
+        assert_eq!(
+            queries.query("/r/a/(string(.))").unwrap(),
+            ["first", "second"]
+        );
         assert!(queries.xee.is_some());
         assert_eq!(queries.query("string(//a[1])").unwrap(), ["first"]);
         assert!(queries.query("//*[").is_err());

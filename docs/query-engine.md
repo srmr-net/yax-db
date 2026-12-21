@@ -15,7 +15,7 @@ one-based line and character column. Unsupported syntax and execution gaps
 are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 
 - Both entry points support literals, nested comments, sequences, variables,
-  sequential `let` bindings, quantified `some` and `every` expressions, context
+  sequential `let` bindings, simple `for … return` expressions, quantified `some` and `every` expressions, context
   items and named paths using
   `/`, `//` and `@`. XQuery also accepts a 3.1 version declaration and
   character references in strings.
@@ -194,7 +194,19 @@ start at one. Each value or member can hold a sequence, including the
 empty sequence. For example, `[(), (1, 2)](2)` returns both integers.
 Use `array {1 to 3}` for three members and `[1 to 3]` for a single member.
 The native engine supports typed collection tests, sorting by callback,
-folds, deep comparison and recursive array atomization.
+folds, deep comparison and recursive array atomization. A typed map
+accepts any atomic lookup key, so its function result must allow an empty
+sequence for a missing key. Array functions require integer positions.
+
+A `for` binding preserves the surrounding focus. Later bindings can use
+earlier variables. For example, this expression returns 9.
+
+```xpath
+map:merge(for $i in 1 to 5 return map:entry($i, $i * $i))?3
+```
+
+Merging maps with integer keys builds a temporary hash index. A non-integer
+key switches the merge to XPath key comparison, including numeric promotion.
 
 Use `StaticContext::set_base_uri` before compilation. Resource functions
 only read explicit bindings on `DynamicContext`.
@@ -213,7 +225,18 @@ only read explicit bindings on `DynamicContext`.
 
 `parse-xml-fragment` creates transient trees. Stored XML still requires
 one root element and DTD processing stays disabled. Serialization supports
-basic XML, text and JSON output. JSON parsing uses default options.
+basic XML, text and JSON output. Object keys are compared after decoding
+JSON escapes. Duplicate policies apply separately to each nested object.
+
+| Function | Default for `duplicates` | Other supported values |
+| --- | --- | --- |
+| `parse-json`, `json-doc` | `use-first` | `use-last`, `reject` |
+| `json-to-xml` | `retain` | `use-first`, `reject` |
+
+For example, `parse-json('{"k":1,"k":2}', map{'duplicates':'use-last'})?k`
+returns 2. Rejecting a duplicate raises `FOJS0003`. Invalid policies raise
+`FOJS0005`. Liberal parsing and schema validation remain unsupported.
+
 Formatting covers common decimal pictures and English Gregorian date and
 time fields. ICU locale sort keys, full picture syntax, schema-derived
 IDREFs and unused namespace declarations remain limitations.

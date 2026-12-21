@@ -19,6 +19,7 @@ pub(super) struct Inline {
 #[derive(Debug)]
 pub(super) enum Kind {
     Literal(Atomic),
+    IntegerOverflow,
     Context,
     Variable(QName),
     Sequence(Vec<Expr>),
@@ -33,6 +34,7 @@ pub(super) enum Kind {
     },
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
+    For(QName, Box<Expr>, Box<Expr>),
     Reference(QName, usize),
     Inline(Arc<Inline>),
     Invoke(Box<Expr>, Vec<Option<Expr>>),
@@ -155,6 +157,9 @@ pub(super) fn parse(
             && (p.peek() == "?" || p.tokens[p.pos - 1].text == "?")
         {
             return Err(p.coded(XPST0003, "parenthesize the type expression before lookup"));
+        }
+        if p.peek() == ":" {
+            return Err(p.coded(XPST0003, "unexpected colon"));
         }
         return Err(p.error("unexpected trailing input"));
     }
@@ -598,8 +603,13 @@ impl<'a> Parser<'a> {
             let mut pairs = vec![];
             if !self.take("}") {
                 loop {
+                    if self.peek() == "}" {
+                        return Err(self.coded(XPST0003, "expected a map entry after comma"));
+                    }
                     let k = self.single()?;
-                    self.expect(":")?;
+                    if !self.take(":") {
+                        return Err(self.coded(XPST0003, "expected : after map key"));
+                    }
                     pairs.push((k, self.single()?));
                     if !self.take(",") {
                         break;
@@ -648,7 +658,7 @@ impl<'a> Parser<'a> {
         if self.take("$") {
             return Ok(Kind::Variable(self.name("")?));
         }
-        if matches!(s, "let" | "every" | "some") && self.next_is("$") {
+        if matches!(s, "for" | "let" | "every" | "some") && self.next_is("$") {
             self.pos += 1;
             let mut bindings = Vec::new();
             loop {
@@ -663,13 +673,19 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
-            self.expect(if s == "let" { "return" } else { "satisfies" })?;
+            self.expect(if matches!(s, "let" | "for") {
+                "return"
+            } else {
+                "satisfies"
+            })?;
             let mut body = self.single()?;
             for (name, source) in bindings.into_iter().rev() {
                 body = Expr {
                     offset: source.offset,
                     kind: if s == "let" {
                         Kind::Let(name, Box::new(source), Box::new(body))
+                    } else if s == "for" {
+                        Kind::For(name, Box::new(source), Box::new(body))
                     } else {
                         Kind::Quantified(s == "every", name, Box::new(source), Box::new(body))
                     },
@@ -688,7 +704,11 @@ impl<'a> Parser<'a> {
             } else if n.contains('.') {
                 Atomic::Decimal(Decimal::from_str_exact(n).map_err(|_| bad())?)
             } else {
-                Atomic::Integer(n.parse().map_err(|_| bad())?)
+                let Ok(integer) = n.parse() else {
+                    self.pos += 1;
+                    return Ok(Kind::IntegerOverflow);
+                };
+                Atomic::Integer(integer)
             };
             self.pos += 1;
             return Ok(Kind::Literal(atomic));
@@ -1014,7 +1034,11 @@ impl<'a> Parser<'a> {
                         self.depth += 1;
                         let t = if kind == "map" {
                             let key = self.schema_name(TypeUse::Item)?;
-                            self.expect(",")?;
+                            if !self.take(",") {
+                                return Err(
+                                    self.coded(XPST0003, "expected , after atomic map key type")
+                                );
+                            }
                             ItemType::MapOf(key, Box::new(self.sequence_type()?))
                         } else {
                             ItemType::ArrayOf(Box::new(self.sequence_type()?))
