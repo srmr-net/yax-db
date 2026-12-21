@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 19,734 | 20,210 |
+| Passed | 20,233 | 20,736 |
 | Compilation rejected | 106 | 110 |
-| Unverified or skipped | 2,374 | 2,620 |
-| Unsupported during evaluation | 149 | 172 |
-| Explicit mismatches | 117 | 120 |
-| Passes / in scope | 87.78% | 86.99% |
+| Unverified or skipped | 2,097 | 2,338 |
+| Unsupported during evaluation | 17 | 33 |
+| Explicit mismatches | 27 | 15 |
+| Passes / in scope | 90.00% | 89.26% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -70,9 +70,8 @@ QT4 passes 644 and skips 22.
 Of the previous explicit mismatches, 275 now pass in QT3 and 258 in QT4.
 Seven cases in each suite originally reached unverified assertions.
 [Integration tests](../tests/standard_library.rs) check those scenarios
-separately. The largest remaining
-mismatch groups involve numeric formatting, serialization and locale sort
-keys. Four QT4 folds still exceed the materialized range limit.
+separately. At that checkpoint, numeric formatting, serialization and locale sort
+keys accounted for many mismatches. Four QT4 folds still exceed the materialized range limit.
 
 [Map and array lookup](query-engine.md#map-and-array-lookup), arrow calls
 and key comparison fixes added 192 QT3 passes and 205 QT4 passes without
@@ -93,6 +92,16 @@ one of the 133 previously skipped map and array function cases requiring
 skipped `map-merge-420` and `map-merge-421`, which use bare map constructors
 outside the 3.1 grammar. The runner also exposed three serialization
 mismatches in both suites and twelve QT3 range cases beyond `i64`.
+
+Standard functions and runner improvements added 499 QT3 passes and 526
+QT4 passes without losing any. All executed serialization cases pass (92
+QT3, 103 QT4), with 31 skipped in each suite. The runner also exercises
+localized pictures, typed atomic parameters and relative resource URIs.
+
+One calendar expectation differs between suites. QT3 `format-date-011`
+assigns 2006-01-30 to week 5 of January. The corrected QT4 case assigns
+it to week 1 of February. YAX-DB follows the Thursday of the ISO week,
+2006-02-02, and leaves the QT3 mismatch visible.
 
 ## 1. Populate the pinned suites
 
@@ -144,8 +153,12 @@ runner files alongside the base Git revision.
 
 The runner handles inline and external UTF-8 queries, specification
 dependencies, UCA fallback features, supported collation URIs, namespace
-bindings, named and inline environments, and basic
-XML context documents and document variables. It checks boolean, count,
+bindings, named and inline environments, simple typed atomic constructor
+parameters, XML context documents and document variables. The default base
+is a virtual URI under `https://suite.invalid/` for the test set directory.
+A catalog base URI overrides it and `UNDEFINED` clears it. An explicit text
+binding takes precedence over suite files. The runner checks canonical file
+paths against the suite root and never fetches external URIs. It checks boolean, count,
 empty, string, basic type, literal equality, sequence and compound
 assertions. For `assert`, the runner binds the original XDM sequence to
 `$result` and evaluates the assertion as native XPath in the case environment.

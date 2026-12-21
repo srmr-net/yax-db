@@ -1,4 +1,4 @@
-use crate::{Document, Name, NodeKind, ValueKind};
+use crate::{Document, NodeKind, ValueKind};
 use xee_xpath::{DocumentHandle, Documents, Queries, Query, context::StaticContextBuilder};
 use xot::{Node, Xot};
 
@@ -22,9 +22,9 @@ pub struct XPath {
     handle: DocumentHandle,
 }
 
-fn bind(xot: &mut Xot, element: Node, name: Name<'_>) {
-    let prefix = xot.add_prefix(name.prefix);
-    let ns = xot.add_namespace(name.uri);
+fn bind(xot: &mut Xot, element: Node, prefix: &str, uri: &str) {
+    let prefix = xot.add_prefix(prefix);
+    let ns = xot.add_namespace(uri);
     if xot
         .namespace_for_prefix(element, prefix)
         .unwrap_or(xot.no_namespace())
@@ -62,7 +62,10 @@ impl Document {
                     let id = xot.add_name_ns(n.local, ns);
                     let element = xot.new_element(id);
                     xot.append(parent, element)?;
-                    bind(xot, element, n);
+                    for (prefix, uri) in self.declarations(pre) {
+                        bind(xot, element, prefix, uri);
+                    }
+                    bind(xot, element, n.prefix, n.uri);
                     parents.push((element, pre + record.subtree_size() as usize));
                 }
                 NodeKind::Value(kind) => {
@@ -73,7 +76,7 @@ impl Document {
                         ValueKind::Attribute(_) => {
                             let n = name()?;
                             if !n.prefix.is_empty() {
-                                bind(xot, parent, n);
+                                bind(xot, parent, n.prefix, n.uri);
                             }
                             let ns = xot.add_namespace(n.uri);
                             let id = xot.add_name_ns(n.local, ns);

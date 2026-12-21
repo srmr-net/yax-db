@@ -4,6 +4,12 @@ YAX-DB is a Rust XML database project inspired by BaseX. The design uses
 32-byte records in document order. The extra space allows a 64-bit node ID
 and up to 15 bytes of inline UTF-8 per value.
 
+## Build requirements
+
+Install Rust with Cargo, a C compiler and the ICU4C development headers and
+libraries (`libicu-dev` on Debian, `icu` on Arch Linux). The build links
+`icui18n` and `icuuc` for collation, localized calendar names and number words.
+
 ## Command line
 
 Run from the project root. The example imports XML from stdin, queries
@@ -27,9 +33,9 @@ Use `=urn:books` for a default element namespace. Each result is printed as
 its string value followed by a newline. Empty sequences produce no output.
 
 The CLI uses the safe snapshot reader. XML export preserves stored names,
-values, and document order. It reconstructs namespace declarations and
-escapes text. Original quoting, CDATA boundaries, unused namespace
-declarations, and the XML declaration are not retained. In Rust, use
+values, document order and namespace declarations, including unused
+prefixes. Export can add redundant declarations to preserve expanded names.
+Original quoting, CDATA boundaries and the XML declaration are discarded. In Rust, use
 `doc.write_xml(writer)` or `doc.export_xml(path)`.
 
 ### Experimental CLI edits
@@ -252,8 +258,8 @@ finds the closest earlier book sibling of each matching book.
 
 If native evaluation cannot complete, the string API sends the original
 expression to Xee. The session builds its Xee tree on first use.
-Call `doc.xpath()?` to explicitly use Xee for all expressions. Xee rebuilds
-namespace bindings from stored names, so unused declarations are unavailable.
+Call `doc.xpath()?` to explicitly use Xee for all expressions. Xee uses
+the stored namespace declarations and expanded names.
 
 ## Try the record API
 

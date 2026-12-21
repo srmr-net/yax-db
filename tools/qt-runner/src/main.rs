@@ -194,6 +194,7 @@ fn main() -> Result<()> {
             "--",
             "src",
             "Cargo.toml",
+            "build.rs",
             "Cargo.lock",
             "tools/qt-runner/src",
             "tools/qt-runner/Cargo.toml",

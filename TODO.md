@@ -78,7 +78,10 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Cover the [catalog lookup signatures](docs/qt-conformance.md#current-state) in the native fn, math, map and array libraries.
 - [x] Support typed map and array subtyping, simple `for … return` bindings and integer-key map merges.
 - [x] Apply JSON duplicate-key policies in `parse-json`, `json-doc` and `json-to-xml`.
-- [ ] Complete formatting pictures, JSON options, serialization parameters and locale sort keys.
+- [x] Add serialization parameters and XML, HTML, XHTML, JSON, text and adaptive output.
+- [x] Extend numeric and Gregorian date/time pictures and generate ICU locale sort keys.
+- [x] Preserve namespace declarations and resolve resource URIs and inherited XML bases.
+- [ ] Add named decimal formats, place-based timezone conversion, remaining HTML rules and liberal JSON options.
 - [x] Support postfix and unary [lookup operators](docs/query-engine.md#map-and-array-lookup) for maps and arrays.
 
 ### XQuery

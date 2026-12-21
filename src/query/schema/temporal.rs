@@ -3,7 +3,7 @@ use super::*;
 mod ietf;
 mod operations;
 use chrono::{Datelike, NaiveDate};
-pub(in crate::query) use operations::{arithmetic, compare, component, sum_months};
+pub(in crate::query) use operations::{Calendar, arithmetic, compare, component, sum_months};
 
 fn digits(s: &str) -> Cast<u32> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -60,14 +60,25 @@ fn year(s: &str) -> Cast<i32> {
     s.parse().map_err(|_| FODT0001)
 }
 fn date(s: &str) -> Cast<NaiveDate> {
+    let (year, day) = gregorian(s)?;
+    if day.year() != year {
+        return Err(FODT0001);
+    }
+    Ok(day)
+}
+// Weekdays and leap days repeat every 400 years. Keep the original year
+// for rendering, and reject out-of-range years for chrono arithmetic.
+fn gregorian(s: &str) -> Cast<(i32, NaiveDate)> {
     let (ym, d) = s.rsplit_once('-').ok_or(FORG0001)?;
     let (y, m) = ym.rsplit_once('-').ok_or(FORG0001)?;
     let (m, d) = (pair(m)?, pair(d)?);
     let y = year(y)?;
-    if !(NaiveDate::MIN.year()..=NaiveDate::MAX.year()).contains(&y) {
-        return Err(FODT0001);
-    }
-    NaiveDate::from_ymd_opt(y, m, d).ok_or(FORG0001)
+    let cycle = if (NaiveDate::MIN.year()..=NaiveDate::MAX.year()).contains(&y) {
+        y
+    } else {
+        2000 + y.rem_euclid(400)
+    };
+    Ok((y, NaiveDate::from_ymd_opt(cycle, m, d).ok_or(FORG0001)?))
 }
 fn fraction(s: &str) -> Cast<(&str, &str)> {
     if let Some((whole, frac)) = s.split_once('.') {
@@ -97,7 +108,7 @@ fn time(s: &str) -> Cast<(String, bool)> {
 fn calendar(target: &str, s: &str) -> Cast<String> {
     match target {
         "date" => {
-            date(s)?;
+            gregorian(s)?;
         }
         "time" => return Ok(time(s)?.0),
         "dateTime" | "dateTimeStamp" => {

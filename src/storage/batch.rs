@@ -337,7 +337,12 @@ impl<'a> Output<'a> {
         Ok(())
     }
 
-    fn emit(&mut self, item: Item<'a>, existing: Option<u64>) -> Result<()> {
+    fn emit(
+        &mut self,
+        item: Item<'a>,
+        existing: Option<u64>,
+        source: Option<(&'a Document, usize, bool)>,
+    ) -> Result<()> {
         let id = match existing {
             Some(id) => id,
             None => {
@@ -371,7 +376,16 @@ impl<'a> Output<'a> {
                 self.attributes.clear();
                 self.bindings.clear();
                 self.bindings.insert(n.prefix, n.uri);
-                self.builder.start_element(n)?
+                let pre = self.builder.start_element(n)?;
+                if let Some((doc, p, _)) = source {
+                    for (prefix, uri) in doc.declarations(p) {
+                        if prefix != n.prefix || uri == n.uri {
+                            self.builder.declare(pre, prefix, uri)?;
+                            self.bindings.insert(prefix, uri);
+                        }
+                    }
+                }
+                pre
             }
             Item::Attribute(n, s) => {
                 check_name(n, true)?;
@@ -502,7 +516,7 @@ pub(crate) fn rebuild(
         let existing = source
             .filter(|(_, _, copy)| !*copy)
             .map(|(d, p, _)| d.table().records()[p].id());
-        out.emit(item, existing)?;
+        out.emit(item, existing, source)?;
         if let Item::Element(_) = item {
             let (doc, p, copy) = source.unwrap();
             stack.push(Event::End);

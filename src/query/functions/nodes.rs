@@ -15,11 +15,14 @@ fn attribute<'d>(d: &'d Document, p: usize, local: &str) -> Option<&'d str> {
         .find(|&i| d.name(i).is_some_and(|q| q.uri == XML && q.local == local))?;
     d.value(a)
 }
-fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str> {
+pub(super) fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str> {
     let mut map = BTreeMap::from([("xml", XML)]);
     for el in ancestors(d, p) {
         if !matches!(d.table().records()[el].kind(), NodeKind::Element(_)) {
             continue;
+        }
+        for (prefix, uri) in d.declarations(el) {
+            map.entry(prefix).or_insert(uri);
         }
         for i in el..d.table().attributes(el).unwrap().end {
             if let Some(q) = d.name(i)
@@ -188,21 +191,24 @@ pub(super) fn call<'a>(
             text_type("anyURI", uri.clone())
         }
         "base-uri" => {
-            let Some(base) = ancestors(d, p)
-                .find_map(|i| attribute(d, i, "base"))
-                .or_else(|| {
-                    ctx.resources
-                        .documents
-                        .iter()
-                        .filter(|(_, doc)| std::ptr::eq(**doc, d))
-                        .map(|(u, _)| u.as_str())
-                        .min()
-                })
-                .or(ctx.base_uri.as_deref())
-            else {
-                return Ok(vec![]);
-            };
-            text_type("anyURI", base.into())
+            let mut base = ctx
+                .resources
+                .documents
+                .iter()
+                .filter(|(_, doc)| std::ptr::eq(**doc, d))
+                .map(|(u, _)| u.clone())
+                .min()
+                .or_else(|| n.base().or(ctx.base_uri.as_deref()).map(str::to_owned));
+            for uri in ancestors(d, p)
+                .filter_map(|i| attribute(d, i, "base"))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                base = Some(resolve_uri(uri, base.as_deref())?);
+            }
+            let Some(base) = base else { return Ok(vec![]) };
+            text_type("anyURI", base)
         }
         "generate-id" => {
             use std::hash::{Hash, Hasher};

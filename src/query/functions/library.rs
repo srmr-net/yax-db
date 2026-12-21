@@ -37,13 +37,10 @@ pub(super) fn call<'a>(
     let scalar = match name {
         "collation-key" => {
             use base64::prelude::*;
-            let c = resolve_collation(args.first(), default)?;
-            if matches!(c, Collation::Locale(_)) {
-                return Err((FOCH0004, "no sort key for this collation"));
-            }
+            let c = resolve_collation(args.first(), default, ctx)?;
             schema::derived(
                 "base64Binary",
-                BASE64_STANDARD.encode(c.key(&text()?).as_bytes()),
+                BASE64_STANDARD.encode(c.sort_key(&text()?)),
                 None,
             )
         }
@@ -68,7 +65,9 @@ pub(super) fn call<'a>(
             let xml = text()?;
             let doc = Document::read_xml(xml.as_bytes(), name == "parse-xml-fragment")
                 .map_err(|_| (FODC0006, "invalid XML"))?;
-            return Ok(vec![Item::Node(Node::generated(doc, 0))]);
+            return Ok(vec![Item::Node(
+                Node::generated(doc, 0).with_base(ctx.base_uri.clone()),
+            )]);
         }
         "trace" => {
             if let Some(trace) = ctx.resources.trace {
@@ -140,7 +139,7 @@ pub(super) fn call<'a>(
         }
         "index-of" => {
             let key = single(&args[0])?.ok_or(TYPE)?;
-            let col = resolve_collation(args.get(1), default)?;
+            let col = resolve_collation(args.get(1), default, ctx)?;
             let mut result = Vec::new();
             for (i, item) in input.iter().enumerate() {
                 match operators::compare(
@@ -161,7 +160,7 @@ pub(super) fn call<'a>(
         "contains-token" => {
             let token = arg(0)?;
             let token = token.trim_matches([' ', '\t', '\n', '\r']);
-            let col = resolve_collation(args.get(1), default)?;
+            let col = resolve_collation(args.get(1), default, ctx)?;
             Boolean(
                 !token.is_empty()
                     && input.iter().any(|v| {
@@ -208,33 +207,11 @@ pub(super) fn call<'a>(
             Atomic::String(escape(name, &text()?))
         }
         "resolve-uri" => {
-            use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
             if input.is_empty() {
                 return Ok(vec![]);
             }
-            let bad = (FORG0002, "invalid URI");
-            let relative = text()?;
-            let r = IriReferenceStr::new(&relative).map_err(|_| bad)?;
-            let resolved = if r.to_iri().is_ok() {
-                relative
-            } else {
-                let base = if args.is_empty() {
-                    ctx.base_uri
-                        .as_ref()
-                        .ok_or((FONS0005, "no static base URI"))?
-                        .to_string()
-                } else {
-                    arg(0)?
-                };
-                if base
-                    .split_once(':')
-                    .is_some_and(|(_, p)| !p.starts_with('/'))
-                {
-                    return Err(bad);
-                }
-                r.resolve_against(IriAbsoluteStr::new(&base).map_err(|_| bad)?)
-                    .to_string()
-            };
+            let explicit = args.first().map(|v| strings::string(v)).transpose()?;
+            let resolved = resolve_uri(&text()?, explicit.as_deref().or(ctx.base_uri.as_deref()))?;
             text_type("anyURI", resolved)
         }
         "prefix-from-QName" | "local-name-from-QName" | "namespace-uri-from-QName" => {
@@ -280,7 +257,7 @@ pub(super) fn call<'a>(
         | "in-scope-prefixes"
         | "resolve-QName"
         | "namespace-uri-for-prefix" => return nodes::call(name, input, args, ctx),
-        _ => return strings::call(name, &input, &args, default),
+        _ => return strings::call(name, &input, &args, default, ctx),
     };
     Ok(vec![Item::Atomic(scalar)])
 }
@@ -353,7 +330,8 @@ pub(super) fn sorted<'a>(
 ) -> std::result::Result<Vec<Sequence<'a>>, Error> {
     let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
     let mut args = args.iter();
-    let col = resolve_collation(args.next().filter(|v| !v.is_empty()), default).map_err(error)?;
+    let col =
+        resolve_collation(args.next().filter(|v| !v.is_empty()), default, ctx).map_err(error)?;
     let f = args.next();
     let mut keyed = Vec::with_capacity(input.len());
     for item in input {

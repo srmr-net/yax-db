@@ -40,14 +40,18 @@ fn bounds(args: &[Sequence<'_>]) -> Result<impl Fn(usize) -> bool + use<>> {
     })
 }
 
-fn resolve_collation(seq: Option<&Sequence<'_>>, default: &Collation) -> Result<Collation> {
+fn resolve_collation(
+    seq: Option<&Sequence<'_>>,
+    default: &Collation,
+    ctx: &DynamicContext<'_>,
+) -> Result<Collation> {
     let Some(seq) = seq else {
         return Ok(default.clone());
     };
     if seq.is_empty() {
         return Err(TYPE);
     }
-    Collation::resolve(&strings::string(seq)?)
+    Collation::resolve_at(&strings::string(seq)?, ctx.base_uri.as_deref())
         .map_err(|code| (code, "unknown or unsupported collation"))
 }
 
@@ -153,11 +157,11 @@ fn call<'a>(
                     .ok_or((FORG0006, "undefined effective boolean value"))?,
         ),
         "distinct-values" => {
-            let collation = resolve_collation(args.first(), default)?;
+            let collation = resolve_collation(args.first(), default, ctx)?;
             return equality::distinct(input, &collation, ctx.implicit_timezone);
         }
         "deep-equal" => {
-            let collation = resolve_collation(args.get(1), default)?;
+            let collation = resolve_collation(args.get(1), default, ctx)?;
             Boolean(equality::deep_equal(
                 &input,
                 &args[0],
@@ -207,7 +211,7 @@ fn call<'a>(
                 name,
                 &collections::expand(&input),
                 &args,
-                ctx.implicit_timezone,
+                ctx,
                 default,
             )?
             .map(Item::Atomic)
@@ -226,4 +230,24 @@ fn call<'a>(
         _ => return library::call(name, input, args, ctx, default),
     };
     Ok(vec![Item::Atomic(value)])
+}
+pub(super) fn resolve_uri(relative: &str, base: Option<&str>) -> Result<String> {
+    use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
+    let bad = (FORG0002, "invalid URI");
+    let relative = relative.trim();
+    let r = IriReferenceStr::new(relative).map_err(|_| bad)?;
+    if r.to_iri().is_ok() {
+        return Ok(relative.into());
+    }
+    let base = base.ok_or((FONS0005, "no static base URI"))?.trim();
+    if base
+        .split_once(':')
+        .is_some_and(|(_, p)| !p.starts_with('/'))
+    {
+        return Err(bad);
+    }
+    Ok(
+        r.resolve_against(IriAbsoluteStr::new(base).map_err(|_| bad)?)
+            .to_string(),
+    )
 }

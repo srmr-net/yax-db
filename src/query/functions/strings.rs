@@ -13,6 +13,7 @@ pub(super) fn call<'a>(
     input: &[Item<'a>],
     args: &[Sequence<'a>],
     default: &Collation,
+    ctx: &DynamicContext<'_>,
 ) -> Result<Sequence<'a>> {
     use Atomic::{Boolean, Integer};
     let value = match name {
@@ -78,7 +79,7 @@ pub(super) fn call<'a>(
         }
         _ => {
             use collation::Search;
-            let collation = resolve_collation(args.get(1), default)?;
+            let collation = resolve_collation(args.get(1), default, ctx)?;
             let (source, needle) = (string(input)?, string(args.first().ok_or(TYPE)?)?);
             if matches!(name, "compare" | "codepoint-equal")
                 && (input.is_empty() || args[0].is_empty())

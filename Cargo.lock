@@ -1346,6 +1346,7 @@ dependencies = [
 name = "qt-runner"
 version = "0.1.0"
 dependencies = [
+ "iri-string",
  "quick-xml",
  "serde_json",
  "sha2",
@@ -2232,14 +2233,13 @@ name = "yax-db"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "cc",
  "chrono",
  "hex",
  "icu_casemap",
- "icu_collator",
  "icu_locid",
  "icu_normalizer",
  "icu_properties",
- "icu_provider",
  "iri-string",
  "memmap2",
  "percent-encoding",

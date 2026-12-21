@@ -4,7 +4,7 @@ use super::*;
 fn named_zone(s: &str) -> Option<i16> {
     Some(
         match s {
-            "ut" | "gmt" => 0,
+            "ut" | "utc" | "gmt" => 0,
             "edt" => -4,
             "est" | "cdt" => -5,
             "cst" | "mdt" => -6,

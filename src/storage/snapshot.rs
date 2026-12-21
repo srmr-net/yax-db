@@ -151,7 +151,7 @@ impl Document {
         out.write_all(meta.database_uuid.as_bytes())?;
         out.write_all(&meta.generation.to_le_bytes())?;
         out.write_all(&meta.next_id.to_le_bytes())?;
-        out.write_all(&[0; 4])?;
+        put_count(out, storage.declarations.len())?;
         for record in records {
             out.write_all(&record.encode())?;
         }
@@ -164,6 +164,14 @@ impl Document {
         for (&pre, prefix) in prefixes {
             put_count(out, pre)?;
             put_string(out, prefix)?;
+        }
+        for (&pre, bindings) in &storage.declarations {
+            put_count(out, pre)?;
+            put_count(out, bindings.len())?;
+            for (prefix, uri) in bindings {
+                put_string(out, prefix)?;
+                put_string(out, uri)?;
+            }
         }
         out.write_all(self.blob_bytes())
     }
@@ -231,6 +239,23 @@ impl Document {
                 return Err(invalid("prefix without namespace"));
             }
         }
+        for (&pre, bindings) in &doc.storage.declarations {
+            if !matches!(doc.table.records()[pre].kind(), crate::NodeKind::Element(_)) {
+                return Err(invalid("invalid namespace owner"));
+            }
+            let attrs = doc
+                .table()
+                .attributes(pre)
+                .ok_or_else(|| invalid("invalid namespace owner"))?;
+            for i in pre..attrs.end {
+                let q = doc.name(i).ok_or_else(|| invalid("missing name"))?;
+                if (i == pre || !q.prefix.is_empty())
+                    && bindings.get(q.prefix).is_some_and(|uri| uri != q.uri)
+                {
+                    return Err(invalid("conflicting namespace"));
+                }
+            }
+        }
         Ok(doc)
     }
 }
@@ -285,10 +310,10 @@ impl<'a> Parsed<'a> {
             || !(1..=8).contains(&database_uuid.get_version_num())
             || generation == 0
             || next_id < count as u64
-            || input.take(4)? != [0; 4]
         {
             return Err(invalid("invalid snapshot metadata"));
         }
+        let declarations = input.u32()?;
         let mut identity = Identity {
             metadata: SnapshotMetadata {
                 database_uuid,
@@ -320,6 +345,24 @@ impl<'a> Parsed<'a> {
             }
             previous = pre;
             storage.prefixes.insert(pre, Arc::from(prefix));
+        }
+        previous = 0;
+        for _ in 0..declarations {
+            let pre = input.u32()? as usize;
+            let n = input.u32()?;
+            if pre <= previous || pre >= count || n == 0 {
+                return Err(invalid("invalid namespace owner"));
+            }
+            previous = pre;
+            let bindings = storage.declarations.entry(pre).or_default();
+            for _ in 0..n {
+                let (prefix, uri) = (input.string()?, input.string()?);
+                if !super::valid_declaration(prefix, uri)
+                    || bindings.insert(prefix.into(), uri.into()).is_some()
+                {
+                    return Err(invalid("invalid namespace declaration"));
+                }
+            }
         }
         let blobs = input.take(blob_len)?;
         if !input.0.is_empty() {

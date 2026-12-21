@@ -135,7 +135,7 @@ fn reject_bad_digests_and_resigned_invalid_structures() -> io::Result<()> {
         (28, vec![0; 16]),
         (44, vec![0; 8]),
         (52, vec![0; 8]),
-        (60, vec![1]),
+        (60, vec![2]), // Only one element has namespace declarations.
         (72, vec![1]),
         (104, vec![0]),
         (104, vec![2]),
@@ -196,4 +196,32 @@ fn public_batch_is_atomic_and_rejects_stale_writers() {
     let live = Document::open(&path).unwrap();
     assert_eq!(live.metadata(), next.metadata());
     assert_eq!(live.query("/r/item[@key='7']").unwrap(), ["new"]);
+}
+
+#[test]
+fn declarations_survive_rebuild_and_mapped_reopen() {
+    use yax_db::Edit;
+    let dir = Fixture::new();
+    let path = dir.0.join("namespaces.yax");
+    let original = Document::from_xml(
+        "<r xmlns='urn:r' xmlns:p='urn:unused' xmlns:z='urn:spare'><p:a xmlns=''><x>old</x></p:a></r>",
+    )
+    .unwrap();
+    let value = original.node_ref(4).unwrap();
+    original.save_new(&path).unwrap();
+    let updated = original
+        .commit(&path, &[Edit::Value(value, "new")])
+        .unwrap();
+    // SAFETY: this fixture is private, and no subsequent writes occur.
+    let mapped = unsafe { Document::open_mapped(&path) }.unwrap();
+    for doc in [&updated, &mapped, &Document::open(&path).unwrap()] {
+        assert_eq!(doc.resolve(value), Some(4));
+        let mut out = Vec::new();
+        doc.write_xml(&mut out).unwrap();
+        let xml = String::from_utf8(out).unwrap();
+        assert!(xml.contains("xmlns:p=\"urn:unused\""));
+        assert!(xml.contains("xmlns:z=\"urn:spare\""));
+        assert!(xml.contains("xmlns=\"\""));
+        assert_eq!(Document::from_xml(&xml).unwrap().name(3).unwrap().uri, "");
+    }
 }

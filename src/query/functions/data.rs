@@ -1,90 +1,9 @@
 //! Host-bound resources, JSON conversion and sequence serialization.
 use super::*;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
-use serde_json::Value;
-
 mod json;
-fn to_json(items: &[Item<'_>]) -> Result<Value> {
-    let x = match items {
-        [] => return Ok(Value::Null),
-        [x] => x,
-        _ => return Err((SERE0023, "expected one JSON item")),
-    };
-    Ok(match x {
-        Item::Function(f) if f.as_map().is_some() => {
-            let mut m = serde_json::Map::new();
-            for (k, v) in f.as_map().unwrap() {
-                if m.insert(k.string_value(), to_json(v)?).is_some() {
-                    return Err((SERE0022, "duplicate JSON name"));
-                }
-            }
-            Value::Object(m)
-        }
-        Item::Function(f) => Value::Array(
-            f.as_array()
-                .ok_or((SENR0001, "function cannot be serialized"))?
-                .iter()
-                .map(|v| to_json(v))
-                .collect::<Result<_>>()?,
-        ),
-        Item::Atomic(v) => match v.primitive() {
-            Atomic::Boolean(b) => Value::Bool(*b),
-            Atomic::Integer(n) => Value::from(*n),
-            Atomic::Double(n) if n.fract() == 0. && n.abs() < 9_007_199_254_740_992. => {
-                Value::from(*n as i64)
-            }
-            Atomic::Decimal(_) | Atomic::Double(_) => Value::Number(
-                serde_json::Number::from_f64(double(v.primitive())?)
-                    .ok_or((SERE0020, "non-finite number"))?,
-            ),
-            _ => Value::String(v.string_value()),
-        },
-        Item::Node(n) => Value::String(serialize(&[Item::Node(n.clone())], None)?),
-    })
-}
-fn serialize(input: &[Item<'_>], options: Option<&Sequence<'_>>) -> Result<String> {
-    let opt = |key| {
-        options
-            .filter(|v| !v.is_empty())
-            .map(|v| collections::option(v, key))
-            .transpose()
-            .map(Option::flatten)
-    };
-    let method = opt("method")?.unwrap_or_else(|| "xml".into());
-    if method == "json" {
-        return Ok(to_json(input)?.to_string().replace('/', "\\/"));
-    }
-    if !matches!(method.as_str(), "xml" | "text") {
-        return Err((Unsupported, "serialization method"));
-    }
-    let sep = opt("item-separator")?;
-    let mut out = Vec::new();
-    let mut atomic = false;
-    for (i, x) in collections::flatten(input).iter().enumerate() {
-        if let Some(s) = &sep {
-            if i != 0 {
-                out.extend_from_slice(s.as_bytes())
-            }
-        } else if atomic && matches!(x, Item::Atomic(_)) {
-            out.push(b' ')
-        }
-        atomic = matches!(x, Item::Atomic(_));
-        match x {
-            Item::Function(_) => return Err((SENR0001, "function cannot be serialized")),
-            Item::Node(n) if matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))) => {
-                return Err((SENR0001, "top-level attribute"));
-            }
-            _ if method == "text" => out.extend_from_slice(x.string_value().as_bytes()),
-            Item::Atomic(a) => out
-                .extend_from_slice(quick_xml::escape::partial_escape(a.string_value()).as_bytes()),
-            Item::Node(n) => n
-                .document()
-                .write_subtree(n.pre(), &mut out)
-                .map_err(|_| (SENR0001, "XML serialization failed"))?,
-        }
-    }
-    String::from_utf8(out).map_err(|_| TYPE)
-}
+mod serialize;
+use serialize::serialize;
 pub(super) fn call<'a>(
     name: &str,
     input: Sequence<'a>,
@@ -119,22 +38,36 @@ pub(super) fn call<'a>(
         )]))]);
     }
     let mut uri = strings::string(&input)?;
-    if !input.is_empty()
-        && !matches!(name, "parse-json" | "json-to-xml" | "load-xquery-module")
-        && let Some(base) = ctx.base_uri.as_deref()
-    {
-        use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
-        if let Ok(reference) = IriReferenceStr::new(&uri)
-            && reference.to_iri().is_err()
-        {
-            uri = reference
-                .resolve_against(
-                    IriAbsoluteStr::new(base).map_err(|_| (FORG0002, "invalid base URI"))?,
-                )
-                .to_string()
+    if !input.is_empty() && !matches!(name, "parse-json" | "json-to-xml" | "load-xquery-module") {
+        match resolve_uri(&uri, ctx.base_uri.as_deref()) {
+            Ok(u) => uri = u,
+            Err((FONS0005, _)) => (),
+            Err(_) if matches!(name, "doc-available" | "unparsed-text-available") => {
+                return scalar(Atomic::Boolean(false));
+            }
+            Err(_) if matches!(name, "collection" | "uri-collection") => {
+                return Err((FODC0004, "invalid collection URI"));
+            }
+            Err(_) if name == "doc" => return Err((FODC0005, "invalid document URI")),
+            Err(_) => return Err((FOUT1170, "invalid resource URI")),
         }
     }
     let r = &ctx.resources;
+    let read_text = || -> Result<std::borrow::Cow<'_, str>> {
+        if uri.contains('#') {
+            return Err((FOUT1170, "text URI contains a fragment"));
+        }
+        if let Some(text) = r.texts.get(&uri) {
+            return Ok(text.as_str().into());
+        }
+        let resolve = r
+            .text_resolver
+            .as_ref()
+            .ok_or((FOUT1170, "text resource not bound"))?;
+        resolve(&uri)
+            .map(Into::into)
+            .map_err(|code| (code, "cannot resolve text resource"))
+    };
     let doc = |u: &str| {
         r.documents
             .get(u)
@@ -179,7 +112,7 @@ pub(super) fn call<'a>(
         "unparsed-text-available" => {
             return scalar(Atomic::Boolean(
                 !input.is_empty()
-                    && r.texts.contains_key(&uri)
+                    && read_text().is_ok()
                     && (args.is_empty()
                         || strings::string(&args[0])?.eq_ignore_ascii_case("utf-8")),
             ));
@@ -188,14 +121,12 @@ pub(super) fn call<'a>(
         "doc" => return Ok(vec![doc(&uri)?]),
         _ => (),
     }
-    let s = if matches!(name, "parse-json" | "json-to-xml") {
-        &uri
+    let text = if matches!(name, "parse-json" | "json-to-xml") {
+        std::borrow::Cow::Borrowed(uri.as_str())
     } else {
-        r.texts
-            .get(&uri)
-            .ok_or((FOUT1170, "text resource not bound"))?
+        read_text()?
     };
-    let s = s.strip_prefix('\u{feff}').unwrap_or(s);
+    let s = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if name.starts_with("unparsed-text") {
         if !args.is_empty() && !strings::string(&args[0])?.eq_ignore_ascii_case("utf-8") {
             return Err((FOUT1190, "expected UTF-8"));
@@ -210,5 +141,5 @@ pub(super) fn call<'a>(
         }
         return scalar(Atomic::String(s.into()));
     }
-    json::parse(s, name == "json-to-xml", args.first())
+    json::parse(s, name == "json-to-xml", ctx.base_uri.clone(), args.first())
 }

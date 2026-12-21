@@ -2,6 +2,7 @@
 //! return diagnostics. Use [Document::query] for the string API with Xee fallback.
 mod axes;
 mod collation;
+mod icu;
 use collation::Collation;
 mod function_item;
 mod functions;
@@ -74,6 +75,16 @@ pub enum ErrorCode {
     FORG0010,
     FONS0005,
     FODC0002,
+    FODC0004,
+    FODC0005,
+    SEPM0016,
+    SEPM0017,
+    SEPM0018,
+    SEPM0019,
+    SEPM0009,
+    SEPM0010,
+    SESU0011,
+    SESU0013,
     FODC0006,
     FOUT1170,
     FOUT1190,
@@ -208,7 +219,7 @@ impl StaticContext {
     /// Set the default string collation for subsequently compiled expressions.
     /// An invalid URI leaves the current default unchanged.
     pub fn set_default_collation(&mut self, uri: &str) -> Result<(), ErrorCode> {
-        self.collation = Collation::resolve(uri)?;
+        self.collation = Collation::resolve_at(uri, self.base_uri.as_deref())?;
         Ok(())
     }
 
@@ -246,6 +257,7 @@ pub struct DynamicContext<'a> {
     clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
     call_depth: usize,
 }
+type TextResolver = dyn Fn(&str) -> Result<String, ErrorCode> + Send + Sync;
 #[derive(Default, Clone)]
 struct Resources<'a> {
     environment: std::collections::BTreeMap<String, String>,
@@ -254,6 +266,7 @@ struct Resources<'a> {
     stylesheets: HashMap<String, Stylesheet>,
     documents: HashMap<String, &'a Document>,
     texts: HashMap<String, String>,
+    text_resolver: Option<Arc<TextResolver>>,
     collections: HashMap<String, Vec<String>>,
 }
 /// A host-compiled stylesheet with a single principal document result.
@@ -335,6 +348,14 @@ impl<'a> DynamicContext<'a> {
         Arc::make_mut(&mut self.resources)
             .texts
             .insert(uri.into(), text.into());
+    }
+    /// Resolve unbound text resources after URI resolution. Explicit bindings
+    /// take precedence. The host must enforce its own access policy.
+    pub fn set_text_resolver(
+        &mut self,
+        resolver: impl Fn(&str) -> Result<String, ErrorCode> + Send + Sync + 'static,
+    ) {
+        Arc::make_mut(&mut self.resources).text_resolver = Some(Arc::new(resolver));
     }
     /// Register document URIs in order. The empty name selects the default collection.
     pub fn bind_collection(&mut self, name: impl Into<String>, uris: Vec<String>) {

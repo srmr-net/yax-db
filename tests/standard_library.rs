@@ -475,3 +475,154 @@ fn sorting_handles_mixed_precision_stably_and_propagates_errors() {
         );
     }
 }
+
+#[test]
+fn serialization_methods_and_parameter_forms() {
+    check(
+        r#"serialize((1,2),parse-xml('<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization"><item-separator value="|"/></serialization-parameters>')/*),
+ serialize(map{'x':[true(),(),2]},map{'method':'adaptive'}),
+ serialize(parse-xml('<p><br/><b/></p>'),map{'method':'html'}),
+ serialize(parse-xml('<p><br/><b/></p>'),map{'method':'xhtml'}),
+ serialize(parse-xml('<a x="X"><![CDATA[X<Y]]></a>'),map{'use-character-maps':map{'X':'Z'}}),
+ serialize(parse-xml('<a><![CDATA[X<Y]]></a>'),map{'cdata-section-elements':QName('','a')}),
+ serialize(map{1:'a','1':'b'},map{'method':'json','allow-duplicate-names':true()})"#,
+        &[
+            "1|2",
+            r#"map{"x":[true(),(),2]}"#,
+            "<p><br><b></b></p>",
+            "<p><br /><b></b></p>",
+            r#"<a x="Z">Z&lt;Y</a>"#,
+            "<a><![CDATA[X<Y]]></a>",
+            r#"{"1":"a","1":"b"}"#,
+        ],
+    );
+    for (source, code) in [
+        ("serialize((),map{'indent':'true'})", XPTY0004),
+        ("serialize(1,map{'method':'bogus'})", SEPM0016),
+        (
+            "serialize(1,parse-xml('<serialization-parameters xmlns=\"http://www.w3.org/2010/xslt-xquery-serialization\"><indent value=\"yes\"/><indent value=\"no\"/></serialization-parameters>')/*)",
+            SEPM0019,
+        ),
+        ("format-number(20,'0.0.0')", FODF1310),
+        ("format-time(xs:time('01:23:45'),'[Y]')", FOFD1350),
+    ] {
+        assert_eq!(
+            Query::xpath(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            code,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn decimal_and_calendar_pictures() {
+    check("format-number(1.10203040506070809,'0.00000000000000000%'),
+ format-number(12345.678,'9.9999e999'),format-number(-2.5,'0;(0)'),
+ format-integer(1234,'#,٠٠٠'),format-integer(11,'Ww','en'),
+ format-date(xs:date('654321-01-01'),'[Y#0000]'),
+ format-dateTime(xs:dateTime('2024-02-29T13:02:03.456+05:30'),'[F] [d] [h]:[m]:[s].[f01] [PN] [Z]')",
+ &["110.20304050607080900%","1.2346e004","(2)","١,٢٣٤","Eleven","54321","Thursday 60 1:02:03.45 PM +05:30"]);
+}
+
+#[test]
+fn locale_keys_follow_strength_and_numeric_order() {
+    check(
+        "let $c := 'http://www.w3.org/2013/collation/UCA?lang=en;strength=primary;numeric=yes'
+ return (collation-key('Résumé',$c) eq collation-key('resume',$c),
+ collation-key('file2',$c) lt collation-key('file10',$c),
+ collation-key('a',$c) ne collation-key('b',$c))",
+        &["true", "true", "true"],
+    );
+}
+
+#[test]
+fn relative_xml_bases_and_unused_namespace_bindings() {
+    let d = Document::from_xml(
+        "<r xmlns:q='urn:one' xml:base='../a/'><e xml:base='b/'><x xmlns:q='urn:two'/></e></r>",
+    )
+    .unwrap();
+    let mut ctx = DynamicContext::document(&d);
+    ctx.bind_document("https://example.org/docs/root.xml", &d);
+    check_in(
+        "base-uri(/r/e/x), namespace-uri-for-prefix('q',/r/e),namespace-uri-from-QName(resolve-QName('q:n',/r/e/x)),namespace-uri-for-prefix('q',parse-xml(serialize(/r/e))/*), count(/r/e/@*)",
+        &ctx,
+        &[
+            "https://example.org/a/b/",
+            "urn:one",
+            "urn:two",
+            "urn:one",
+            "1",
+        ],
+    );
+}
+
+#[test]
+fn text_resolver_receives_absolute_uris_and_explicit_bindings_win() {
+    let mut sc = StaticContext::default();
+    sc.set_base_uri("https://example.org/doc/query").unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.bind_text("https://example.org/doc/bound", "explicit");
+    ctx.set_text_resolver(|uri| match uri {
+        "https://example.org/other" => Ok("resolved".into()),
+        "https://example.org/bad" => Err(FOUT1190),
+        _ => panic!("unexpected URI {uri}"),
+    });
+    let q = sc
+        .compile(
+            Language::XPath,
+            "unparsed-text('bound'),unparsed-text('../other'),unparsed-text-available('../bad')",
+        )
+        .unwrap();
+    let values = q.evaluate(&ctx).unwrap();
+    assert_eq!(
+        values.iter().map(Item::string_value).collect::<Vec<_>>(),
+        ["explicit", "resolved", "false"]
+    );
+    let tree = sc
+        .compile(Language::XPath, "parse-xml('<root/>')")
+        .unwrap()
+        .evaluate(&ctx)
+        .unwrap();
+    ctx.bind(
+        QName {
+            uri: String::new(),
+            local: "doc".into(),
+        },
+        tree,
+    );
+    check_in("base-uri($doc/*)", &ctx, &["https://example.org/doc/query"]);
+}
+
+#[test]
+fn iso_week_uses_thursday_to_assign_the_month() {
+    check(
+        "format-date(xs:date('2006-01-30'),'[w]', (), 'ISO', ()), format-date(xs:date('1987-12-13'),'[ZZ]'),format-date(xs:date('2012-05-18+05:30'), '[Z٠٠:٠٠]'),format-date(xs:date('2024-03-09'),'[MNn]','de',(),())",
+        &["1", "J", "+٠٥:٣٠", "März"],
+    );
+}
+
+#[test]
+fn relative_collation_uris_use_the_compiled_base() {
+    let mut sc = StaticContext::default();
+    sc.set_base_uri("http://www.w3.org/2005/xpath-functions/")
+        .unwrap();
+    sc.set_default_collation("collation/codepoint").unwrap();
+    let q=sc.compile(Language::XPath,"substring-after('banana','a','collation/codepoint'),compare('a','A','collation/html-ascii-case-insensitive')").unwrap();
+    let values = q.evaluate(&DynamicContext::default()).unwrap();
+    assert_eq!(
+        values.iter().map(Item::string_value).collect::<Vec<_>>(),
+        ["nana", "0"]
+    );
+}
+
+#[test]
+fn html_uri_escaping_can_be_disabled() {
+    check(
+        r#"let $a:=parse-xml('<a href="café"/>') return (serialize($a,map{'method':'html'}),serialize($a,map{'method':'html','escape-uri-attributes':false()}))"#,
+        &[r#"<a href="caf%C3%A9"></a>"#, r#"<a href="café"></a>"#],
+    );
+}

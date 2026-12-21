@@ -11,14 +11,12 @@ publish = false
 base64 = "0.22"
 hex = "0.4"
 icu_casemap = "1.5"
-icu_collator = "1.5"
 icu_normalizer = "1.5"
 iri-string = "0.7"
 serde = "1"
 serde_json = "1"
 icu_locid = "1.5"
 icu_properties = "1.5"
-icu_provider = { version = "1.5", features = ["sync"] }
 percent-encoding = "2"
 unicode-segmentation = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
@@ -33,6 +31,9 @@ rustix = { version = "1.1", features = ["fs"] }
 sha2 = "0.10.9"
 stacker = "0.1"
 uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+cc = "1"
 
 [[bench]]
 name = "workloads"

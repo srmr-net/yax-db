@@ -187,6 +187,7 @@ impl<'de> Visitor<'de> for JsonVisitor {
 pub(super) fn parse<'a>(
     s: &str,
     xml: bool,
+    base: Option<std::sync::Arc<str>>,
     options: Option<&Sequence<'a>>,
 ) -> Result<Sequence<'a>> {
     let opts = Options::parse(xml, options)?;
@@ -196,10 +197,9 @@ pub(super) fn parse<'a>(
         let mut b = DocumentBuilder::default();
         let bad = |_| (FOJS0006, "cannot represent JSON as XML");
         json_xml(&mut b, &v, None, opts.escape).map_err(bad)?;
-        return Ok(vec![Item::Node(Node::generated(
-            b.finish().map_err(bad)?,
-            0,
-        ))]);
+        return Ok(vec![Item::Node(
+            Node::generated(b.finish().map_err(bad)?, 0).with_base(base),
+        )]);
     }
     Ok(json(&v))
 }

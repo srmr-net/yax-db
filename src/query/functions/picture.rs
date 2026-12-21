@@ -1,53 +1,111 @@
-//! Decimal pictures and Gregorian calendar components.
+//! XPath decimal, integer and calendar pictures.
 use super::*;
 const OTHER: Fault = (Unsupported, "unsupported formatting picture or locale");
 const INVALID: Fault = (FODF1310, "invalid numeric picture");
+const BAD_DATE: Fault = (FOFD1340, "invalid date/time picture");
+
+fn zero(c: char) -> Option<u32> {
+    use icu_properties::{GeneralCategory, maps};
+    if c.is_ascii_digit() {
+        return Some('0' as u32);
+    }
+    let decimal = |c| maps::general_category().get(c) == GeneralCategory::DecimalNumber;
+    if !decimal(c) {
+        return None;
+    }
+    let mut start = c as u32;
+    while char::from_u32(start - 1).is_some_and(decimal) {
+        start -= 1
+    }
+    Some(c as u32 - (c as u32 - start) % 10)
+}
 
 fn digits(s: &str, p: &str) -> Result<String> {
-    if !p
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '#' | ','))
-    {
-        return Err(OTHER);
-    }
-    if p.split_once(|c: char| c.is_ascii_digit())
-        .is_some_and(|(_, rest)| rest.contains('#'))
-    {
-        return Err(INVALID);
-    }
-    let width = p.bytes().filter(u8::is_ascii_digit).count();
-    let s = format!("{s:0>width$}");
-    let Some((_, group)) = p.rsplit_once(',') else {
-        return Ok(s);
-    };
-    if group.is_empty() || p.starts_with(',') || p.contains(",,") {
-        return Err(INVALID);
-    }
-    let groups: Vec<_> = p.rsplit(',').map(str::len).collect();
-    let regular = groups.last().unwrap() <= &group.len()
-        && groups[..groups.len() - 1].iter().all(|n| *n == group.len());
-    let mut positions = std::collections::HashSet::new();
-    let mut position = 0;
-    for len in &groups[..groups.len() - 1] {
-        position += len;
-        positions.insert(position);
-    }
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0
-            && (if regular {
-                (s.len() - i).is_multiple_of(group.len())
-            } else {
-                positions.contains(&(s.len() - i))
-            })
-        {
-            out.push(',')
+    let mut family = None;
+    let mut width = 0;
+    let mut count = 0;
+    let mut separators = Vec::new();
+    let mut separator = true;
+    for c in p.chars() {
+        if let Some(z) = zero(c) {
+            if family.replace(z).is_some_and(|old| old != z) {
+                return Err(INVALID);
+            }
+            width += 1;
+        } else if c == '#' && width == 0 {
+        } else {
+            if separator || c.is_alphanumeric() || c == '#' {
+                return Err(INVALID);
+            }
+            separators.push((count, c));
+            separator = true;
+            continue;
         }
-        out.push(c)
+        count += 1;
+        separator = false;
     }
-    Ok(out)
+    if separator && count > 0 {
+        return Err(INVALID);
+    }
+    let s = format!("{s:0>width$}");
+    let mut out = String::new();
+    let z = family.unwrap_or(48);
+    let mut groups = separators
+        .into_iter()
+        .rev()
+        .map(|(i, c)| (count - i, c))
+        .peekable();
+    let regular = groups.peek().copied().filter(|&(step, c)| {
+        count <= step * (groups.len() + 1)
+            && groups
+                .clone()
+                .enumerate()
+                .all(|(i, p)| p == ((i + 1) * step, c))
+    });
+    for (i, b) in s.bytes().rev().enumerate() {
+        if i > 0
+            && let Some((_, c)) = regular
+                .filter(|(step, _)| i % step == 0)
+                .or_else(|| groups.next_if(|(pos, _)| *pos == i))
+        {
+            out.push(c)
+        }
+        out.push(char::from_u32(z + u32::from(b - b'0')).unwrap());
+    }
+    Ok(out.chars().rev().collect())
 }
-fn integer_picture(n: i64, p: &str) -> Result<String> {
+fn integer_picture(n: i64, p: &str, lang: &str) -> Result<String> {
+    let (p, modifier) = p.rsplit_once(';').unwrap_or((p, ""));
+    let modifier = modifier.strip_suffix(['a', 't']).unwrap_or(modifier);
+    let ordinal = modifier.starts_with('o');
+    if !modifier.is_empty()
+        && !(modifier.starts_with(['c', 'o'])
+            && (modifier.len() == 1 || modifier[1..].starts_with('(') && modifier.ends_with(')')))
+    {
+        return Err(INVALID);
+    }
+    if matches!(p, "W" | "w" | "Ww") {
+        let s =
+            crate::query::icu::words(lang, n.checked_abs().ok_or(OTHER)?, modifier).ok_or(OTHER)?;
+        let mut s = match p {
+            "W" => s.to_uppercase(),
+            "Ww" => s
+                .split([' ', '-'])
+                .map(|w| {
+                    let mut chars = w.chars();
+                    chars.next().map_or(String::new(), |c| {
+                        c.to_uppercase().to_string() + chars.as_str()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => s,
+        };
+        if n < 0 {
+            s.insert(0, '-')
+        }
+        return Ok(s);
+    }
     if p.is_empty() {
         return Err((FODF1310, "empty integer picture"));
     }
@@ -83,84 +141,223 @@ fn integer_picture(n: i64, p: &str) -> Result<String> {
         if p == "i" {
             s.make_ascii_lowercase()
         }
-    } else if matches!(p, "A" | "a" | "i" | "I") {
+    } else if !p.chars().any(|c| zero(c).is_some()) {
         s = v.to_string()
     } else {
         s = digits(&v.to_string(), p)?
+    }
+    if ordinal && !matches!(p, "A" | "a" | "I" | "i") {
+        s.push_str(match (v % 100, v % 10) {
+            (11..=13, _) => "th",
+            (_, 1) => "st",
+            (_, 2) => "nd",
+            (_, 3) => "rd",
+            _ => "th",
+        })
     }
     if n < 0 {
         s.insert(0, '-')
     }
     Ok(s)
 }
-fn number(n: f64, p: &str) -> Result<String> {
-    let (positive, negative) = p.split_once(';').map_or((p, None), |(a, b)| (a, Some(b)));
-    if positive.is_empty() || negative.is_some_and(|s| s.is_empty() || s.contains(';')) {
-        return Err(INVALID);
+
+// Shift the decimal point in the original digits, then round ties to even.
+// Neither percent scaling nor scientific notation needs a floating conversion.
+fn rounded(raw: &str, shift: i32, places: usize) -> (String, String) {
+    let mut digits = raw.replace('.', "").into_bytes();
+    let point = raw.find('.').unwrap_or(raw.len()) as i32 + shift;
+    if point <= 0 {
+        digits.splice(..0, std::iter::repeat_n(b'0', (1 - point) as usize));
     }
-    let p = if n.is_sign_negative() {
-        negative.unwrap_or(positive)
-    } else {
-        positive
-    };
-    let start = p.find(['#', '0', '.']).ok_or(INVALID)?;
-    let end = p.rfind(['#', '0', '.']).unwrap() + 1;
-    let (left, right) = p[start..end]
-        .split_once('.')
-        .unwrap_or((&p[start..end], ""));
-    if right.len() > 100 || !right.chars().all(|c| matches!(c, '#' | '0')) || p[end..].contains('e')
+    let point = point.max(1) as usize;
+    let end = point + places;
+    if digits.len() > end
+        && (digits[end] > b'5'
+            || digits[end] == b'5'
+                && (digits[end - 1] % 2 == 1 || digits[end + 1..].iter().any(|&b| b != b'0')))
     {
-        return Err(OTHER);
-    }
-    if left.is_empty() && right.is_empty()
-        || right.contains("#0")
-        || left.contains("0#")
-        || p.matches(['%', '‰']).count() > 1
-    {
-        return Err(INVALID);
-    }
-    if n.is_nan() {
-        return Ok("NaN".into());
-    }
-    let scale = if p.contains('%') {
-        100.
-    } else if p.contains('‰') {
-        1000.
-    } else {
-        1.
-    };
-    let value = n.abs() * scale;
-    let mut body = if value.is_infinite() {
-        "Infinity".into()
-    } else {
-        let raw = format!("{:.*}", right.len(), value);
-        let (whole, frac) = raw.split_once('.').unwrap_or((&raw, ""));
-        let mut s = digits(whole, left)?;
-        let len = frac
-            .trim_end_matches('0')
-            .len()
-            .max(right.matches('0').count())
-            .max(usize::from(
-                !right.is_empty() && !left.contains('0') && s == "0",
-            ));
-        if len > 0 {
-            if !left.contains('0') && s == "0" {
-                s.clear()
+        for d in digits[..end].iter_mut().rev() {
+            if *d != b'9' {
+                *d += 1;
+                break;
             }
-            s.push('.');
-            s.push_str(&frac[..len])
+            *d = b'0';
         }
-        s
-    };
-    body.insert_str(0, &p[..start]);
-    body.push_str(&p[end..]);
-    if n.is_sign_negative() && negative.is_none() {
-        body.insert(0, '-')
+        if digits[..end].iter().all(|&b| b == b'0') {
+            return (format!("1{}", "0".repeat(point)), "0".repeat(places));
+        }
     }
-    Ok(body)
+    digits.resize(end, b'0');
+    let s = String::from_utf8(digits).unwrap();
+    let whole = s[..point].trim_start_matches('0');
+    (
+        if whole.is_empty() {
+            "0".into()
+        } else {
+            whole.into()
+        },
+        s[point..].into(),
+    )
 }
-fn calendar(kind: &str, value: &Atomic, p: &str, ctx: &DynamicContext<'_>) -> Result<String> {
-    let invalid = (FOFD1340, "invalid date/time picture");
+fn number(value: Option<&Atomic>, picture: &str) -> Result<String> {
+    let raw = match value.map(Atomic::primitive) {
+        None => "NaN".into(),
+        // Shortest round-tripping strings can have just one significant
+        // digit for subnormals. Preserve at least two in that case.
+        Some(Atomic::Double(d)) if d.is_subnormal() => {
+            let s = d.to_string();
+            if s.trim_start_matches(['-', '0', '.']).len() == 1 {
+                let places = 1 - d.abs().log10().floor() as i32;
+                format!("{d:.prec$}", prec = places as usize)
+            } else {
+                s
+            }
+        }
+        Some(Atomic::Double(d)) => d.to_string(),
+        Some(v) => v.string_value(),
+    };
+    let negative = raw.starts_with('-');
+    let raw = raw.trim_start_matches('-');
+    let (positive, neg) = picture
+        .split_once(';')
+        .map_or((picture, None), |(a, b)| (a, Some(b)));
+    if neg.is_some_and(|p| p.contains(';')) {
+        return Err(INVALID);
+    }
+    let mut result = String::new();
+    for (i, p) in std::iter::once(positive).chain(neg).enumerate() {
+        let active = |c: char| c.is_ascii_digit() || matches!(c, '#' | '.' | ',');
+        let start = p.find(active).ok_or(INVALID)?;
+        let end = p.rfind(active).unwrap() + 1;
+        let pattern = p[start..end].replace(['1', '2', '3', '4', '5', '6', '7', '8', '9'], "0");
+        let (mantissa, exponent) = pattern.split_once('e').unwrap_or((&pattern, ""));
+        let (left, right) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let scale = if p.contains('%') {
+            2
+        } else if p.contains('‰') {
+            3
+        } else {
+            0
+        };
+        if !mantissa.contains(['0', '#'])
+            || !mantissa.chars().all(active)
+            || right.contains('.')
+            || right.starts_with(',')
+            || right.ends_with(',')
+            || left.ends_with(',')
+            || mantissa.contains(",,")
+            || left.replace(',', "").contains("0#")
+            || right.replace(',', "").contains("#0")
+            || p.matches(['%', '‰']).count() > 1
+            || !exponent.is_empty() && (scale != 0 || !exponent.chars().all(|c| c == '0'))
+        {
+            return Err(INVALID);
+        }
+        if (negative && neg.is_some()) != (i == 1) || raw == "NaN" {
+            continue;
+        }
+        let scaled;
+        let (raw, scale) = if let Some(Atomic::Double(d)) = value.map(Atomic::primitive)
+            && scale != 0
+        {
+            scaled = (d.abs() * 10f64.powi(scale)).to_string();
+            (scaled.as_str(), 0)
+        } else {
+            (raw, scale)
+        };
+        let mut body = String::new();
+        if raw == "inf" {
+            body.push_str("Infinity")
+        } else {
+            let min = left.matches('0').count();
+            let mut places = right.replace(',', "").len();
+            let mut mandatory = right.matches('0').count();
+            if min == 0
+                && mandatory == 0
+                && (left.is_empty() || !exponent.is_empty() && places == 0)
+            {
+                places = places.max(1);
+                mandatory = 1
+            }
+            let exp = if exponent.is_empty() {
+                0
+            } else {
+                raw.bytes()
+                    .filter(|&b| b != b'.')
+                    .position(|b| b != b'0')
+                    .map_or(0, |first| {
+                        raw.find('.').unwrap_or(raw.len()) as i32 - first as i32 - min as i32
+                    })
+            };
+            let (whole, frac) = rounded(raw, scale - exp, places);
+            if whole == "0" && min == 0 && places > 0 && exponent.is_empty() {
+                mandatory = mandatory.max(1)
+            }
+            let len = frac.trim_end_matches('0').len().max(mandatory);
+            if whole != "0" || min > 0 || !left.is_empty() && (len == 0 || !exponent.is_empty()) {
+                body = digits(&whole, left.trim_start_matches(','))?;
+                if left.starts_with(',') && !left[1..].contains(',') && whole.len() > left.len() - 1
+                {
+                    body = digits(&whole, &format!("#{}", left))?
+                }
+            }
+            if len > 0 {
+                body.push('.');
+                let mut j = 0;
+                for c in right.chars().chain(std::iter::repeat('0')) {
+                    if j >= len {
+                        break;
+                    }
+                    if c == ',' {
+                        body.push(c)
+                    } else {
+                        body.push(frac.as_bytes()[j] as char);
+                        j += 1
+                    }
+                }
+            }
+            if !exponent.is_empty() {
+                body.push('e');
+                if exp < 0 {
+                    body.push('-')
+                }
+                body.push_str(&format!(
+                    "{:0width$}",
+                    exp.unsigned_abs(),
+                    width = exponent.len()
+                ));
+            }
+        }
+        result = format!(
+            "{}{}{}{}",
+            if negative && neg.is_none() { "-" } else { "" },
+            &p[..start],
+            body,
+            &p[end..]
+        );
+    }
+    Ok(if raw == "NaN" { "NaN".into() } else { result })
+}
+fn width(s: &str) -> Result<Option<usize>> {
+    if s == "*" {
+        return Ok(None);
+    }
+    s.parse()
+        .ok()
+        .filter(|n| (1..=1_000_000).contains(n))
+        .map(Some)
+        .ok_or(BAD_DATE)
+}
+fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str) -> Result<String> {
+    use chrono::Datelike;
+    use rust_decimal::prelude::ToPrimitive;
+    let Atomic::Schema(v) = value else {
+        return Err(TYPE);
+    };
+    let (year, cal) = schema::temporal::Calendar::for_picture(v).map_err(|_| BAD_DATE)?;
+    let day = cal.day;
+    let time = cal.seconds.to_i64().ok_or(TYPE)?;
+    let invalid = BAD_DATE;
     let mut out = String::new();
     let mut chars = p.chars().peekable();
     while let Some(c) = chars.next() {
@@ -184,70 +381,195 @@ fn calendar(kind: &str, value: &Atomic, p: &str, ctx: &DynamicContext<'_>) -> Re
             }
         }
         let tag = marker.chars().next().ok_or(invalid)?;
-        let part = match tag {
-            'Y' => "year",
-            'M' => "month",
-            'D' => "day",
-            'H' | 'h' | 'P' => "hours",
-            'm' => "minutes",
-            's' => "seconds",
-            'F' | 'W' | 'w' | 'd' | 'f' | 'Z' | 'z' | 'C' | 'E' => return Err(OTHER),
-            _ => return Err(invalid),
-        };
-        if kind == "format-date" && !matches!(tag, 'Y' | 'M' | 'D')
-            || kind == "format-time" && matches!(tag, 'Y' | 'M' | 'D')
+        let date = matches!(tag, 'Y' | 'M' | 'D' | 'F' | 'W' | 'w' | 'd' | 'E');
+        if kind == "format-date" && matches!(tag, 'H' | 'h' | 'P' | 'm' | 's' | 'f')
+            || kind == "format-time" && date
         {
             return Err((FOFD1350, "absent calendar component"));
         }
-        let component = schema::temporal::component(part, Some(value), None, ctx)
-            .map_err(|c| (c, "invalid component"))?
-            .ok_or(TYPE)?;
-        let mut n = double(&component)? as i64;
-        let picture = &marker[1..];
-        if tag == 'P' {
-            out.push_str(if n < 12 { "am" } else { "pm" });
-            continue;
-        }
-        if tag == 'h' {
-            n = (n + 11) % 12 + 1
-        }
-        if tag == 'M' && matches!(picture, "N" | "n" | "Nn") {
-            let m = [
-                "January",
-                "February",
-                "March",
-                "April",
-                "May",
-                "June",
-                "July",
-                "August",
-                "September",
-                "October",
-                "November",
-                "December",
-            ][n as usize - 1];
-            out.push_str(&match picture {
-                "N" => m.to_uppercase(),
-                "n" => m.to_lowercase(),
-                _ => m.into(),
-            });
-            continue;
-        }
-        if tag == 'Y' {
-            n = n.abs();
-            if picture.len() >= 2
-                && picture.len() < 10
-                && picture.bytes().all(|x| x.is_ascii_digit())
-            {
-                n %= 10i64.pow(picture.len() as u32)
+        let (pic, lo, hi) = match marker[tag.len_utf8()..].rsplit_once(',') {
+            Some((pic, w)) => {
+                let (a, b) = w.split_once('-').unwrap_or((w, "*"));
+                let (lo, hi) = (width(a)?.unwrap_or(1), width(b)?);
+                if hi.is_some_and(|h| h < lo) {
+                    return Err(invalid);
+                }
+                (pic, lo, hi)
             }
-        }
-        let pic = match picture {
-            "" if matches!(tag, 'm' | 's') => "01",
-            "" => "1",
-            _ => picture,
+            None => (&marker[tag.len_utf8()..], 1, None),
         };
-        out.push_str(&integer_picture(n, pic)?)
+        let mut n = match tag {
+            'Y' => i64::from(year).abs(),
+            'M' => day.month().into(),
+            'D' => day.day().into(),
+            'd' => day.ordinal().into(),
+            'W' => day.iso_week().week().into(),
+            'w' => {
+                // The Thursday determines the month to which an ISO week belongs.
+                let thursday = day
+                    .checked_add_signed(chrono::TimeDelta::days(
+                        4 - i64::from(day.weekday().number_from_monday()),
+                    ))
+                    .ok_or(invalid)?;
+                (thursday.day0() / 7 + 1).into()
+            }
+            'F' => day.weekday().number_from_monday().into(),
+            'H' => time / 3600,
+            'h' => (time / 3600 + 11) % 12 + 1,
+            'm' => time / 60 % 60,
+            's' => time % 60,
+            'P' | 'C' | 'E' | 'f' | 'Z' | 'z' => 0,
+            _ => return Err(invalid),
+        };
+        let pic = match pic {
+            "" => match tag {
+                'm' | 's' => "01",
+                'F' => "Nn",
+                'P' => "n",
+                'Z' | 'z' => "01:01",
+                _ => "1",
+            },
+            _ => pic,
+        };
+        if matches!(tag, 'Z' | 'z') {
+            if cal.zone.is_empty() {
+                if pic == "Z" {
+                    out.push('J')
+                }
+                continue;
+            }
+            let zone = if cal.zone == "Z" { "+00:00" } else { cal.zone };
+            if zone == "+00:00" && pic.ends_with('t') {
+                out.push('Z');
+                continue;
+            }
+            if tag == 'z' {
+                out.push_str("GMT")
+            }
+            if pic == "Z" && &zone[4..] == "00" {
+                let h = zone[..3].parse::<i32>().map_err(|_| invalid)?;
+                if (-12..=12).contains(&h) {
+                    out.push(b"YXWVUTSRQPONZABCDEFGHIKLM"[(h + 12) as usize] as char);
+                    continue;
+                }
+            }
+            let pic = pic.trim_end_matches('t');
+            out.push_str(&zone[..1]);
+            let count = pic.chars().filter(|&c| zero(c).is_some()).count();
+            let mut body = String::from(if matches!(count, 1 | 3) && zone.as_bytes()[1] == b'0' {
+                &zone[2..3]
+            } else {
+                &zone[1..3]
+            });
+            if count > 2 || count == 0 || &zone[4..] != "00" {
+                if count < 3 {
+                    body.push(':')
+                } else if let Some(separator) = pic.chars().find(|&c| zero(c).is_none()) {
+                    body.push(separator)
+                }
+                body.push_str(&zone[4..])
+            }
+            let z = pic.chars().find_map(zero).unwrap_or(48);
+            for c in body.chars() {
+                out.push(
+                    c.to_digit(10)
+                        .and_then(|d| char::from_u32(z + d))
+                        .unwrap_or(c),
+                )
+            }
+            continue;
+        }
+        let fields = pic
+            .chars()
+            .filter(|&c| zero(c).is_some() || c == '#')
+            .count();
+        if tag == 'f' {
+            if pic
+                .split_once('#')
+                .is_some_and(|(_, s)| s.chars().any(|c| zero(c).is_some()))
+                || pic
+                    .chars()
+                    .filter_map(zero)
+                    .any(|z| Some(z) != pic.chars().find_map(zero))
+            {
+                return Err(invalid);
+            }
+            let seconds = cal.seconds.normalize().to_string();
+            let fraction = seconds.split_once('.').map_or("", |(_, s)| s);
+            let min = (fields - pic.matches('#').count()).max(lo);
+            let max = hi
+                .unwrap_or(if fields > 1 { fields } else { usize::MAX })
+                .max(min);
+            let s = format!(
+                "{:0<min$}",
+                fraction[..fraction.len().min(max)].trim_end_matches('0')
+            );
+            let zero = pic.chars().find_map(zero).unwrap_or(48);
+            let mut chars = s.bytes().peekable();
+            for c in pic.chars().chain(std::iter::repeat('0')) {
+                if chars.peek().is_none() {
+                    break;
+                }
+                if c == '#' || self::zero(c).is_some() {
+                    out.push(char::from_u32(zero + u32::from(chars.next().unwrap() - 48)).unwrap())
+                } else if !c.is_alphanumeric() {
+                    out.push(c)
+                }
+            }
+            continue;
+        }
+        if matches!(tag, 'P' | 'C' | 'E')
+            || matches!(tag, 'M' | 'F') && matches!(pic, "N" | "n" | "Nn")
+        {
+            let name = match tag {
+                'M' => crate::query::icu::date_name(lang, true, day.month0()).ok_or(OTHER)?,
+                'F' => {
+                    crate::query::icu::date_name(lang, false, day.weekday().number_from_sunday())
+                        .ok_or(OTHER)?
+                }
+                'C' => "Gregorian".into(),
+                'E' => if year > 0 { "AD" } else { "BC" }.into(),
+                _ => if time < 43200 { "Am" } else { "Pm" }.into(),
+            };
+            let name = match pic {
+                "N" => name.to_uppercase(),
+                "n" => name.to_lowercase(),
+                _ => name,
+            };
+            let limit = if tag == 'F'
+                && lang.starts_with("en")
+                && lo <= 3
+                && hi.is_some_and(|h| (3..=5).contains(&h))
+            {
+                3
+            } else {
+                hi.unwrap_or(usize::MAX)
+            };
+            let name: String = name.chars().take(limit).collect();
+            out.push_str(&format!("{name:lo$}"));
+            continue;
+        }
+        if tag == 'Y'
+            && let Some(max) = hi.or_else(|| (fields >= 2).then_some(fields))
+            && max < 10
+        {
+            n %= 10i64.pow(max as u32)
+        }
+        let (pic, ordinal) = pic.strip_suffix('o').map_or((pic, false), |p| (p, true));
+        let s = if fields > 0 && !ordinal {
+            digits(&format!("{n:0>lo$}"), pic)
+        } else {
+            integer_picture(
+                n,
+                &format!("{pic}{}", if ordinal { ";o" } else { "" }),
+                lang,
+            )
+        }
+        .map_err(|_| invalid)?;
+        if s.is_empty() {
+            return Err(invalid);
+        }
+        out.push_str(&format!("{s:lo$}"))
     }
     Ok(out)
 }
@@ -255,39 +577,36 @@ pub(super) fn call<'a>(
     name: &str,
     input: Sequence<'a>,
     args: Vec<Sequence<'a>>,
-    ctx: &DynamicContext<'a>,
+    _ctx: &DynamicContext<'a>,
 ) -> Result<Sequence<'a>> {
     let p = strings::string(&args[0])?;
-    if let Some(lang) = args.get(1)
-        && !lang.is_empty()
-    {
-        if name == "format-number" {
-            return Err((FODF1280, "unknown decimal format"));
-        }
-        if !strings::string(lang)?.starts_with("en") {
-            return Err(OTHER);
-        }
+    let lang = args
+        .get(1)
+        .filter(|a| !a.is_empty())
+        .map(|a| strings::string(a))
+        .transpose()?;
+    if name == "format-number" && lang.is_some() {
+        return Err((FODF1280, "unknown decimal format"));
     }
-    if args.iter().skip(2).any(|v| !v.is_empty()) {
-        return Err(OTHER);
-    }
+    let lang = lang.as_deref().unwrap_or("en");
     let value = single(&input)?;
     let s = match name {
-        "format-number" => number(
-            value
-                .as_ref()
-                .map(|a| double(a.primitive()))
-                .transpose()?
-                .unwrap_or(f64::NAN),
-            &p,
-        )?,
+        "format-number" => number(value.as_ref(), &p)?,
         "format-integer" if input.is_empty() => String::new(),
-        "format-integer" => integer_picture(integer(&input)?, &p)?,
+        "format-integer" => integer_picture(integer(&input)?, &p, lang)?,
         _ => {
-            if let Some(v) = value {
-                calendar(name, &v, &p, ctx)?
-            } else {
-                return Ok(vec![]);
+            let Some(v) = value else { return Ok(vec![]) };
+            let calendar_name = args
+                .get(2)
+                .map(|a| strings::string(a))
+                .transpose()?
+                .unwrap_or_default();
+            let calendar_name = calendar_name.strip_prefix("Q{}").unwrap_or(&calendar_name);
+            let text = calendar(name, &v, &p, lang)?;
+            match calendar_name {
+                "" | "AD" | "ISO" => text,
+                s if s.starts_with("Q{") && s.contains('}') => format!("[Calendar: AD]{text}"),
+                _ => return Err((FOFD1340, "unknown calendar")),
             }
         }
     };

@@ -48,6 +48,16 @@ impl Set<'_> {
             return Err(skip("update sequence"));
         }
         let mut sc = StaticContext::default();
+        // A deterministic, hierarchical URI for inline catalog expressions.
+        // Only suite-local text files and explicit bindings are accessible.
+        let default_base = format!(
+            "https://suite.invalid/{}/",
+            self.dir
+                .strip_prefix(self.root)
+                .unwrap_or(self.dir)
+                .display()
+        );
+        let mut base = Some(default_base.as_str());
         for (prefix, uri) in [
             ("xs", "http://www.w3.org/2001/XMLSchema"),
             ("xsi", "http://www.w3.org/2001/XMLSchema-instance"),
@@ -61,6 +71,17 @@ impl Set<'_> {
 
         let mut docs = Vec::new();
         let mut ctx = DynamicContext::default();
+        let root = self.root.to_owned();
+        ctx.set_text_resolver(move |uri| {
+            use yax_db::query::ErrorCode::{FOUT1170, FOUT1190};
+            let relative = uri.strip_prefix("https://suite.invalid/").ok_or(FOUT1170)?;
+            let file = root.join(relative).canonicalize().map_err(|_| FOUT1170)?;
+            if !file.starts_with(&root) || !file.is_file() {
+                return Err(FOUT1170);
+            }
+            let bytes = fs::read(file).map_err(|_| FOUT1170)?;
+            String::from_utf8(bytes).map_err(|_| FOUT1190)
+        });
         if let Some(env) = case.child("environment") {
             let (env, dir) = if let Some(id) = env.attr("ref") {
                 if let Some(local) = self.set.named("environment").find(|e| e.get("name") == id) {
@@ -77,6 +98,19 @@ impl Set<'_> {
             } else {
                 (env, self.dir)
             };
+            if let Some(entry) = env.child("static-base-uri") {
+                base = Some(entry.get("uri")).filter(|u| *u != "UNDEFINED");
+            }
+            let resolve = |uri: &str| -> String {
+                use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
+                if let Some(b) = base.and_then(|b| IriAbsoluteStr::new(b).ok())
+                    && let Ok(r) = IriReferenceStr::new(uri)
+                    && r.to_iri().is_err()
+                {
+                    return r.resolve_against(b).to_string();
+                }
+                uri.into()
+            };
             for entry in &env.children {
                 match entry.name.as_str() {
                     "collation" => {
@@ -88,9 +122,34 @@ impl Set<'_> {
                         }
                         .map_err(|_| skip(format!("unknown environment collation {uri}")))?;
                     }
-                    "static-base-uri" if entry.get("uri") != "UNDEFINED" => sc
-                        .set_base_uri(entry.get("uri"))
-                        .map_err(|_| skip("invalid static base URI"))?,
+                    "static-base-uri" => (),
+                    // Self-contained atomic parameters can be evaluated before
+                    // binding source documents or setting the focus.
+                    "param"
+                        if entry.get("as").starts_with("xs:")
+                            && !entry.get("name").contains(':')
+                            && entry
+                                .get("select")
+                                .starts_with(&format!("{}(", entry.get("as"))) =>
+                    {
+                        let values = sc
+                            .compile(Language::XPath, entry.get("select"))
+                            .and_then(|q| q.evaluate(&ctx))
+                            .map_err(|_| skip("unsupported atomic parameter"))?;
+                        let [Item::Atomic(value)] = values.as_slice() else {
+                            return Err(skip("non-atomic parameter"));
+                        };
+                        if Some(value.type_name()) != entry.get("as").strip_prefix("xs:") {
+                            return Err(skip("parameter type"));
+                        }
+                        ctx.bind(
+                            QName {
+                                uri: String::new(),
+                                local: entry.get("name").into(),
+                            },
+                            values,
+                        );
+                    }
                     "resource"
                         if matches!(
                             entry.get("encoding").to_ascii_lowercase().as_str(),
@@ -98,7 +157,10 @@ impl Set<'_> {
                         ) =>
                     {
                         let text = read(dir, entry.get("file"), self.root)?;
-                        ctx.bind_text(entry.attr("uri").unwrap_or(entry.get("file")), text);
+                        ctx.bind_text(
+                            resolve(entry.attr("uri").unwrap_or(entry.get("file"))),
+                            text,
+                        );
                     }
                     "collection" => {
                         let mut uris = vec![];
@@ -106,17 +168,24 @@ impl Set<'_> {
                             if !matches!(source.get("validation"), "" | "skip") {
                                 return Err(skip("collection validation"));
                             }
-                            let uri = source.attr("uri").unwrap_or(source.get("file"));
+                            let uri = resolve(source.attr("uri").unwrap_or(source.get("file")));
                             let xml = read(dir, source.get("file"), self.root)?;
                             docs.push((
                                 "",
-                                uri,
+                                uri.clone(),
                                 Document::from_xml(&xml)
                                     .map_err(|_| skip("unsupported collection document"))?,
                             ));
                             uris.push(uri.to_owned());
                         }
-                        ctx.bind_collection(entry.get("uri"), uris);
+                        ctx.bind_collection(
+                            if entry.get("uri").is_empty() {
+                                String::new()
+                            } else {
+                                resolve(entry.get("uri"))
+                            },
+                            uris,
+                        );
                     }
                     "namespace" => sc.namespace(entry.get("prefix"), entry.get("uri")),
                     "description" | "created" | "modified" => {}
@@ -128,14 +197,22 @@ impl Set<'_> {
                         let xml = read(dir, entry.get("file"), self.root)?;
                         let doc = Document::from_xml(&xml)
                             .map_err(|_| skip("unsupported source document"))?;
-                        docs.push((role, entry.attr("uri").unwrap_or(entry.get("file")), doc));
+                        docs.push((
+                            role,
+                            resolve(entry.attr("uri").unwrap_or(entry.get("file"))),
+                            doc,
+                        ));
                     }
                     other => return Err(skip(format!("environment {other}"))),
                 }
             }
         }
+        if let Some(uri) = base {
+            sc.set_base_uri(uri)
+                .map_err(|_| skip("invalid static base URI"))?
+        }
         for (role, uri, doc) in &docs {
-            ctx.bind_document(*uri, doc);
+            ctx.bind_document(uri, doc);
             if role.is_empty() {
                 continue;
             }
@@ -241,6 +318,13 @@ mod tests {
         }
         .run(&case)
     }
+    #[test]
+    fn atomic_environment_parameter_and_base_uri() {
+        outcome(r#"<environment><param name="d" as="xs:date" select="xs:date('2024-03-09')"/><static-base-uri uri="https://example.org/a/b"/></environment>
+            <test>resolve-uri('../' || format-date($d,'[Y]'))</test>
+            <result><assert-string-value>https://example.org/2024</assert-string-value></result>"#).unwrap();
+    }
+
     #[test]
     fn typed_assertions_and_compounds() {
         outcome("<test>(1,2)</test><result><all-of><assert-type>xs:integer+</assert-type><assert-deep-eq>(1,2)</assert-deep-eq><assert-count>2</assert-count></all-of></result>").unwrap();

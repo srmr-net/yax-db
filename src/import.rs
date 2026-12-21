@@ -87,7 +87,7 @@ fn start(
     tag: &BytesStart<'_>,
 ) -> Result<(), ImportError> {
     let element_uri = uri(ns.resolve_element(tag.name()).0)?;
-    builder.start_element(name(tag.name(), &element_uri)?)?;
+    let pre = builder.start_element(name(tag.name(), &element_uri)?)?;
     let mut seen = HashSet::new();
     for attr in tag.attributes() {
         let attr = attr.map_err(quick_xml::Error::from)?;
@@ -102,6 +102,7 @@ fn start(
             {
                 return Err(Invalid("invalid namespace declaration"));
             }
+            builder.declare(pre, attr.key.0.strip_prefix("xmlns:").unwrap_or(""), &value)?;
             continue;
         }
         let attr_uri = uri(ns.resolve_attribute(attr.key).0)?;

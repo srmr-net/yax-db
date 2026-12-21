@@ -117,12 +117,13 @@ pub(super) fn aggregate(
     name: &str,
     items: &[Item<'_>],
     args: &[Sequence<'_>],
-    tz: i16,
+    ctx: &DynamicContext<'_>,
     default: &Collation,
 ) -> Result<Option<Atomic>> {
+    let tz = ctx.implicit_timezone;
     let select = matches!(name, "min" | "max");
     let collation = if select {
-        resolve_collation(args.first(), default)?
+        resolve_collation(args.first(), default, ctx)?
     } else {
         Collation::Codepoint
     };

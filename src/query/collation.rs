@@ -1,9 +1,6 @@
 //! XPath collation URIs, ordering and searches in the original UTF-8 text.
+use super::icu::Collator;
 use super::{ErrorCode, ErrorCode::FOCH0002};
-use icu_collator::{
-    AlternateHandling, BackwardSecondLevel, CaseFirst, CaseLevel, Collator, CollatorOptions,
-    MaxVariable, Numeric, Strength,
-};
 use icu_locid::Locale;
 use icu_properties::{GeneralCategory, maps};
 use percent_encoding::percent_decode_str;
@@ -46,6 +43,10 @@ impl Collation {
             Self::Locale(order) => &order.uri,
         }
     }
+    pub(super) fn resolve_at(uri: &str, base: Option<&str>) -> Result<Self, ErrorCode> {
+        let uri = super::functions::resolve_uri(uri, base).map_err(|_| FOCH0002)?;
+        Self::resolve(&uri)
+    }
     pub(super) fn resolve(uri: &str) -> Result<Self, ErrorCode> {
         match uri {
             CODEPOINT => Ok(Self::Codepoint),
@@ -80,6 +81,12 @@ impl Collation {
         match self {
             Self::Locale(order) => order.collator.compare(a, b),
             _ => self.key(a).cmp(&self.key(b)),
+        }
+    }
+    pub(super) fn sort_key(&self, s: &str) -> Vec<u8> {
+        match self {
+            Self::Locale(order) => order.collator.key(s),
+            _ => self.key(s).as_bytes().to_vec(),
         }
     }
     pub(super) fn key<'s>(&self, s: &'s str) -> Cow<'s, str> {
@@ -146,7 +153,7 @@ impl LocaleOrder {
             _ => return Err(FOCH0002),
         };
         let mut locale = Locale::default();
-        let mut options = CollatorOptions::new();
+        let mut options = Vec::new();
         let mut blanked = false;
         for (key, value) in params {
             match (key.as_str(), value.as_str()) {
@@ -155,36 +162,30 @@ impl LocaleOrder {
                     Err(_) if fallback => (),
                     Err(_) => return Err(FOCH0002),
                 },
-                ("strength", "primary" | "1") => options.strength = Some(Strength::Primary),
-                ("strength", "secondary" | "2") => options.strength = Some(Strength::Secondary),
-                ("strength", "tertiary" | "3") => options.strength = Some(Strength::Tertiary),
-                ("strength", "quaternary" | "4") => options.strength = Some(Strength::Quaternary),
-                ("strength", "identical" | "5") => options.strength = Some(Strength::Identical),
-                ("caseFirst", "upper") => options.case_first = Some(CaseFirst::UpperFirst),
-                ("caseFirst", "lower") => options.case_first = Some(CaseFirst::LowerFirst),
-                ("caseFirst", "off") => options.case_first = Some(CaseFirst::Off),
-                ("caseLevel", "yes") => options.case_level = Some(CaseLevel::On),
-                ("caseLevel", "no") => options.case_level = Some(CaseLevel::Off),
-                ("numeric", "yes") => options.numeric = Some(Numeric::On),
-                ("numeric", "no") => options.numeric = Some(Numeric::Off),
-                ("backwards", "yes") => {
-                    options.backward_second_level = Some(BackwardSecondLevel::On)
+                ("alternate", "blanked") => {
+                    blanked = true;
+                    options.push(("ka", "shifted"));
                 }
-                ("backwards", "no") => {
-                    options.backward_second_level = Some(BackwardSecondLevel::Off)
-                }
-                ("alternate", "non-ignorable") => {
-                    options.alternate_handling = Some(AlternateHandling::NonIgnorable)
-                }
-                ("alternate", "shifted" | "blanked") => {
-                    blanked = value == "blanked";
-                    options.alternate_handling = Some(AlternateHandling::Shifted);
-                }
-                ("maxVariable", "space") => options.max_variable = Some(MaxVariable::Space),
-                ("maxVariable", "punct") => options.max_variable = Some(MaxVariable::Punctuation),
-                ("maxVariable", "symbol") => options.max_variable = Some(MaxVariable::Symbol),
-                ("maxVariable", "currency") => options.max_variable = Some(MaxVariable::Currency),
-                // ICU4X already handles canonical equivalence.
+                ("strength", "primary" | "1") => options.push(("ks", "level1")),
+                ("strength", "secondary" | "2") => options.push(("ks", "level2")),
+                ("strength", "tertiary" | "3") => options.push(("ks", "level3")),
+                ("strength", "quaternary" | "4") => options.push(("ks", "level4")),
+                ("strength", "identical" | "5") => options.push(("ks", "identic")),
+                ("caseFirst", "upper") => options.push(("kf", "upper")),
+                ("caseFirst", "lower") => options.push(("kf", "lower")),
+                ("caseFirst", "off") => options.push(("kf", "false")),
+                ("caseLevel", "yes") => options.push(("kc", "true")),
+                ("caseLevel", "no") => options.push(("kc", "false")),
+                ("numeric", "yes") => options.push(("kn", "true")),
+                ("numeric", "no") => options.push(("kn", "false")),
+                ("backwards", "yes") => options.push(("kb", "true")),
+                ("backwards", "no") => options.push(("kb", "false")),
+                ("alternate", "non-ignorable") => options.push(("ka", "noignore")),
+                ("alternate", "shifted") => options.push(("ka", "shifted")),
+                ("maxVariable", "space") => options.push(("kv", "space")),
+                ("maxVariable", "punct") => options.push(("kv", "punct")),
+                ("maxVariable", "symbol") => options.push(("kv", "symbol")),
+                ("maxVariable", "currency") => options.push(("kv", "currency")),
                 ("normalization", "yes" | "no") => (),
                 _ if fallback => (),
                 _ => return Err(FOCH0002),
@@ -192,11 +193,19 @@ impl LocaleOrder {
         }
         // Blanked variables have no quaternary weight. Identical strength
         // still distinguishes strings that differ after decomposition.
-        if blanked && options.strength == Some(Strength::Quaternary) {
-            options.strength = Some(Strength::Tertiary);
+        for (key, value) in options {
+            let value = if blanked && value == "level4" {
+                "level3"
+            } else {
+                value
+            };
+            locale
+                .extensions
+                .unicode
+                .keywords
+                .set(key.parse().unwrap(), value.parse().unwrap());
         }
-        let data_locale = icu_provider::DataLocale::from(locale);
-        let collator = Collator::try_new(&data_locale, options).map_err(|_| FOCH0002)?;
+        let collator = Collator::new(&locale.to_string()).ok_or(FOCH0002)?;
         Ok(Self {
             uri: uri.into(),
             collator,
@@ -209,7 +218,7 @@ impl LocaleOrder {
             return Some(0..0);
         }
         // Never cut a combining sequence or a numeric collation unit in two.
-        let numeric = self.collator.resolved_options().numeric == Numeric::On;
+        let numeric = self.collator.numeric;
         let mut boundaries = Vec::new();
         let mut prev_digit = false;
         for (offset, cluster) in source.grapheme_indices(true) {

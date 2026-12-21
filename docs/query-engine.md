@@ -208,12 +208,16 @@ map:merge(for $i in 1 to 5 return map:entry($i, $i * $i))?3
 Merging maps with integer keys builds a temporary hash index. A non-integer
 key switches the merge to XPath key comparison, including numeric promotion.
 
-Use `StaticContext::set_base_uri` before compilation. Resource functions
-only read explicit bindings on `DynamicContext`.
+Use `StaticContext::set_base_uri` before compilation. Relative references resolve against that URI. For `base-uri()`, the
+document URI takes precedence and nested `xml:base` values apply in ancestor
+order. Parsed XML and JSON-derived XML retain the creating query's base URI.
+No resource function performs implicit network or filesystem access.
 
 - Register snapshots with `bind_document` and lists of document URIs with
   `bind_collection`. Use an empty collection name for the default.
 - Register UTF-8 text with `bind_text` for `unparsed-text` and `json-doc`.
+  For unbound text URIs, `set_text_resolver` accepts a host callback.
+  The host controls access and supplies UTF-8 text or a standard error.
   Use `bind_environment_variable` to expose selected names and
   `set_trace_handler` to receive trace output.
 - Register precompiled exports with `bind_module`. The result of
@@ -224,8 +228,11 @@ only read explicit bindings on `DynamicContext`.
   one document under the `output` key. YAX-DB has no built-in XSLT compiler.
 
 `parse-xml-fragment` creates transient trees. Stored XML still requires
-one root element and DTD processing stays disabled. Serialization supports
-basic XML, text and JSON output. Object keys are compared after decoding
+one root element and DTD processing stays disabled. Serialization accepts a parameter map or a
+serialization-parameters element. Methods include XML, XHTML, HTML, text,
+JSON and adaptive. For example, `serialize((1,2), map{'item-separator':'|'})`
+returns `1|2`. Parameters control declarations, document types, indentation,
+CDATA, character maps, normalization and duplicate JSON names. Object keys are compared after decoding
 JSON escapes. Duplicate policies apply separately to each nested object.
 
 | Function | Default for `duplicates` | Other supported values |
@@ -237,9 +244,12 @@ For example, `parse-json('{"k":1,"k":2}', map{'duplicates':'use-last'})?k`
 returns 2. Rejecting a duplicate raises `FOJS0003`. Invalid policies raise
 `FOJS0005`. Liberal parsing and schema validation remain unsupported.
 
-Formatting covers common decimal pictures and English Gregorian date and
-time fields. ICU locale sort keys, full picture syntax, schema-derived
-IDREFs and unused namespace declarations remain limitations.
+Numeric pictures support grouping, decimal scaling, exponents, negative
+subpictures and half-even rounding. Integer pictures include Unicode decimal
+families, Roman and alphabetic forms, and ICU spellout. Gregorian date/time
+pictures include ISO week fields, localized names, fractional seconds and
+numeric or military time zones. Named decimal formats, geographic time
+zone conversion and schema-derived IDREFs remain pending.
 
 ### Map and array lookup
 
@@ -280,13 +290,15 @@ declare default collation "http://www.w3.org/2013/collation/UCA?lang=sv";
 'ä' gt 'z'
 ```
 
-[ICU4X](../src/query/collation.rs) supplies locale data and canonical
-equivalence. Separate options with semicolons. Supported settings include
+[ICU4C](../src/query/icu.rs) supplies locale comparison and binary sort
+keys through the same immutable collator. Compare `collation-key()` values
+only within one collation and ICU data version. Regenerate any cached keys
+after upgrades. Separate options with semicolons. Supported settings include
 `lang`, `strength`, `caseFirst`, `caseLevel`, `numeric`, `backwards`,
 `alternate` and `maxVariable`. Unknown options are ignored by default.
 Use `fallback=no` to reject unsupported settings such as `reorder` or
 `version` with `FOCH0002`. Unknown or duplicate XQuery default declarations
-raise `XQST0038`. Use absolute URIs.
+raise `XQST0038`. Relative collation URIs resolve against the static base URI.
 
 Searches compare grapheme-aligned slices of the original text and keep
 numeric runs intact in numeric mode. This approximates collation boundaries

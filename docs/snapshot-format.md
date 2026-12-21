@@ -16,7 +16,7 @@ All ranges are half-open. Sections follow each other without padding.
 | 28..44 | Database UUID in RFC byte order |
 | 44..52 | Generation (u64, at least 1) |
 | 52..60 | Next unallocated ID (u64) |
-| 60..64 | Four zero bytes |
+| 60..64 | Number of elements with local namespace declarations (u32) |
 
 ## Records
 
@@ -35,15 +35,26 @@ than 15 bytes use a u64 blob offset and u32 byte length in the payload.
 
 ## Names, prefixes, and blobs
 
-Strings in the first two sections use a u32 byte length followed by UTF-8.
+Strings in the first three sections use a u32 byte length followed by UTF-8.
 
 1. Each name stores URI and local name strings in ID order starting at 1.
    Nonempty URIs receive consecutive namespace IDs in first-seen order.
    Zero denotes no name or the empty namespace.
 2. Each prefix entry stores a u32 PRE followed by a nonempty prefix string.
    Entries are strictly increasing by PRE.
-3. External values are concatenated in preorder, without length prefixes,
+3. Each namespace group begins with the owning element PRE and a positive
+   declaration count (both u32), followed by pairs of prefix and URI strings.
+   Groups are ordered by increasing PRE. Writers sort prefixes within each
+   group. The empty prefix denotes the default namespace and an empty URI
+   clears it. Readers reject duplicate prefixes and conflicts with names on
+   the same tag. Declarations have no node IDs or attribute slots.
+4. External values are concatenated in preorder, without length prefixes,
    gaps, or trailing bytes.
+
+Earlier snapshots used zero for bytes 60..64 and remain readable. Their
+expanded names still supply bindings for used prefixes. Reimport the XML
+to recover discarded declarations. Older readers reject snapshots with
+nonzero declaration counts.
 
 ## Validation
 

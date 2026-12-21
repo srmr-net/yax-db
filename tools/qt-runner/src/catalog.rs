@@ -106,7 +106,12 @@ pub fn eligible(set: &Element, case: &Element, lang: Language) -> Check<()> {
             if matches == matches!(d.get("satisfied"), "false" | "0") {
                 return Err(("NA", format!("spec {value}")));
             }
-        } else if d.get("type") == "feature"
+        } else if matches!(
+            (d.get("type"), value),
+            ("default-language", "en")
+                | ("language", "en" | "de" | "fr" | "it")
+                | ("format-integer-sequence", "١")
+        ) || d.get("type") == "feature"
             && matches!(
                 value,
                 "simple-uca-fallback" | "advanced-uca-fallback" | "higherOrderFunctions"

@@ -78,13 +78,29 @@ fn duration_value(name: &str, n: Decimal) -> Cast<Atomic> {
     ))
 }
 
-struct Calendar<'a> {
-    day: NaiveDate,
-    seconds: Decimal,
-    zone: &'a str,
+pub(in crate::query) struct Calendar<'a> {
+    pub(in crate::query) day: NaiveDate,
+    pub(in crate::query) seconds: Decimal,
+    pub(in crate::query) zone: &'a str,
 }
 
 impl<'a> Calendar<'a> {
+    pub(in crate::query) fn for_picture(v: &'a SchemaValue) -> Cast<(i32, Self)> {
+        if kind(v) == "date" {
+            let (body, zone) = zone(&v.lexical)?;
+            let (year, day) = gregorian(body)?;
+            return Ok((
+                year,
+                Self {
+                    day,
+                    zone,
+                    seconds: Decimal::ZERO,
+                },
+            ));
+        }
+        let cal = Self::parse(v)?;
+        Ok((cal.day.year(), cal))
+    }
     fn parse(v: &'a SchemaValue) -> Cast<Self> {
         let (body, zone) = zone(&v.lexical)?;
         // Supply missing fields from the XML Schema reference date.

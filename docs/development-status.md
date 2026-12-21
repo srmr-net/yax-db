@@ -38,15 +38,19 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
   collections, UTF-8 text and environment variables explicitly on
   `DynamicContext`. The host supplies compiled module exports and stylesheet
   callbacks for [resource functions](query-engine.md#native-standard-library).
+- **Standard functions.** ICU4C supplies locale comparisons, sort keys,
+  spellout and date names. Install the [build dependencies](../README.md#build-requirements).
+  [Serialization](query-engine.md#native-standard-library) accepts maps and
+  XML parameters. Namespace declarations persist separately from node records.
 
 ## Known limitations
 
 - Integer-key merges use a temporary hash index. Ordinary map lookups and
   mixed-key merges still scan entries. Updates copy collection entries.
-- Formatting pictures, JSON options and serialization parameters have
-  partial coverage. ICU locale comparisons work, but `collation-key()`
-  cannot produce locale sort keys. Stored trees omit unused namespace
-  declarations. XML parsing disables DTDs.
+- Named decimal formats, place-based timezone conversion, schema-aware
+  serialization, complete HTML output rules and liberal JSON options
+  remain open. XML parsing disables DTDs. Existing snapshots need
+  reimport to recover namespace declarations discarded at import.
 - Sequences are materialized. Ranges stop at one million items, which
   blocks four QT4 folds over 100 million items. Integer and decimal
   precision are bounded. Calendar operations use Chrono's date range
@@ -66,8 +70,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 19,734 (87.78%) | 106 | 2,374 | 149 | 117 |
-| QT4 | 23,232 | 20,210 (86.99%) | 110 | 2,620 | 172 | 120 |
+| QT3 | 22,480 | 20,233 (90.00%) | 106 | 2,097 | 17 | 27 |
+| QT4 | 23,232 | 20,736 (89.26%) | 110 | 2,338 | 33 | 15 |
 
 All in-scope `prod-Lookup` and `prod-UnaryLookup` cases pass (133 in QT3,
 134 in QT4). The runner checks literal collections independently and
@@ -77,7 +81,7 @@ The collection sets pass 515 of 515 QT3 cases and 549 of 551 QT4 cases.
 Two QT4 cases use bare map constructors outside XPath 3.1.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 18,416 with no lost passes. A green
+1,318 passes. The checkpoint gained 18,915 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -85,8 +89,8 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Prioritize `fn:serialize` and `fn:format-number` (38 and 19 QT3
-   mismatches), then locale keys and namespace preservation.
+1. Extend JSON parsing options and exercise named decimal formats.
+   Keep external entity resolution disabled for untrusted XML.
 2. Extend [runner assertions](../tools/qt-runner/src/assertions.rs) for XML
    results. Keep schema-dependent environments separate from untyped tests.
 3. Review integer precision for ranges beyond `i64`. Twelve QT3 range
@@ -97,16 +101,18 @@ categories and suite revisions.
 
 ## Resume development
 
-The last workspace run passed 173 tests with two ignored.
+The last serial and parallel workspace runs each passed 183 tests with two ignored.
 `recovery_rejects_unexpected_temporary_entries` failed once during a parallel
-run and passed on serial and parallel reruns. The cause remains unknown.
+run. A later parallel run failed the temporary file cleanup assertion in
+`recovery_requires_valid_live_file_and_exclusive_access`. Both passed
+on serial and parallel reruns. The cause remains unknown.
 If it recurs, capture the failing assertion and compare with a serial run.
 
 Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test standard_library lookup
+cargo test --locked --test standard_library
 cargo test --workspace --locked
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings

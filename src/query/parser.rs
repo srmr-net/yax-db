@@ -144,7 +144,7 @@ pub(super) fn parse(
         }
         let offset = p.tokens[p.pos].start;
         let uri = p.string_literal(literal)?;
-        collation = Collation::resolve(&uri)
+        collation = Collation::resolve_at(&uri, context.base_uri.as_deref())
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
         p.expect(";")?;
         if p.declares_collation() {

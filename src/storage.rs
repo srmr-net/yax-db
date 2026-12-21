@@ -112,6 +112,7 @@ impl BlobStore {
 
 #[derive(Debug, Default)]
 struct Storage {
+    declarations: std::collections::BTreeMap<usize, std::collections::BTreeMap<String, String>>,
     names: NameDictionary,
     prefixes: HashMap<usize, Arc<str>>,
     blobs: BlobStore,
@@ -128,6 +129,14 @@ pub struct Document {
 impl Document {
     pub fn table(&self) -> &NodeTable {
         &self.table
+    }
+    pub(crate) fn declarations(&self, pre: usize) -> impl Iterator<Item = (&str, &str)> {
+        self.storage
+            .declarations
+            .get(&pre)
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
     }
     pub fn names(&self) -> &NameDictionary {
         &self.storage.names
@@ -173,6 +182,13 @@ pub struct DocumentBuilder {
     prefixes: std::collections::HashSet<Arc<str>>,
 }
 
+fn valid_declaration(prefix: &str, uri: &str) -> bool {
+    (prefix.is_empty() || (crate::import::ncname(prefix) && !uri.is_empty()))
+        && prefix != "xmlns"
+        && uri != "http://www.w3.org/2000/xmlns/"
+        && (prefix == "xml") == (uri == "http://www.w3.org/XML/1998/namespace")
+        && crate::import::valid_chars(uri).is_ok()
+}
 impl DocumentBuilder {
     pub(crate) fn fragment() -> Self {
         let mut builder = Self::default();
@@ -197,6 +213,25 @@ impl DocumentBuilder {
         }
     }
 
+    pub(crate) fn declare(
+        &mut self,
+        pre: usize,
+        prefix: &str,
+        uri: &str,
+    ) -> Result<(), BuildError> {
+        if !valid_declaration(prefix, uri)
+            || self
+                .storage
+                .declarations
+                .entry(pre)
+                .or_default()
+                .insert(prefix.into(), uri.into())
+                .is_some()
+        {
+            return Err(BuildError::InvalidName);
+        }
+        Ok(())
+    }
     pub fn start_element(&mut self, name: Name<'_>) -> Result<usize, BuildError> {
         let (id, ns) = self.intern(name)?;
         let pre = self.table.start_element(id, ns)?;

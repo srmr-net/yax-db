@@ -97,7 +97,7 @@ impl ConstructedTree {
 enum Tree<'a> {
     Borrowed(&'a Document),
     // A function result must outlive the evaluation that created it.
-    Generated(std::sync::Arc<Document>),
+    Generated(std::sync::Arc<Document>, Option<std::sync::Arc<str>>),
 }
 
 /// Identity is local to a particular live tree, even across identical snapshots.
@@ -126,9 +126,21 @@ impl<'a> Node<'a> {
     }
     pub(super) fn generated(doc: Document, pre: usize) -> Self {
         Self {
-            tree: Tree::Generated(std::sync::Arc::new(doc)),
+            tree: Tree::Generated(std::sync::Arc::new(doc), None),
             pre,
             stored: false,
+        }
+    }
+    pub(super) fn with_base(mut self, base: Option<std::sync::Arc<str>>) -> Self {
+        if let Tree::Generated(_, slot) = &mut self.tree {
+            *slot = base
+        }
+        self
+    }
+    pub(super) fn base(&self) -> Option<&str> {
+        match &self.tree {
+            Tree::Generated(_, base) => base.as_deref(),
+            _ => None,
         }
     }
     pub(super) fn order_key(&self) -> (*const Document, usize) {
@@ -150,13 +162,13 @@ impl<'a> Node<'a> {
     pub(super) fn borrowed(&self) -> Option<&'a Document> {
         match self.tree {
             Tree::Borrowed(doc) => Some(doc),
-            Tree::Generated(_) => None,
+            Tree::Generated(..) => None,
         }
     }
     pub(super) fn document(&self) -> &Document {
         match &self.tree {
             Tree::Borrowed(doc) => doc,
-            Tree::Generated(doc) => doc,
+            Tree::Generated(doc, _) => doc,
         }
     }
     pub(super) fn at(&self, pre: usize) -> Self {
