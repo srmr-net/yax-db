@@ -10,6 +10,13 @@ pub(super) struct Expr {
     pub kind: Kind,
 }
 #[derive(Debug)]
+pub(super) struct Inline {
+    pub params: Vec<(QName, Option<types::SequenceType>)>,
+    pub result: Option<types::SequenceType>,
+    pub body: Expr,
+}
+
+#[derive(Debug)]
 pub(super) enum Kind {
     Literal(Atomic),
     Context,
@@ -23,7 +30,8 @@ pub(super) enum Kind {
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     Reference(QName, usize),
-    Invoke(Box<Expr>, Vec<Expr>),
+    Inline(Arc<Inline>),
+    Invoke(Box<Expr>, Vec<Option<Expr>>),
     Call(String, Vec<Expr>),
     Type(types::Operator, Box<Expr>),
     Constructor(String, Box<Expr>),
@@ -416,19 +424,85 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn arguments(&mut self) -> Result<Vec<Expr>, Error> {
+    fn arguments(&mut self) -> Result<Vec<Option<Expr>>, Error> {
         self.expect("(")?;
         let mut args = vec![];
         if !self.take(")") {
-            args.push(self.single()?);
-            while self.take(",") {
-                args.push(self.single()?);
+            loop {
+                args.push(
+                    if self.peek() == "?" && (self.next_is(",") || self.next_is(")")) {
+                        self.pos += 1;
+                        None
+                    } else {
+                        Some(self.single()?)
+                    },
+                );
+                if !self.take(",") {
+                    break;
+                }
             }
             self.expect(")")?;
         }
         Ok(args)
     }
+
+    fn annotation(&mut self) -> Result<Option<types::SequenceType>, Error> {
+        if self.take("as") {
+            Ok(Some(self.sequence_type()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn inline(&mut self) -> Result<Kind, Error> {
+        self.pos += 2;
+        let mut params = Vec::new();
+        let mut names = std::collections::HashSet::new();
+        if !self.take(")") {
+            loop {
+                if !self.take("$") {
+                    return Err(self.coded(XPST0003, "expected function parameter"));
+                }
+                let offset = self.tokens[self.pos].start;
+                let name = self.name("")?;
+                if !names.insert(name.clone()) {
+                    return Err(Error::new(
+                        self.source,
+                        offset,
+                        XQST0039,
+                        "duplicate function parameter",
+                    ));
+                }
+                params.push((name, self.annotation()?));
+                if !self.take(",") {
+                    break;
+                }
+            }
+            self.expect(")")?;
+        }
+        let result = self.annotation()?;
+        if !self.take("{") {
+            return Err(self.coded(XPST0003, "expected function body"));
+        }
+        let body = if self.peek() == "}" {
+            Expr {
+                offset: self.tokens[self.pos].start,
+                kind: Kind::Sequence(vec![]),
+            }
+        } else {
+            self.sequence()?
+        };
+        self.expect("}")?;
+        Ok(Kind::Inline(Arc::new(Inline {
+            params,
+            result,
+            body,
+        })))
+    }
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if s == "function" && self.next_is("(") {
+            return self.inline();
+        }
         if s == "!" {
             return Err(self.coded(XPST0003, "simple map requires a left operand"));
         }
@@ -449,7 +523,7 @@ impl<'a> Parser<'a> {
         if self.take("$") {
             return Ok(Kind::Variable(self.name("")?));
         }
-        if matches!(s, "every" | "some") && self.next_is("$") {
+        if matches!(s, "let" | "every" | "some") && self.next_is("$") {
             self.pos += 1;
             let mut bindings = Vec::new();
             loop {
@@ -458,29 +532,25 @@ impl<'a> Parser<'a> {
                 }
                 self.expect("$")?;
                 let name = self.name("")?;
-                self.expect("in")?;
+                self.expect(if s == "let" { ":=" } else { "in" })?;
                 bindings.push((name, self.single()?));
                 if !self.take(",") {
                     break;
                 }
             }
-            self.expect("satisfies")?;
+            self.expect(if s == "let" { "return" } else { "satisfies" })?;
             let mut body = self.single()?;
             for (name, source) in bindings.into_iter().rev() {
                 body = Expr {
                     offset: source.offset,
-                    kind: Kind::Quantified(s == "every", name, Box::new(source), Box::new(body)),
+                    kind: if s == "let" {
+                        Kind::Let(name, Box::new(source), Box::new(body))
+                    } else {
+                        Kind::Quantified(s == "every", name, Box::new(source), Box::new(body))
+                    },
                 };
             }
             return Ok(body.kind);
-        }
-        if s == "let" && self.next_is("$") {
-            self.pos += 2;
-            let name = self.name("")?;
-            self.expect(":=")?;
-            let value = self.single()?;
-            self.expect("return")?;
-            return Ok(Kind::Let(name, Box::new(value), Box::new(self.single()?)));
         }
         if s.starts_with(['\'', '"']) {
             return Ok(Kind::Literal(Atomic::String(self.string_literal(s)?)));
@@ -550,8 +620,16 @@ impl<'a> Parser<'a> {
         {
             let start = self.tokens[self.pos].start;
             let name = self.name(FN)?;
-            let mut args = self.arguments()?;
+            let args = self.arguments()?;
             self.validate_function(&name, args.len(), start)?;
+            if args.iter().any(Option::is_none) {
+                let target = Expr {
+                    offset: start,
+                    kind: Kind::Reference(name, args.len()),
+                };
+                return Ok(Kind::Invoke(Box::new(target), args));
+            }
+            let mut args: Vec<_> = args.into_iter().flatten().collect();
             if name.uri == XS {
                 return Ok(Kind::Constructor(name.local, Box::new(args.remove(0))));
             }
@@ -572,7 +650,7 @@ impl<'a> Parser<'a> {
                 && self.take("/")
                 && steps.is_empty()
                 && matches!(start, Start::Root)
-                && matches!(self.peek(), "" | ")" | "," | "]" | "|" | "=")
+                && matches!(self.peek(), "" | ")" | "," | "]" | "}" | "|" | "=")
             {
                 break;
             }
@@ -663,7 +741,7 @@ impl<'a> Parser<'a> {
     }
 
     fn type_operator(&mut self, op: &str) -> Result<types::Operator, Error> {
-        use types::{Occurrence, Operator, SequenceType};
+        use types::Operator;
         let keyword = if op == "instance" { "of" } else { "as" };
         if !self.take(keyword) {
             return Err(self.coded(XPST0003, "expected type operator keyword"));
@@ -679,6 +757,16 @@ impl<'a> Parser<'a> {
                 test: op == "castable",
             });
         }
+        let target = self.sequence_type()?;
+        Ok(if op == "instance" {
+            Operator::Instance(target)
+        } else {
+            Operator::Treat(target)
+        })
+    }
+
+    fn sequence_type(&mut self) -> Result<types::SequenceType, Error> {
+        use types::{Occurrence, SequenceType};
         let target = if self.peek() == "empty-sequence" && self.next_is("(") {
             self.pos += 2;
             self.expect(")")?;
@@ -702,11 +790,7 @@ impl<'a> Parser<'a> {
             };
             SequenceType::Items(item, occurrence)
         };
-        Ok(if op == "instance" {
-            Operator::Instance(target)
-        } else {
-            Operator::Treat(target)
-        })
+        Ok(target)
     }
 
     fn item_type(&mut self) -> Result<types::ItemType, Error> {

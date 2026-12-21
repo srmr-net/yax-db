@@ -295,7 +295,10 @@ results with the existing Xee fallback.
 
 Named [function items](docs/query-engine.md#named-function-items) can be
 passed between queries. For example, `let $f := upper-case#1 return $f('xml')`
-returns `XML`. In Rust, handle `Item::Function` in exhaustive matches.
+returns `XML`. [Inline functions and partial application](docs/query-engine.md#inline-functions-and-partial-application)
+also work in both languages. For example, `let $f := concat('id-', ?) return $f(7)`
+returns `id-7`. Rust `FunctionItem::name()` now returns `Option<&QName>` to
+represent anonymous functions. Handle `Item::Function` in exhaustive matches.
 `Item::atomize()` now returns `Result<Atomic, ErrorCode>` because functions
 cannot be atomized.
 

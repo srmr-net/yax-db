@@ -202,7 +202,10 @@ impl Item<'_> {
     /// for display only. XPath fn:string raises FOTY0014 for functions.
     pub fn string_value(&self) -> String {
         match self {
-            Self::Function(f) => format!("Q{{{}}}{}#{}", f.name().uri, f.name().local, f.arity()),
+            Self::Function(f) => f.name().map_or_else(
+                || format!("(anonymous-function)#{}", f.arity()),
+                |n| format!("Q{{{}}}{}#{}", n.uri, n.local, f.arity()),
+            ),
             Self::Node(n) => n.string_value(),
             Self::Atomic(a) => a.string_value(),
         }

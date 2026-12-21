@@ -2246,6 +2246,7 @@ dependencies = [
  "rust_decimal",
  "rustix",
  "sha2",
+ "stacker",
  "thiserror",
  "unicode-segmentation",
  "uuid",

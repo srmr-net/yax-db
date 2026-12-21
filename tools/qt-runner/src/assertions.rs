@@ -107,6 +107,9 @@ fn equal(got: Atomic, expected: Atomic) -> bool {
         (Atomic::Double(x), Atomic::Integer(y)) | (Atomic::Integer(y), Atomic::Double(x)) => {
             x == y as f64
         }
+        (Atomic::Double(x), Atomic::Decimal(y)) | (Atomic::Decimal(y), Atomic::Double(x)) => {
+            y.to_string().parse::<f64>() == Ok(x)
+        }
         (x, y) => x == y,
     }
 }
@@ -200,4 +203,11 @@ pub fn matches_error(a: &Element, code: &str) -> bool {
         }
         _ => false,
     }
+}
+
+#[test]
+fn numeric_assertions_promote_decimals_to_double() {
+    let decimal = literal("1.75").unwrap();
+    assert!(equal(Atomic::Double(1.75), decimal.clone()));
+    assert!(!equal(Atomic::Double(1.5), decimal));
 }

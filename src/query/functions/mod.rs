@@ -122,7 +122,12 @@ pub(super) fn call<'a>(
                 return Err(TYPE);
             };
             if name == "function-name" {
-                Atomic::QName(f.name().clone())
+                return Ok(f
+                    .name()
+                    .cloned()
+                    .map(|q| Item::Atomic(Atomic::QName(q)))
+                    .into_iter()
+                    .collect());
             } else {
                 Integer(i64::try_from(f.arity()).map_err(|_| MATH)?)
             }

@@ -1,6 +1,6 @@
 # YAX-DB development status
 
-The native engine supports [named function items and dynamic calls](query-engine.md#named-function-items) in XPath and XQuery.
+The native engine supports [inline functions, closures and partial application](query-engine.md#inline-functions-and-partial-application) in XPath and XQuery.
 See the [roadmap](../TODO.md) for
 the wider backlog and the [README](../README.md) for public APIs and CLI
 examples.
@@ -31,8 +31,8 @@ examples.
 - Calendar operations use Chrono's date range. Fractional seconds use
   bounded decimal precision. The implicit timezone defaults to UTC.
   Integer and decimal precision are bounded. Sequences are materialized and ranges stop at one million items.
-- Native XQuery supports a shared expression subset and single-binding
-  `let`. Direct XML constructors, full FLWOR, modules and updates are pending.
+- Native XQuery supports a shared expression subset and sequential
+  `let` bindings. Direct XML constructors, full FLWOR, modules and updates are pending.
   Both catalogs below were run in XPath 3.1 mode. Version 4.0 is future work.
 - Editing remains experimental. Process termination tests cover creation
   and replacement. Physical power-loss testing on isolated hardware is
@@ -42,11 +42,11 @@ examples.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 14,379 (63.96%) | 4,619 | 3,479 | 3 | 0 |
-| QT4 | 23,232 | 14,688 (63.22%) | 4,676 | 3,853 | 15 | 0 |
+| QT3 | 22,480 | 14,455 (64.30%) | 4,569 | 3,453 | 3 | 0 |
+| QT4 | 23,232 | 14,763 (63.55%) | 4,626 | 3,828 | 15 | 0 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 13,061 with no lost passes. A green
+1,318 passes. The checkpoint gained 13,137 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -54,7 +54,7 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Add inline functions and lexical closure capture to both languages.
+1. Implement typed function tests and coercion, then add higher-order library functions.
 2. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.
 3. Track the three oversized QT3 ranges when introducing lazy evaluation.

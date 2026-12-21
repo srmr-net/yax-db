@@ -128,3 +128,43 @@ impl Operator {
         }
     }
 }
+
+/// Function conversion atomizes for atomic targets, then permits untyped
+/// conversion, numeric promotion and anyURI to string promotion only.
+pub(super) fn convert<'a>(
+    mut values: Sequence<'a>,
+    target: Option<&SequenceType>,
+    ns: &HashMap<String, String>,
+) -> Result<Sequence<'a>, ErrorCode> {
+    let Some(target) = target else {
+        return Ok(values);
+    };
+    if let SequenceType::Items(ItemType::Atomic(name), _) = target {
+        for item in &mut values {
+            let value = item.atomize()?;
+            let actual = value.type_name();
+            if subtype(actual, name) {
+                *item = Item::Atomic(value);
+                continue;
+            }
+            let cast_to = match (actual, name.as_str()) {
+                ("untypedAtomic", "numeric") => "double",
+                ("untypedAtomic", name) => name,
+                ("anyURI", "string") => "string",
+                ("float", "double") => "double",
+                (_, n @ ("float" | "double")) if subtype(actual, "decimal") => n,
+                _ => return Err(XPTY0004),
+            };
+            let mut converted = schema::construct(cast_to, value, ns)?;
+            if converted.len() != 1 {
+                return Err(XPTY0004);
+            }
+            *item = Item::Atomic(converted.remove(0));
+        }
+    }
+    if target.matches(&values) {
+        Ok(values)
+    } else {
+        Err(XPTY0004)
+    }
+}

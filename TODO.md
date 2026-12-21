@@ -71,7 +71,8 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Support [locale-sensitive collations](docs/query-engine.md#locale-sensitive-collations) and static defaults.
 - [x] Extend core functions with distinct values and deep equality.
 - [x] Support named function items, dynamic calls, `function-name()` and `function-arity()`.
-- [ ] Add inline functions with lexical closures, partial application and typed function tests.
+- [x] Add inline functions with lexical closures and partial function application.
+- [ ] Implement typed function tests and function coercion.
 - [ ] Implement `function-lookup()`, `for-each()`, `filter()`, folds and `for-each-pair()`.
 
 ### XQuery

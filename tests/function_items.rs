@@ -69,7 +69,7 @@ fn captured_context_survives_rebinding() {
     let Item::Function(f) = &values[0] else {
         panic!()
     };
-    assert_eq!(f.name().local, "position");
+    assert_eq!(f.name().unwrap().local, "position");
     assert_eq!(f.arity(), 0);
     assert_eq!(
         f.invoke(vec![]).unwrap(),
@@ -158,4 +158,148 @@ fn invocation_and_conversion_errors_are_dynamic() {
             "{expr}"
         );
     }
+}
+
+#[test]
+fn inline_functions_capture_lexical_variables() {
+    check(
+        "let $x := 7 return let $f := function($y) { $x + $y } return let $x := 90 return $f(2)",
+        &["9"],
+    );
+    check(
+        "function($x){function($y){$x * $y}}(6)(7),
+        function($f as function(*), $x){$f($x)}(upper-case#1,'abc'),
+        function($x){function($x){$x}}(1)(2),
+        function(){1,2}(),empty(function(){}()),empty(function-name(function(){})),
+        function-arity(function($a,$b){$a})",
+        &["42", "ABC", "2", "1", "2", "true", "true", "2"],
+    );
+}
+
+#[test]
+fn partial_calls_capture_values_and_keep_holes_in_order() {
+    check(
+        "concat(?, '-', ?)('a','b'), concat#4(?, 'b', ?, ?)(?, 'c', ?)('a','d'),
+        xs:integer(?)('12'),function($x,$y){$x - $y}(?, 2)(5),
+        function-arity(substring(?,2,?)),empty(function-name(count(?))),
+        insert-before((1,4),2,?)((2,3))",
+        &["a-b", "abcd", "12", "3", "2", "true", "1", "2", "3", "4"],
+    );
+    check(
+        "let $x := 'a' return let $p := concat($x, ?) return let $x := 'b' return ($p('1'),$p('2'))",
+        &["a1", "a2"],
+    );
+}
+
+#[test]
+fn closure_outlives_query_and_external_bindings() {
+    let x = QName {
+        uri: String::new(),
+        local: "x".into(),
+    };
+    let mut ctx = DynamicContext::default();
+    ctx.bind(x.clone(), vec![Item::Atomic(Atomic::Integer(3))]);
+    let items = Query::xpath("let $y := 4 return function($z){$x+$y+$z}")
+        .unwrap()
+        .evaluate(&ctx)
+        .unwrap();
+    ctx.bind(x, vec![]);
+    drop(ctx);
+    let Item::Function(f) = &items[0] else {
+        panic!()
+    };
+    assert_eq!(f.name(), None);
+    assert_eq!(
+        f.invoke(vec![vec![Item::Atomic(Atomic::Integer(5))]])
+            .unwrap(),
+        [Item::Atomic(Atomic::Integer(12))]
+    );
+}
+
+#[test]
+fn inline_conversion_and_absent_focus() {
+    let doc = Document::from_xml("<r n='41'/>").unwrap();
+    let values = doc
+        .query_typed(
+            "function($n as xs:integer) as xs:double {$n+1}(/r/@n),
+        function($n as element(r)) as element(r) {$n}(/r) is /r,
+        function($x as xs:integer*) as xs:integer* {$x}((1,2))",
+        )
+        .unwrap();
+    assert_eq!(values[0], Item::Atomic(Atomic::Double(42.0)));
+    assert_eq!(values.len(), 4);
+    for expr in [
+        "function(){.}()",
+        "function(){position()}()",
+        "function(){last()}()",
+    ] {
+        assert_eq!(doc.query_typed(expr).unwrap_err().code, XPDY0002);
+    }
+    check(
+        "let $fs := ('a','b') ! concat(.,?) return ($fs[1]('1'),$fs[2]('2'))",
+        &["a1", "b2"],
+    );
+}
+
+#[test]
+fn inline_errors_and_bounded_recursion() {
+    assert_eq!(
+        Query::xpath("function($x, $x){$x}").unwrap_err().code,
+        XQST0039
+    );
+    for source in [
+        "function($x as xs:integer){$x}('1')",
+        "function() as xs:string {1}()",
+        "function($x as item()){$x}(())",
+        "concat(?, 'x')()",
+        "function($x){$x}(?,?)",
+    ] {
+        assert_eq!(
+            Query::xpath(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            XPTY0004,
+            "{source}"
+        );
+    }
+    check(
+        "let $f := function($self,$n){if ($n eq 0) then 1 else $n * $self($self,$n - 1)} return $f($f,5)",
+        &["120"],
+    );
+    let q = Query::xpath("let $f := function($self){$self($self)} return $f($f)").unwrap();
+    assert_eq!(
+        q.evaluate(&DynamicContext::default()).unwrap_err().code,
+        Unsupported
+    );
+}
+
+#[test]
+fn lexical_bindings_share_sequences_and_shadow_in_order() {
+    check(
+        "let $items := 1 to 10000, $fs := (1 to 100) ! function(){count($items)}, $items := () return ($fs[1](),$fs[100](),count($items))",
+        &["10000", "10000", "0"],
+    );
+    check(
+        "let $x := 5, $make := function($y){function($z){$x+$y+$z}}, $x := 15 return $make(2)(3)",
+        &["10"],
+    );
+}
+
+#[test]
+fn fixed_arguments_are_evaluated_at_binding_time() {
+    let error = Query::xpath("let $f := concat(error(),?) return 42")
+        .unwrap()
+        .evaluate(&DynamicContext::default())
+        .unwrap_err();
+    assert_eq!(error.code, FOER0000);
+    check(
+        "function($x as xs:double*) as xs:double {sum($x,0e0)}((1,xs:float(0.25),0.5))",
+        &["1.75"],
+    );
+    check(
+        "function($x as xs:string?){empty($x)}(()),function($x as xs:string){$x}(xs:anyURI('abc'))",
+        &["true", "abc"],
+    );
 }

@@ -125,7 +125,8 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                     ));
                 }
             }
-            b'#' | b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-' | b'+' => i += 1,
+            b'{' | b'}' | b'#' | b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-'
+            | b'+' => i += 1,
             _ => {
                 for c in rest.chars() {
                     if c.is_ascii()

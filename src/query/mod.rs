@@ -14,7 +14,10 @@ mod lexer;
 mod operators;
 use crate::NameIndex;
 use std::sync::{Arc, OnceLock};
-type Locals<'q, 'a> = Vec<(&'q QName, Sequence<'a>)>;
+// A closure may outlive its defining query and share a large bound sequence
+// with many other closures. Clone the values only when evaluating a variable.
+type Variables<'a> = Arc<HashMap<QName, Arc<Sequence<'a>>>>;
+type Locals<'q, 'a> = Vec<(&'q QName, Arc<Sequence<'a>>)>;
 mod parser;
 mod xdm;
 use crate::{Document, NameKind};
@@ -35,6 +38,7 @@ pub enum Language {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     XQST0070,
+    XQST0039,
     XQST0038,
     XQST0052,
     XPST0051,
@@ -82,8 +86,8 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0070 | XQST0038 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008
-            | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XQST0070 | XQST0039 | XQST0038 | XQST0052 | XPST0051 | XPST0080 | XPST0003
+            | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -155,7 +159,7 @@ impl StaticContext {
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
         let (expr, collation) = parser::parse(source, self, language)?;
         Ok(Query {
-            expr,
+            expr: Arc::new(expr),
             collation,
             source: source.into(),
             namespaces: Arc::new(self.namespaces.clone()),
@@ -166,10 +170,11 @@ impl StaticContext {
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
     focus: Option<(Item<'a>, usize, usize)>,
-    variables: Arc<HashMap<QName, Sequence<'a>>>,
+    variables: Variables<'a>,
     index: Arc<OnceLock<(&'a Document, NameIndex<'a>)>>,
     scan_only: bool,
     implicit_timezone: i16,
+    call_depth: usize,
 }
 impl<'a> DynamicContext<'a> {
     pub(crate) fn index_for(&self, doc: &'a Document) -> Option<&NameIndex<'a>> {
@@ -210,16 +215,16 @@ impl<'a> DynamicContext<'a> {
         Ok(())
     }
     pub fn bind(&mut self, name: QName, value: Sequence<'a>) {
-        Arc::make_mut(&mut self.variables).insert(name, value);
+        Arc::make_mut(&mut self.variables).insert(name, Arc::new(value));
     }
 }
 
 /// A parsed expression with expanded names, reusable across snapshots.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Query {
     collation: Collation,
-    source: String,
-    expr: Expr,
+    source: Arc<str>,
+    expr: Arc<Expr>,
     namespaces: Arc<HashMap<String, String>>,
 }
 impl Query {
@@ -237,7 +242,7 @@ impl Query {
         &'q self,
         expr: &'q Expr,
         ctx: &DynamicContext<'a>,
-        locals: &mut Vec<(&'q QName, Sequence<'a>)>,
+        locals: &mut Locals<'q, 'a>,
     ) -> Result<Sequence<'a>, Error> {
         let error = |code, msg: &str| Error::new(&self.source, expr.offset, code, msg);
         let focus = || {
@@ -255,7 +260,7 @@ impl Query {
                     .find(|(key, _)| *key == name)
                     .map(|(_, v)| v)
                     .or_else(|| ctx.variables.get(name))
-                    .cloned()
+                    .map(|value| value.as_ref().clone())
                     .ok_or_else(|| error(XPST0008, "unbound variable"));
             }
             Kind::If {
@@ -275,7 +280,7 @@ impl Query {
             Kind::Quantified(every, name, source, body) => {
                 let mut result = *every;
                 for item in self.eval(source, ctx, locals)? {
-                    locals.push((name, vec![item]));
+                    locals.push((name, Arc::new(vec![item])));
                     let test = self.eval(body, ctx, locals);
                     locals.pop();
                     result = effective_boolean(&test?)
@@ -288,7 +293,7 @@ impl Query {
             }
             Kind::Let(name, value, body) => {
                 let value = self.eval(value, ctx, locals)?;
-                locals.push((name, value));
+                locals.push((name, Arc::new(value)));
                 let result = self.eval(body, ctx, locals);
                 locals.pop();
                 return result;
@@ -368,6 +373,11 @@ impl Query {
                 return types::cast(values, target, true, &self.namespaces)
                     .map_err(|code| error(code, &format!("cannot construct xs:{target}")));
             }
+            Kind::Inline(definition) => {
+                return Ok(vec![Item::Function(FunctionItem::closure(
+                    definition, self, ctx, locals,
+                ))]);
+            }
             Kind::Reference(name, arity) => {
                 return Ok(vec![Item::Function(FunctionItem::new(
                     name, *arity, self, ctx,
@@ -383,11 +393,17 @@ impl Query {
                 }
                 let values = args
                     .iter()
-                    .map(|arg| self.eval(arg, ctx, locals))
+                    .map(|arg| arg.as_ref().map(|e| self.eval(e, ctx, locals)).transpose())
                     .collect::<Result<Vec<_>, _>>()?;
-                return function
-                    .invoke_checked(values)
-                    .map_err(|(code, msg)| error(code, msg));
+                if values.iter().any(Option::is_none) {
+                    return Ok(vec![Item::Function(function.partial(values))]);
+                }
+                return function.invoke_checked(
+                    values.into_iter().flatten().collect(),
+                    ctx.call_depth,
+                    &self.source,
+                    expr.offset,
+                );
             }
             Kind::Call(name, args) => {
                 let values = args

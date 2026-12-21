@@ -15,7 +15,7 @@ one-based line and character column. Unsupported syntax and execution gaps
 are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 
 - Both entry points support literals, nested comments, sequences, variables,
-  single-binding `let`, quantified `some` and `every` expressions, context
+  sequential `let` bindings, quantified `some` and `every` expressions, context
   items and named paths using
   `/`, `//` and `@`. XQuery also accepts a 3.1 version declaration and
   character references in strings.
@@ -56,7 +56,7 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 - Results are materialized. Integers use `i64`, decimals use `rust_decimal`,
   and doubles use `f64`. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
-  XML constructors, full FLWOR and inline functions
+  XML constructors, full FLWOR and function declarations
   remain outside this subset.
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
@@ -89,9 +89,38 @@ with namespace bindings, collation and implicit timezone.
 
 Rust callers can extract `Item::Function(f)`, inspect `f.name()` and
 `f.arity()`, and call `f.invoke(args)` with one sequence per argument.
-The string API displays function items as `Q{uri}local#arity`. XPath
+The string API displays named functions as `Q{uri}local#arity`. XPath
 `string()`, atomization and `deep-equal()` reject function items.
-Inline functions, partial application, typed signatures and
+
+### Inline functions and partial application
+
+An inline function captures the variables in scope when it is created.
+Later bindings with the same name leave the captured value intact. The
+function body starts with no context item, position or size. To use the
+outer focus, bind it to a variable before creating the function.
+
+```xpath
+let $make := function($x as xs:integer) {
+    function($y as xs:integer) as xs:integer { $x + $y }
+}, $add5 := $make(5)
+return $add5(7)
+```
+
+This returns `12`. Parameters and results default to `item()*`. Atomic
+annotations apply atomization, untyped conversion and permitted promotions.
+Duplicate parameters raise `XQST0039`. Nested inline calls are limited to
+64 levels. Closures share the compiled query and captured sequences, so
+holding a closure can keep its bindings alive.
+
+Use `?` for each argument to supply later. Fixed expressions run once when
+the partial function is created. Each placeholder accepts one sequence,
+in left-to-right order. For example, `concat(?, '-', ?)('a', 'b')` returns
+`a-b`. The same syntax works on a variable or another dynamic call.
+
+Inline and partially applied functions are anonymous. `function-name()`
+returns the empty sequence and Rust `FunctionItem::name()` returns `None`.
+`function-arity()` reports the remaining argument count. Typed function
+tests such as `function(xs:string) as xs:string`, function coercion and
 `function-lookup()` remain pending.
 
 ### Locale-sensitive collations
