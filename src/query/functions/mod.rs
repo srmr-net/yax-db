@@ -1,6 +1,7 @@
 //! Standard functions shared by XPath and XQuery.
 use super::*;
 use operators::{Fault, MATH, TYPE, double, numeric, single};
+mod equality;
 mod numbers;
 mod patterns;
 mod strings;
@@ -35,6 +36,8 @@ pub(super) fn arity(name: &str, n: usize) -> Option<bool> {
         "round" | "round-half-to-even" | "sum" | "min" | "max" | "string-join" => {
             (1..=2).contains(&n)
         }
+        "distinct-values" => (1..=2).contains(&n),
+        "deep-equal" => (2..=3).contains(&n),
         "concat" => n >= 2,
         "matches" | "analyze-string" => (2..=3).contains(&n),
         "replace" => (3..=4).contains(&n),
@@ -122,6 +125,19 @@ pub(super) fn call<'a>(
                 ^ effective_boolean(&input)
                     .ok_or((FORG0006, "undefined effective boolean value"))?,
         ),
+        "distinct-values" => {
+            let collation = resolve_collation(args.first(), default)?;
+            return equality::distinct(input, &collation, ctx.implicit_timezone);
+        }
+        "deep-equal" => {
+            let collation = resolve_collation(args.get(1), default)?;
+            Boolean(equality::deep_equal(
+                &input,
+                &args[0],
+                &collation,
+                ctx.implicit_timezone,
+            )?)
+        }
         "head" => {
             input.truncate(1);
             return Ok(input);

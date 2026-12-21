@@ -69,7 +69,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Implement XPath regex functions, navigable analysis results and quantified expressions.
 - [ ] Resolve QT4 regex cases `fn-matches-70` and `fn-matches-72` ([details](docs/qt-conformance.md#current-state)).
 - [x] Support [locale-sensitive collations](docs/query-engine.md#locale-sensitive-collations) and static defaults.
-- [ ] Extend core functions with distinct values and deep equality.
+- [x] Extend core functions with distinct values and deep equality.
 
 ### XQuery
 

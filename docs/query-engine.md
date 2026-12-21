@@ -102,6 +102,20 @@ numeric runs intact in numeric mode. This approximates collation boundaries
 for languages with multi-character contractions. Attribute equality uses
 a scan when the collation can equate different byte strings.
 
+### Sequence equality
+
+`distinct-values()` atomizes nodes and keeps the first representative of
+each value in input order, preserving its atomic type. For example,
+`distinct-values((3, 1, 3.0, '3'))` returns `(3, 1, '3')`.
+
+`deep-equal()` compares sequences in order. For untyped XML it compares
+expanded names, unordered attributes and ordered element and text children.
+Comments and processing instructions count when compared directly, but are
+ignored as children. A node and its string value are different items.
+
+Both functions treat NaNs as equal and use the default string collation
+unless a final collation URI is supplied. Collations never change name matching.
+
 ### Type operators
 
 Both language entry points share [sequence type matching](../src/query/types.rs).
