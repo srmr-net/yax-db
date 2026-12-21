@@ -4,53 +4,11 @@ use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 mod equality;
 mod numbers;
 mod patterns;
+pub(super) mod signatures;
 mod strings;
 type Result<T> = std::result::Result<T, Fault>;
 
-// None leaves unknown functions available to the fallback engine.
-pub(super) fn arity(name: &str, n: usize) -> Option<bool> {
-    Some(match name {
-        "true" | "false" | "position" | "last" | "default-collation" => n == 0,
-        "error" if n != 0 => return None,
-        "error" => true,
-        "data" | "string" | "number" | "string-length" | "normalize-space" => n <= 1,
-        "function-name"
-        | "function-arity"
-        | "count"
-        | "exists"
-        | "empty"
-        | "boolean"
-        | "not"
-        | "head"
-        | "tail"
-        | "reverse"
-        | "zero-or-one"
-        | "one-or-more"
-        | "exactly-one"
-        | "abs"
-        | "ceiling"
-        | "floor"
-        | "avg"
-        | "upper-case"
-        | "lower-case"
-        | "string-to-codepoints"
-        | "codepoints-to-string" => n == 1,
-        "round" | "round-half-to-even" | "sum" | "min" | "max" | "string-join" => {
-            (1..=2).contains(&n)
-        }
-        "distinct-values" => (1..=2).contains(&n),
-        "deep-equal" => (2..=3).contains(&n),
-        "concat" => n >= 2,
-        "matches" | "analyze-string" => (2..=3).contains(&n),
-        "replace" => (3..=4).contains(&n),
-        "tokenize" => (1..=3).contains(&n),
-        "remove" | "codepoint-equal" => n == 2,
-        "insert-before" => n == 3,
-        "subsequence" | "substring" | "compare" | "contains" | "starts-with" | "ends-with"
-        | "substring-before" | "substring-after" => (2..=3).contains(&n),
-        _ => return None,
-    })
-}
+pub(super) use signatures::arity;
 
 fn integer(items: &[Item<'_>]) -> Result<i64> {
     match single(items)?.ok_or(TYPE)?.into_primitive() {

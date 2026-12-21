@@ -4,6 +4,15 @@ use yax_db::query::{Atomic, Decimal, Item};
 use yax_db::{NodeKind, ValueKind};
 
 fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
+    // A trailing occurrence indicator can belong to the function result.
+    // Parse the entire signature, including nested and parenthesized types.
+    if expected.trim_start_matches('(').starts_with("function(")
+        && !expected.starts_with("function(*)")
+    {
+        return yax_db::query::StaticContext::default()
+            .matches_type(items, expected)
+            .ok();
+    }
     let (kind, size) = match expected.strip_suffix(['?', '+', '*']) {
         Some(k) => (
             k,
@@ -210,4 +219,22 @@ fn numeric_assertions_promote_decimals_to_double() {
     let decimal = literal("1.75").unwrap();
     assert!(equal(Atomic::Double(1.75), decimal.clone()));
     assert!(!equal(Atomic::Double(1.5), decimal));
+}
+
+#[test]
+fn typed_assertions_distinguish_result_and_function_cardinality() {
+    use yax_db::query::{DynamicContext, Query};
+    let fs = Query::xpath("(count#1,count#1)")
+        .unwrap()
+        .evaluate(&DynamicContext::default())
+        .unwrap();
+    assert_eq!(
+        type_matches("function(item()*) as xs:integer+", &fs),
+        Some(false)
+    );
+    assert_eq!(
+        type_matches("(function(item()*) as xs:integer)+", &fs),
+        Some(true)
+    );
+    assert_eq!(type_matches("function(xs:missing) as item()", &fs), None);
 }

@@ -26,7 +26,7 @@ pub(super) fn matches_kind(doc: &Document, p: usize, test: &Test, attribute: boo
     };
     match test {
         Test::Any => true,
-        Test::Element(name, annotation) => {
+        Test::Element(name, annotation, _) => {
             matches!(kind, NodeKind::Element(_))
                 && named(name)
                 && matches!(annotation.as_deref(), None | Some("untyped" | "anyType"))

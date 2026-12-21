@@ -1,5 +1,4 @@
-//! Sequence type matching never atomizes nodes. Only casts and XML Schema
-//! constructors apply atomization and conversion.
+//! Type tests inspect declared types. Function conversion may wrap callable values.
 use super::*;
 use parser::Test;
 
@@ -13,12 +12,12 @@ pub(super) enum Operator {
         test: bool,
     },
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum SequenceType {
     Empty,
     Items(ItemType, Occurrence),
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Occurrence {
     One,
     Optional,
@@ -26,18 +25,128 @@ pub(super) enum Occurrence {
     NonEmpty,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum ItemType {
     Any,
     Atomic(String),
     Node(Box<Test>),
     Function,
-    // Neither map(*) nor array(*) matches a named function.
-    MapOrArray,
+    Typed(Arc<Signature>),
+    Map,
+    Array,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Signature {
+    pub params: Vec<SequenceType>,
+    pub result: SequenceType,
+}
+
+impl Signature {
+    pub fn conforms_to(&self, expected: &Self) -> bool {
+        // A substitute must accept every argument allowed by the expected
+        // signature and return only values allowed by its result type.
+        self.params.len() == expected.params.len()
+            && expected
+                .params
+                .iter()
+                .zip(&self.params)
+                .all(|(want, actual)| want.subtype_of(actual))
+            && self.result.subtype_of(&expected.result)
+    }
+}
+
+impl Occurrence {
+    // Bits indicate permitted lengths: zero, one, and two or more.
+    fn lengths(self) -> u8 {
+        match self {
+            Self::One => 0b010,
+            Self::Optional => 0b011,
+            Self::Many => 0b111,
+            Self::NonEmpty => 0b110,
+        }
+    }
+}
+
+fn node_subtype(actual: &Test, expected: &Test) -> bool {
+    use Test::*;
+    match (actual, expected) {
+        (_, Any) | (Pi(_), Pi(None)) | (Document(_), Document(None)) => true,
+        (Document(Some(a)), Document(Some(b))) => node_subtype(a, b),
+        (Element(_, _, true), Element(_, _, false)) => false,
+        (Element(a, at, _), Element(b, bt, _)) | (Attribute(a, at), Attribute(b, bt)) => {
+            (b.is_none() || a == b)
+                && match (at.as_deref(), bt.as_deref()) {
+                    (_, None | Some("anyType")) => true,
+                    (Some(t), Some("anySimpleType")) => t != "anyType" && t != "untyped",
+                    (Some(t), Some(w)) => {
+                        t == w
+                            || !matches!(t, "anyType" | "anySimpleType" | "untyped")
+                                && subtype(t, w)
+                    }
+                    _ => false,
+                }
+        }
+        _ => actual == expected,
+    }
+}
+
+impl ItemType {
+    fn subtype_of(&self, target: &Self) -> bool {
+        use ItemType::*;
+        match (self, target) {
+            (_, Any)
+            | (Function | Typed(_) | Map | Array, Function)
+            | (Map, Map)
+            | (Array, Array) => true,
+            (Atomic(a), Atomic(b)) => subtype(a, b),
+            (Node(a), Node(b)) => node_subtype(a, b),
+            (Typed(a), Typed(b)) => a.conforms_to(b),
+            (Map | Array, Typed(b)) => {
+                let key = if matches!(self, Map) {
+                    "anyAtomicType"
+                } else {
+                    "integer"
+                };
+                b.params.len() == 1
+                    && b.params[0]
+                        .subtype_of(&SequenceType::Items(Atomic(key.into()), Occurrence::One))
+                    && SequenceType::any().subtype_of(&b.result)
+            }
+            _ => false,
+        }
+    }
 }
 
 impl SequenceType {
-    fn matches(&self, items: &[Item<'_>]) -> bool {
+    pub fn any() -> Self {
+        Self::Items(ItemType::Any, Occurrence::Many)
+    }
+
+    fn subtype_of(&self, target: &Self) -> bool {
+        // xs:error has no values. Its optional and zero-or-more forms
+        // admit only the empty sequence.
+        let normalize = |ty: &Self| match ty {
+            Self::Items(ItemType::Atomic(t), size) if t == "error" => Some(size.lengths() & 1 != 0),
+            _ => None,
+        };
+        if let Some(empty) = normalize(self) {
+            return !empty || Self::Empty.subtype_of(target);
+        }
+        if let Some(empty) = normalize(target) {
+            return empty && matches!(self, Self::Empty);
+        }
+        match (self, target) {
+            (Self::Empty, Self::Empty) => true,
+            (Self::Empty, Self::Items(_, size)) => size.lengths() & 1 != 0,
+            (Self::Items(a, n), Self::Items(b, m)) => {
+                n.lengths() & !m.lengths() == 0 && a.subtype_of(b)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn matches(&self, items: &[Item<'_>]) -> bool {
         let Self::Items(target, size) = self else {
             return items.is_empty();
         };
@@ -49,6 +158,7 @@ impl SequenceType {
         };
         fits && items.iter().all(|item| match (target, item) {
             (ItemType::Any, _) | (ItemType::Function, Item::Function(_)) => true,
+            (ItemType::Typed(signature), Item::Function(f)) => f.matches(signature),
             (ItemType::Node(test), Item::Node(n)) => {
                 axes::matches_kind(n.document(), n.pre(), test, false)
             }
@@ -134,11 +244,19 @@ impl Operator {
 pub(super) fn convert<'a>(
     mut values: Sequence<'a>,
     target: Option<&SequenceType>,
-    ns: &HashMap<String, String>,
+    ns: &Arc<HashMap<String, String>>,
 ) -> Result<Sequence<'a>, ErrorCode> {
     let Some(target) = target else {
         return Ok(values);
     };
+    if let SequenceType::Items(ItemType::Typed(signature), _) = target {
+        for item in &mut values {
+            let Item::Function(f) = item else {
+                return Err(XPTY0004);
+            };
+            *f = f.coerce(signature, ns)?;
+        }
+    }
     if let SequenceType::Items(ItemType::Atomic(name), _) = target {
         for item in &mut values {
             let value = item.atomize()?;

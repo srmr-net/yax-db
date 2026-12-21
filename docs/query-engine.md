@@ -108,7 +108,7 @@ return $add5(7)
 
 This returns `12`. Parameters and results default to `item()*`. Atomic
 annotations apply atomization, untyped conversion and permitted promotions.
-Duplicate parameters raise `XQST0039`. Nested inline calls are limited to
+Duplicate parameters raise `XQST0039`. Nested inline calls and coercion wrappers share a limit of
 64 levels. Closures share the compiled query and captured sequences, so
 holding a closure can keep its bindings alive.
 
@@ -119,9 +119,38 @@ in left-to-right order. For example, `concat(?, '-', ?)('a', 'b')` returns
 
 Inline and partially applied functions are anonymous. `function-name()`
 returns the empty sequence and Rust `FunctionItem::name()` returns `None`.
-`function-arity()` reports the remaining argument count. Typed function
-tests such as `function(xs:string) as xs:string`, function coercion and
-`function-lookup()` remain pending.
+`function-arity()` reports the remaining argument count.
+
+### Typed function tests and coercion
+
+Use `instance of` or `treat as` to inspect a signature without invoking
+the function. A matching function accepts every argument allowed by the
+test and returns only values allowed by the test. For example,
+`count#1 instance of function(xs:string*) as xs:decimal` is true because
+`count` accepts any sequence and returns an integer. A failed `treat as`
+raises `XPDY0050`.
+
+An occurrence indicator after the return type applies to the result.
+For a sequence of functions, parenthesize the complete type, as in
+`(function() as xs:integer)+`.
+
+Typed function parameters and return values use
+[XPath function coercion](https://www.w3.org/TR/xpath-31/#id-function-coercion).
+The wrapper preserves the original name and bindings. Arity is checked
+immediately. Argument and result conversions occur when the wrapper runs.
+
+```xpath
+let $apply := function($f as function(xs:string) as xs:double) {
+    $f('abc')
+}
+return $apply(string-length#1)
+```
+
+The result is an `xs:double` with value 3. A direct signature test for
+`string-length#1` against that type returns false because its declared
+result is `xs:integer`. Rust callers can test values with
+`StaticContext::matches_type(&items, "function(xs:string) as xs:double")`.
+`function-lookup()` remains pending.
 
 ### Locale-sensitive collations
 
@@ -195,8 +224,7 @@ conversion failures and propagates errors raised while evaluating the operand.
 The engine resolves type names against the static namespaces. It recognizes
 built-in atomic subtypes, node kinds, expanded names and untyped XML
 annotations. Imported elements have type `xs:untyped` and attributes have
-type `xs:untypedAtomic`. User-defined schema types and typed function
-signatures remain unsupported.
+type `xs:untypedAtomic`. User-defined schema types remain unsupported.
 
 ### XML Schema constructors
 

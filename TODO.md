@@ -72,7 +72,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Extend core functions with distinct values and deep equality.
 - [x] Support named function items, dynamic calls, `function-name()` and `function-arity()`.
 - [x] Add inline functions with lexical closures and partial function application.
-- [ ] Implement typed function tests and function coercion.
+- [x] Implement typed function tests and function coercion.
 - [ ] Implement `function-lookup()`, `for-each()`, `filter()`, folds and `for-each-pair()`.
 
 ### XQuery

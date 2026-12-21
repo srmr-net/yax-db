@@ -1,5 +1,6 @@
 //! Callable XDM values own their lexical environment independently of the caller.
 use super::*;
+use types::{SequenceType, Signature};
 
 #[derive(Clone)]
 pub struct FunctionItem<'a>(Arc<Binding<'a>>);
@@ -19,6 +20,11 @@ enum Binding<'a> {
         variables: Variables<'a>,
         timezone: i16,
         scan_only: bool,
+    },
+    Coerced {
+        target: FunctionItem<'a>,
+        signature: Arc<Signature>,
+        namespaces: Arc<HashMap<String, String>>,
     },
     Partial {
         target: FunctionItem<'a>,
@@ -102,9 +108,56 @@ impl<'a> FunctionItem<'a> {
         }))
     }
 
+    fn signature(&self) -> Signature {
+        match self.0.as_ref() {
+            Binding::Named { name, arity, .. } => functions::signatures::named(name, *arity),
+            Binding::Closure { definition, .. } => Signature {
+                params: definition
+                    .params
+                    .iter()
+                    .map(|(_, ty)| ty.clone().unwrap_or_else(SequenceType::any))
+                    .collect(),
+                result: definition.result.clone().unwrap_or_else(SequenceType::any),
+            },
+            Binding::Partial {
+                target, arguments, ..
+            } => {
+                let mut signature = target.signature();
+                signature.params = signature
+                    .params
+                    .into_iter()
+                    .zip(arguments)
+                    .filter_map(|(ty, arg)| arg.is_none().then_some(ty))
+                    .collect();
+                signature
+            }
+            Binding::Coerced { signature, .. } => signature.as_ref().clone(),
+        }
+    }
+
+    pub(super) fn matches(&self, expected: &Signature) -> bool {
+        self.arity() == expected.params.len() && self.signature().conforms_to(expected)
+    }
+
+    pub(super) fn coerce(
+        &self,
+        signature: &Arc<Signature>,
+        namespaces: &Arc<HashMap<String, String>>,
+    ) -> Result<Self, ErrorCode> {
+        if self.arity() != signature.params.len() {
+            return Err(XPTY0004);
+        }
+        Ok(Self(Arc::new(Binding::Coerced {
+            target: self.clone(),
+            signature: signature.clone(),
+            namespaces: namespaces.clone(),
+        })))
+    }
+
     pub fn name(&self) -> Option<&QName> {
         match self.0.as_ref() {
             Binding::Named { name, .. } => Some(name),
+            Binding::Coerced { target, .. } => target.name(),
             _ => None,
         }
     }
@@ -112,6 +165,7 @@ impl<'a> FunctionItem<'a> {
         match self.0.as_ref() {
             Binding::Named { arity, .. } | Binding::Partial { arity, .. } => *arity,
             Binding::Closure { definition, .. } => definition.params.len(),
+            Binding::Coerced { signature, .. } => signature.params.len(),
         }
     }
 
@@ -151,6 +205,30 @@ impl<'a> FunctionItem<'a> {
                 };
                 functions::call(&name.local, args, &ctx, collation)
                     .map_err(|(code, msg)| error(code, msg))
+            }
+            Binding::Coerced {
+                target,
+                signature,
+                namespaces,
+            } => {
+                if depth >= 64 {
+                    return Err(error(Unsupported, "function call nesting limit exceeded"));
+                }
+                // Convert at the wrapper boundary. The target still applies its
+                // own argument and result contracts, including earlier coercions.
+                let values = args
+                    .into_iter()
+                    .zip(&signature.params)
+                    .map(|(value, ty)| {
+                        types::convert(value, Some(ty), namespaces)
+                            .map_err(|code| error(code, "invalid coerced argument"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                    target.invoke_checked(values, depth + 1, source, offset)
+                })?;
+                types::convert(result, Some(&signature.result), namespaces)
+                    .map_err(|code| error(code, "invalid coerced result"))
             }
             Binding::Partial {
                 target, arguments, ..

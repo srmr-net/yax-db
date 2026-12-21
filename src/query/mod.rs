@@ -156,6 +156,12 @@ impl StaticContext {
     pub fn namespace(&mut self, prefix: &str, uri: &str) {
         self.namespaces.insert(prefix.into(), uri.into());
     }
+    /// Test a sequence against an XPath SequenceType without invoking or
+    /// coercing function items. Prefixes use this context's bindings.
+    pub fn matches_type(&self, items: &[Item<'_>], sequence_type: &str) -> Result<bool, Error> {
+        Ok(parser::parse_type(sequence_type, self)?.matches(items))
+    }
+
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
         let (expr, collation) = parser::parse(source, self, language)?;
         Ok(Query {

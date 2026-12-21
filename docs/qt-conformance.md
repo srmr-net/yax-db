@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 14,455 | 14,763 |
-| Compilation rejected | 4,569 | 4,626 |
-| Unverified or skipped | 3,453 | 3,828 |
+| Passed | 14,468 | 14,781 |
+| Compilation rejected | 4,558 | 4,612 |
+| Unverified or skipped | 3,451 | 3,824 |
 | Unsupported during evaluation | 3 | 15 |
 | Explicit mismatches | 0 | 0 |
-| Passes / in scope | 64.30% | 63.55% |
+| Passes / in scope | 64.36% | 63.62% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -51,7 +51,10 @@ The runner now attempts cases marked `higherOrderFunctions` and checks
 URI-qualified names added 315 passes in each suite without losing passes.
 Inline functions, closures, partial application, sequential `let` bindings
 and numeric promotion in assertions added 76 QT3 passes and 75 QT4 passes
-without regressions. Typed function tests remain unsupported.
+without regressions. Typed function tests, coercion and typed `assert-type`
+checks added 13 QT3 passes and 18 QT4 passes. The runner uses the native
+sequence type parser for function signatures and checks primitive types
+independently.
 
 ## 1. Populate the pinned suites
 

@@ -1,6 +1,6 @@
 # YAX-DB development status
 
-The native engine supports [inline functions, closures and partial application](query-engine.md#inline-functions-and-partial-application) in XPath and XQuery.
+The native engine supports [typed function tests and coercion](query-engine.md#typed-function-tests-and-coercion) in XPath and XQuery.
 See the [roadmap](../TODO.md) for
 the wider backlog and the [README](../README.md) for public APIs and CLI
 examples.
@@ -42,11 +42,11 @@ examples.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 14,455 (64.30%) | 4,569 | 3,453 | 3 | 0 |
-| QT4 | 23,232 | 14,763 (63.55%) | 4,626 | 3,828 | 15 | 0 |
+| QT3 | 22,480 | 14,468 (64.36%) | 4,558 | 3,451 | 3 | 0 |
+| QT4 | 23,232 | 14,781 (63.62%) | 4,612 | 3,824 | 15 | 0 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 13,137 with no lost passes. A green
+1,318 passes. The checkpoint gained 13,150 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -54,7 +54,7 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Implement typed function tests and coercion, then add higher-order library functions.
+1. Add `function-lookup()`, `for-each()`, `filter()`, folds and `for-each-pair()`.
 2. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.
 3. Track the three oversized QT3 ranges when introducing lazy evaluation.

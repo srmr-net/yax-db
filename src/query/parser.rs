@@ -61,14 +61,14 @@ pub(super) enum Axis {
     Preceding,
     PrecedingSibling,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Test {
     Any,
     Text,
     Comment,
     Pi(Option<String>),
     Document(Option<Box<Test>>),
-    Element(Option<QName>, Option<String>),
+    Element(Option<QName>, Option<String>, bool),
     Attribute(Option<QName>, Option<String>),
     Name(QName),
     Wildcard {
@@ -119,14 +119,7 @@ pub(super) fn parse(
     context: &StaticContext,
     language: Language,
 ) -> Result<(Expr, Collation), Error> {
-    let mut p = Parser {
-        source,
-        tokens: lex(source)?,
-        pos: 0,
-        context,
-        depth: 0,
-        language,
-    };
+    let mut p = Parser::new(source, context, language)?;
     if language == Language::XQuery && p.peek() == "xquery" && p.next_is("version") {
         p.pos += 2;
         if !matches!(p.peek(), "\"3.1\"" | "'3.1'") {
@@ -166,7 +159,30 @@ struct Parser<'a> {
     depth: usize,
     language: Language,
 }
+pub(super) fn parse_type(
+    source: &str,
+    context: &StaticContext,
+) -> Result<types::SequenceType, Error> {
+    let mut parser = Parser::new(source, context, Language::XPath)?;
+    let ty = parser.sequence_type()?;
+    if !parser.peek().is_empty() {
+        return Err(parser.coded(XPST0003, "unexpected token after sequence type"));
+    }
+    Ok(ty)
+}
+
 impl<'a> Parser<'a> {
+    fn new(source: &'a str, context: &'a StaticContext, language: Language) -> Result<Self, Error> {
+        Ok(Self {
+            source,
+            tokens: lex(source)?,
+            pos: 0,
+            context,
+            depth: 0,
+            language,
+        })
+    }
+
     fn peek(&self) -> &'a str {
         self.tokens[self.pos].text
     }
@@ -793,6 +809,41 @@ impl<'a> Parser<'a> {
         Ok(target)
     }
 
+    fn function_test(&mut self) -> Result<types::ItemType, Error> {
+        self.pos += 2;
+        if self.take("*") {
+            if !self.take(")") {
+                return Err(self.coded(XPST0003, "expected ) after function wildcard"));
+            }
+            return Ok(types::ItemType::Function);
+        }
+        if self.depth >= 64 {
+            return Err(self.error("function type nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let mut params = Vec::new();
+        if !self.take(")") {
+            loop {
+                params.push(self.sequence_type()?);
+                if !self.take(",") {
+                    break;
+                }
+            }
+            if !self.take(")") {
+                return Err(self.coded(XPST0003, "expected ) after function parameter types"));
+            }
+        }
+        if !self.take("as") {
+            return Err(self.coded(XPST0003, "expected function return type"));
+        }
+        let result = self.sequence_type()?;
+        self.depth -= 1;
+        Ok(types::ItemType::Typed(Arc::new(types::Signature {
+            params,
+            result,
+        })))
+    }
+
     fn item_type(&mut self) -> Result<types::ItemType, Error> {
         use types::ItemType;
         let mut parens = 0;
@@ -811,15 +862,15 @@ impl<'a> Parser<'a> {
                     self.expect(")")?;
                     ItemType::Any
                 }
-                "function" | "map" | "array" => {
-                    let function = self.peek() == "function";
+                "function" => self.function_test()?,
+                kind @ ("map" | "array") => {
                     self.pos += 2;
                     self.expect("*")?;
                     self.expect(")")?;
-                    if function {
-                        ItemType::Function
+                    if kind == "map" {
+                        ItemType::Map
                     } else {
-                        ItemType::MapOrArray
+                        ItemType::Array
                     }
                 }
                 "empty-sequence" => {
@@ -864,15 +915,13 @@ impl<'a> Parser<'a> {
                     };
                     let annotation = if self.take(",") {
                         let name = self.schema_name(TypeUse::Annotation)?;
-                        if token == "element" {
-                            self.take("?");
-                        }
                         Some(name)
                     } else {
                         None
                     };
                     if token == "element" {
-                        Test::Element(name, annotation)
+                        let nillable = annotation.is_none() || self.take("?");
+                        Test::Element(name, annotation, nillable)
                     } else {
                         Test::Attribute(name, annotation)
                     }
