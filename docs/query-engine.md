@@ -218,6 +218,24 @@ Formatting covers common decimal pictures and English Gregorian date and
 time fields. ICU locale sort keys, full picture syntax, schema-derived
 IDREFs and unused namespace declarations remain limitations.
 
+### Map and array lookup
+
+Use `?name` for a string key, `?1` for an integer key or one-based array
+position, and `?($keys)` for computed keys. A missing map key returns the
+empty sequence. An out-of-bounds array position raises `FOAY0001`.
+Lookup applies to each input item in order and preserves repeated keys.
+
+```xpath
+let $people := [map{'name':'Ada', 'age':35}, map{'name':'Jo', 'age':17}]
+return $people?*[?age ge 18]?name => upper-case()
+```
+
+This returns `ADA`. The wildcard `?*` selects all array members in order or
+all map values in implementation-defined order. It expands one level.
+Inside the predicate, `?age` is shorthand for `.?age`. Computed keys use
+the surrounding focus. A bare `?` in a function argument list remains a
+partial application placeholder.
+
 ### Locale-sensitive collations
 
 Codepoint order remains the default. Pass a W3C Unicode Collation Algorithm

@@ -76,7 +76,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Implement `function-lookup()`, `for-each()`, `filter()`, `fold-left()`, `fold-right()` and `for-each-pair()`.
 - [x] Cover the [catalog lookup signatures](docs/qt-conformance.md#current-state) in the native fn, math, map and array libraries.
 - [ ] Complete formatting pictures, JSON options, serialization parameters and locale sort keys.
-- [ ] Support the XPath lookup operator (`?key`, `?1`, `?*`) for maps and arrays.
+- [x] Support postfix and unary [lookup operators](docs/query-engine.md#map-and-array-lookup) for maps and arrays.
 
 ### XQuery
 

@@ -243,6 +243,9 @@ fn opt(t: &str) -> SequenceType {
 fn map() -> SequenceType {
     SequenceType::Items(ItemType::Map, One)
 }
+fn generator() -> SequenceType {
+    SequenceType::Items(ItemType::MapOf("string".into(), Box::new(item(One))), One)
+}
 fn array() -> SequenceType {
     SequenceType::Items(ItemType::Array, One)
 }
@@ -252,7 +255,7 @@ pub(in crate::query) fn callable(f: &FunctionItem<'_>) -> Signature {
     } else if f.as_array().is_some() {
         (vec![int()], any())
     } else if f.arity() == 0 {
-        (vec![], map())
+        (vec![], generator())
     } else {
         (vec![any()], any())
     };
@@ -273,7 +276,7 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "load-xquery-module" => (matches!(n, 1 | 2), |_| (vec![string(), map()], map())),
         "transform" => (n == 1, |_| (vec![map()], map())),
         "apply" => (n == 2, |_| (vec![function(), array()], any())),
-        "random-number-generator" => (n <= 1, |_| (vec![atom(Optional)], map())),
+        "random-number-generator" => (n <= 1, |_| (vec![atom(Optional)], generator())),
         "map:entry" => (n == 2, |_| (vec![atom(One), any()], map())),
         "map:merge" => (matches!(n, 1 | 2), |_| {
             (vec![SequenceType::Items(ItemType::Map, Many), map()], map())

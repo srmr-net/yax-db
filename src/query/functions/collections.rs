@@ -3,12 +3,31 @@ use super::*;
 use Atomic::{Boolean, Integer};
 use std::hash::{DefaultHasher, Hash, Hasher};
 const BOUNDS: Fault = (FOAY0001, "array position out of bounds");
+// Map keys must agree on timezone presence. Avoid rounding a decimal key
+// to the nearest double when comparing it to a floating-point key.
+fn same_key(a: &Atomic, b: &Atomic) -> Result<bool> {
+    use Atomic::{Decimal as Dec, Double, Schema};
+    match (a.primitive(), b.primitive()) {
+        (Schema(x), Schema(y))
+            if schema::temporal::has_timezone(x) != schema::temporal::has_timezone(y) =>
+        {
+            Ok(false)
+        }
+        (Double(x), Dec(y)) | (Dec(y), Double(x)) => {
+            Ok(Decimal::from_f64_retain(*x) == Some(*y) && (*x == 0.0 || !y.is_zero()))
+        }
+        (Double(x), Integer(y)) | (Integer(y), Double(x)) => {
+            Ok(Decimal::from_f64_retain(*x) == Some(Decimal::from(*y)) && x.fract() == 0.0)
+        }
+        _ => equality::equal(a, b, &Collation::Codepoint, 0),
+    }
+}
 pub(in crate::query) fn position(
     m: &[(Atomic, Sequence<'_>)],
     key: &Atomic,
 ) -> Result<Option<usize>> {
     for (i, (k, _)) in m.iter().enumerate() {
-        if equality::equal(k, key, &Collation::Codepoint, 0)? {
+        if same_key(k, key)? {
             return Ok(Some(i));
         }
     }
@@ -29,6 +48,34 @@ pub(in crate::query) fn lookup<'a>(f: &FunctionItem<'a>, key: &[Item<'a>]) -> Re
     Ok(position(m, &single(key)?.ok_or(TYPE)?)?
         .map(|i| m[i].1.clone())
         .unwrap_or_default())
+}
+/// Lookup concatenates one level of member sequences in input and key order.
+pub(in crate::query) fn select<'a>(
+    input: &[Item<'a>],
+    keys: Option<&[Item<'a>]>,
+) -> Result<Sequence<'a>> {
+    let keys = keys.map(expand);
+    let mut out = vec![];
+    for item in input {
+        let Item::Function(f) = item else {
+            return Err(TYPE);
+        };
+        if f.as_array().is_none() && f.as_map().is_none() {
+            return Err(TYPE);
+        }
+        if let Some(keys) = &keys {
+            for key in keys.iter() {
+                out.extend(lookup(f, std::slice::from_ref(key))?);
+            }
+        } else if let Some(a) = f.as_array() {
+            out.extend(a.iter().flatten().cloned());
+        } else if let Some(m) = f.as_map() {
+            for (_, v) in m {
+                out.extend_from_slice(v)
+            }
+        }
+    }
+    Ok(out)
 }
 pub(super) fn function<'b, 'a>(v: &'b [Item<'a>]) -> Result<&'b FunctionItem<'a>> {
     if let [Item::Function(f)] = v {
@@ -188,7 +235,7 @@ pub(super) fn call<'a>(
                         if let Some(i) = position(&m, k).map_err(err)? {
                             match policy.as_str() {
                                 "reject" => return Err(err((FOJS0003, "duplicate map key"))),
-                                "use-last" => m[i].1 = v.clone(),
+                                "use-last" => m[i] = (k.clone(), v.clone()),
                                 "combine" => m[i].1.extend_from_slice(v),
                                 _ => (),
                             }

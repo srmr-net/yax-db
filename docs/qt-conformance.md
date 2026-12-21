@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 18,771 | 19,180 |
-| Compilation rejected | 617 | 623 |
-| Unverified or skipped | 2,829 | 3,130 |
-| Unsupported during evaluation | 162 | 185 |
-| Explicit mismatches | 101 | 114 |
-| Passes / in scope | 83.50% | 82.56% |
+| Passed | 18,963 | 19,385 |
+| Compilation rejected | 422 | 414 |
+| Unverified or skipped | 2,827 | 3,127 |
+| Unsupported during evaluation | 167 | 190 |
+| Explicit mismatches | 101 | 116 |
+| Passes / in scope | 84.35% | 83.44% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -73,6 +73,14 @@ Seven cases in each suite reached assertions the runner cannot verify.
 separately. They remain skips in the catalog counts. The largest remaining
 mismatch groups involve numeric formatting, serialization and locale sort
 keys. Four QT4 folds still exceed the materialized range limit.
+
+[Map and array lookup](query-engine.md#map-and-array-lookup), arrow calls
+and key comparison fixes added 192 QT3 passes and 205 QT4 passes without
+losing any. Indexed and scan-only reports matched exactly. Across
+`prod-Lookup` and `prod-UnaryLookup`, each catalog passed 99 cases with
+no rejections or mismatches. QT3 skipped 34 and QT4 skipped 35.
+Newly executable tests exposed remaining issues with ICU sort keys,
+unpaired JSON surrogates and, in QT4, URI resolution without a base.
 
 ## 1. Populate the pinned suites
 

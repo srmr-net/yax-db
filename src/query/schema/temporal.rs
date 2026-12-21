@@ -17,6 +17,21 @@ fn pair(s: &str) -> Cast<u32> {
     }
     digits(s)
 }
+pub(in crate::query) fn has_timezone(value: &SchemaValue) -> bool {
+    matches!(
+        value.name.as_str(),
+        "dateTime"
+            | "dateTimeStamp"
+            | "date"
+            | "time"
+            | "gYear"
+            | "gMonth"
+            | "gDay"
+            | "gYearMonth"
+            | "gMonthDay"
+    ) && zone(&value.lexical).is_ok_and(|(_, z)| !z.is_empty())
+}
+
 fn zone(s: &str) -> Cast<(&str, &str)> {
     if let Some(v) = s.strip_suffix('Z') {
         return Ok((v, "Z"));

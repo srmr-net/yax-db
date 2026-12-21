@@ -35,7 +35,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             continue;
         }
         match bytes[i] {
-            _ if ["::", "..", "<=", ">=", "!=", "<<", ">>", "||"]
+            _ if ["::", "..", "=>", "<=", ">=", "!=", "<<", ">>", "||"]
                 .iter()
                 .any(|op| rest.starts_with(op)) =>
             {
@@ -135,7 +135,12 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                     {
                         break;
                     }
-                    if c == ':' && matches!(bytes.get(i + 1), Some(b'=' | b':')) {
+                    // A colon before a map value is not part of the key's QName.
+                    if c == ':'
+                        && !source[i + 1..].chars().next().is_some_and(|next| {
+                            next == '*' || ncname(next.encode_utf8(&mut [0; 4]))
+                        })
+                    {
                         break;
                     }
                     i += c.len_utf8();

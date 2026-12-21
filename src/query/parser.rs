@@ -24,6 +24,8 @@ pub(super) enum Kind {
     Sequence(Vec<Expr>),
     Map(Vec<(Expr, Expr)>),
     Array(Vec<Expr>, bool),
+    // A missing key denotes ?*. Unary lookup uses Context as its input.
+    Lookup(Box<Expr>, Option<Box<Expr>>),
     If {
         condition: Box<Expr>,
         then_branch: Box<Expr>,
@@ -93,7 +95,7 @@ enum TypeUse {
 }
 
 const TYPE_PRECEDENCE: std::ops::RangeInclusive<u8> = 10..=13;
-const UNARY_PRECEDENCE: u8 = 14;
+const UNARY_PRECEDENCE: u8 = 15;
 
 fn precedence(s: &str) -> u8 {
     match s {
@@ -111,7 +113,8 @@ fn precedence(s: &str) -> u8 {
         "treat" => 11,
         "castable" => 12,
         "cast" => 13,
-        "!" => 15,
+        "=>" => 14,
+        "!" => 16,
         _ => 0,
     }
 }
@@ -148,6 +151,11 @@ pub(super) fn parse(
     }
     let expr = p.sequence()?;
     if p.peek() != "" {
+        if matches!(expr.kind, Kind::Type(..))
+            && (p.peek() == "?" || p.tokens[p.pos - 1].text == "?")
+        {
+            return Err(p.coded(XPST0003, "parenthesize the type expression before lookup"));
+        }
         return Err(p.error("unexpected trailing input"));
     }
     Ok((expr, collation))
@@ -318,6 +326,10 @@ impl<'a> Parser<'a> {
         })
     }
     fn binary(&mut self, min: u8) -> Result<Expr, Error> {
+        // Debug builds can exhaust a small worker stack before reaching the nesting guard.
+        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.binary_inner(min))
+    }
+    fn binary_inner(&mut self, min: u8) -> Result<Expr, Error> {
         if self.depth >= 64 {
             return Err(self.error("expression nesting limit exceeded"));
         }
@@ -349,6 +361,7 @@ impl<'a> Parser<'a> {
             // They may only chain in descending precedence order.
             if (previous == prec && matches!(prec, 3 | 5))
                 || (TYPE_PRECEDENCE.contains(&previous) && prec >= previous)
+                || (previous == precedence("=>") && prec > previous)
             {
                 return Err(self.coded(XPST0003, "operator requires parentheses"));
             }
@@ -358,6 +371,33 @@ impl<'a> Parser<'a> {
             }
             previous = prec;
             self.pos += 1;
+            if op.text == "=>" {
+                // Arrow calls pass the complete left sequence as argument one.
+                let start = self.tokens[self.pos].start;
+                let dynamic = matches!(self.peek(), "$" | "(");
+                let mut kind = if dynamic {
+                    self.primary(self.peek())?
+                } else {
+                    Kind::Reference(self.name(FN)?, 0)
+                };
+                let mut args = self.arguments()?;
+                args.insert(0, Some(expr));
+                if let Kind::Reference(name, arity) = &mut kind {
+                    *arity = args.len();
+                    self.validate_function(name, *arity, start)?;
+                }
+                expr = Expr {
+                    offset: op.start,
+                    kind: Kind::Invoke(
+                        Box::new(Expr {
+                            offset: start,
+                            kind,
+                        }),
+                        args,
+                    ),
+                };
+                continue;
+            }
             if TYPE_PRECEDENCE.contains(&prec) {
                 let operator = self.type_operator(op.text)?;
                 expr = Expr {
@@ -381,13 +421,15 @@ impl<'a> Parser<'a> {
         let kind = self.primary(s)?;
         let mut base = Expr { offset, kind };
         let mut postfixes = 0;
-        while matches!(self.peek(), "[" | "(") {
+        while matches!(self.peek(), "[" | "(" | "?") {
             postfixes += 1;
             if self.depth + postfixes > 64 {
                 return Err(self.error("postfix nesting limit exceeded"));
             }
             let offset = self.tokens[self.pos].start;
-            let kind = if self.peek() == "(" {
+            let kind = if self.take("?") {
+                self.lookup(base)?
+            } else if self.peek() == "(" {
                 Kind::Invoke(Box::new(base), self.arguments()?)
             } else {
                 Kind::Filter(Box::new(base), self.predicates()?)
@@ -515,7 +557,42 @@ impl<'a> Parser<'a> {
             body,
         })))
     }
+    fn lookup(&mut self, input: Expr) -> Result<Kind, Error> {
+        if self.take("*") {
+            return Ok(Kind::Lookup(Box::new(input), None));
+        }
+        let offset = self.tokens[self.pos].start;
+        let token = self.peek();
+        let kind = if token == "(" {
+            self.primary(token)?
+        } else if ncname(token) {
+            self.pos += 1;
+            Kind::Literal(Atomic::String(token.into()))
+        } else if !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit()) {
+            let n = token
+                .parse()
+                .map_err(|_| self.coded(FOAR0002, "lookup key out of range"))?;
+            self.pos += 1;
+            Kind::Literal(Atomic::Integer(n))
+        } else {
+            return Err(self.coded(
+                XPST0003,
+                "expected a lookup name, integer, wildcard or parenthesized expression",
+            ));
+        };
+        Ok(Kind::Lookup(
+            Box::new(input),
+            Some(Box::new(Expr { offset, kind })),
+        ))
+    }
+
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if self.take("?") {
+            return self.lookup(Expr {
+                offset: self.tokens[self.pos - 1].start,
+                kind: Kind::Context,
+            });
+        }
         if s == "map" && self.next_is("{") {
             self.pos += 2;
             let mut pairs = vec![];
@@ -707,7 +784,7 @@ impl<'a> Parser<'a> {
             {
                 break;
             }
-            if self.peek() == "$"
+            if matches!(self.peek(), "$" | "?")
                 || self.function_call()
                     && self
                         .peek()

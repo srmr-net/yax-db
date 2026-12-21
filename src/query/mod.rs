@@ -468,6 +468,16 @@ impl Query {
                 locals.pop();
                 return result;
             }
+            Kind::Lookup(input, key) => {
+                let values = self.eval(input, ctx, locals)?;
+                // Computed keys use the surrounding focus, even with multiple inputs.
+                let keys = key
+                    .as_ref()
+                    .map(|k| self.eval(k, ctx, locals))
+                    .transpose()?;
+                return functions::collections::select(&values, keys.as_deref())
+                    .map_err(|(code, msg)| error(code, msg));
+            }
             Kind::Array(items, curly) => {
                 let mut v = vec![];
                 for item in items {

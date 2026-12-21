@@ -272,3 +272,75 @@ fn variable_step_retains_the_lookup_focus() {
         &["urn:a"],
     );
 }
+
+#[test]
+fn lookup_chains_preserve_sequences_and_focus() {
+    check(
+        "let $people := [map{'name':'Ada','age':35},map{'name':'Jo','age':17}]
+           return ($people?1?name, $people?*[?age ge 18]?name,
+                   $people?* ! upper-case(?name), $people?* ! ?('name'),
+                   $people?* ! $people?(position())?name)",
+        &["Ada", "Ada", "ADA", "JO", "Ada", "Jo", "Ada", "Jo"],
+    );
+    check(
+        "([1,2],[3,4])?(2,1,2), [(1,2),(),[3,4]]?*[. instance of array(*)]?2,
+           map{'é': 7}?é, map{1:'number','1':'string'}?1,
+           map{'f':concat(?, '!')}?f('ok'), (map{'x':9} ! ?*)",
+        &["2", "1", "2", "4", "3", "4", "4", "7", "number", "ok!", "9"],
+    );
+    check(
+        "empty(()?*), empty(map{}?absent),empty([1]?()),empty(map{'k':()}?k),
+           [10,20]?([2,1]), [10]?(parse-xml('<k>1</k>')/*),
+           map{QName('urn:k','id'):5}?(QName('urn:k','id'))",
+        &["true", "true", "true", "true", "20", "10", "10", "5"],
+    );
+}
+
+#[test]
+fn lookup_reports_syntax_focus_type_and_bounds_errors() {
+    for (expr, code) in [
+        ("?key", XPDY0002),
+        ("1?*", XPTY0004),
+        ("true#0?key", XPTY0004),
+        ("[1]?name", XPTY0004),
+        ("[1]?(1.0)", XPTY0004),
+        ("[]?1", FOAY0001),
+        ("[1]?0", FOAY0001),
+        ("[1]?(-1)", FOAY0001),
+        ("map{}?(map{})", FOTY0013),
+        ("[1]?1.0", XPST0003),
+        ("[1]?-1", XPST0003),
+        ("map{}?xs:key", XPST0003),
+        ("map{}?", XPST0003),
+        ("map{}?'key'", XPST0003),
+    ] {
+        for query in [Query::xpath(expr), Query::xquery(expr)] {
+            let err = query
+                .and_then(|q| q.evaluate(&DynamicContext::default()))
+                .unwrap_err();
+            assert_eq!(err.code, code, "{expr}: {err}");
+        }
+    }
+}
+
+#[test]
+fn lookup_results_feed_arrow_calls() {
+    check(
+        "let $f := upper-case#1 return (
+        parse-json('[\"abc\"]')?1 => starts-with('a'),
+        map{'s':'abc'}?s => $f() => substring(2),
+        'abc' => (map{'f':upper-case#1}?f)(),
+        random-number-generator(1)?next instance of function() as map(xs:string,item()))",
+        &["true", "BC", "ABC", "true"],
+    );
+}
+
+#[test]
+fn lookup_distinguishes_timezone_presence_and_precise_numeric_keys() {
+    check("let $d := xs:date('2024-01-01Z') return (
+        map{$d:'z',adjust-date-to-timezone($d,()):'local'}?($d),
+        empty(map{1.00000000001e0:'double'}?(1.0000000000100000000001)),
+        map:keys(map:merge((map{1:'a'},map{1e0:'b'}),map{'duplicates':'use-last'})) instance of xs:double)",
+        &["z","true","true"]);
+    assert!(Query::xpath(&format!("{}1{}", "[1]?(".repeat(500), ")".repeat(500))).is_err());
+}
