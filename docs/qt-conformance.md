@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 14,064 | 14,371 |
+| Passed | 14,064 | 14,373 |
 | Compilation rejected | 3,433 | 3,509 |
 | Unverified or skipped | 4,980 | 5,335 |
 | Unsupported during evaluation | 3 | 15 |
-| Explicit mismatches | 0 | 2 |
-| Passes / in scope | 62.56% | 61.86% |
+| Explicit mismatches | 0 | 0 |
+| Passes / in scope | 62.56% | 61.87% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -40,10 +40,11 @@ passes without regressions. Indexed and scan-only QT3 reports
 matched case by case. The three remaining unsupported QT3 evaluations
 exceed the materialized range limit.
 
-Two QT4 cases disagree with `regexml` 0.2.2 under the XPath 3.1 profile.
-In `fn-matches-70`, `\n$` with flag `m` matches the final newline in
-`a` followed by LF. The catalog expects false. In `fn-matches-72`,
-`^(a)*b\1$` fails to match `aaaba`. The catalog expects true.
+The [local regexml patch](../vendor/regexml/PATCHES.md) resolves QT4
+`fn-matches-70` and `fn-matches-72`. Multiline `$` stops before a final LF.
+A failed repetition preserves the last successful capture. A group that
+never participates matches the empty string when referenced (`fn-matches-71`).
+Indexed and scan-only runs agree in both catalogs.
 
 ## 1. Populate the pinned suites
 

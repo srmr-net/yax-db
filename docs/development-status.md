@@ -43,7 +43,7 @@ examples.
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | QT3 | 22,480 | 14,064 (62.56%) | 3,433 | 4,980 | 3 | 0 |
-| QT4 | 23,232 | 14,371 (61.86%) | 3,509 | 5,335 | 15 | 2 |
+| QT4 | 23,232 | 14,373 (61.87%) | 3,509 | 5,335 | 15 | 0 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
 1,318 passes. The checkpoint gained 12,746 with no lost passes. A green
@@ -54,11 +54,9 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Investigate the two remaining
-   [QT4 regex mismatches](qt-conformance.md#current-state).
-2. Extend QT assertions and dependency coverage. Compare native indexed
+1. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.
-3. Track the three oversized QT3 ranges when introducing lazy evaluation.
+2. Track the three oversized QT3 ranges when introducing lazy evaluation.
 
 ## Resume development
 

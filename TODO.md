@@ -67,7 +67,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Add conditional expressions with lazy branch evaluation.
 - [x] Implement [type operators](docs/query-engine.md#type-operators) and sequence type matching.
 - [x] Implement XPath regex functions, navigable analysis results and quantified expressions.
-- [ ] Resolve QT4 regex cases `fn-matches-70` and `fn-matches-72` ([details](docs/qt-conformance.md#current-state)).
+- [x] Resolve QT4 regex cases `fn-matches-70` and `fn-matches-72` ([details](docs/qt-conformance.md#current-state)).
 - [x] Support [locale-sensitive collations](docs/query-engine.md#locale-sensitive-collations) and static defaults.
 - [x] Extend core functions with distinct values and deep equality.
 

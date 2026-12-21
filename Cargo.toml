@@ -35,5 +35,10 @@ harness = false
 
 [workspace]
 members = ["tools/qt-runner"]
+exclude = ["vendor/regexml"]
 default-members = [".", "tools/qt-runner"]
 resolver = "3"
+
+# XPath multiline anchors and repeated captures. See vendor/regexml/PATCHES.md.
+[patch.crates-io]
+regexml = { path = "vendor/regexml" }

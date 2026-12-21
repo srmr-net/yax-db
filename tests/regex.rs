@@ -97,3 +97,24 @@ fn regex_errors_are_standard_and_located() {
         assert_eq!((err.code, err.column), (expected, 1), "{source}");
     }
 }
+
+#[test]
+fn multiline_end_and_repeated_captures() {
+    check(
+        r"matches('b','^(?:(a)|b)\1$'), matches('b','^(a)*b\1$')",
+        &["true", "true"],
+    );
+    check(
+        r"matches(concat('a',codepoints-to-string(10)), '\n$', 'm'),
+          matches(concat('a',codepoints-to-string(10)), '\n$'),
+          matches(concat('a',codepoints-to-string((10,10))), '\n$', 'm'),
+          matches('abc','c$','m'), matches('','^$','m')",
+        &["false", "true", "true", "true", "true"],
+    );
+    check(
+        r"matches('aaaba','^(a)*b\1$'), matches('aaab','^(a)*b\1$'),
+          matches('abcb','^([ab])+c\1$'), matches('abca','^([ab])+c\1$'),
+          replace('aaaba','(a)+b\1','[$1]')",
+        &["true", "false", "true", "false", "[a]"],
+    );
+}
