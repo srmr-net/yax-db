@@ -74,15 +74,27 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Add inline functions with lexical closures and partial function application.
 - [x] Implement typed function tests and function coercion.
 - [x] Implement `function-lookup()`, `for-each()`, `filter()`, `fold-left()`, `fold-right()` and `for-each-pair()`.
-- [ ] Expand native standard function coverage using the [missing lookup signatures](docs/qt-conformance.md#current-state).
+- [x] Cover the [catalog lookup signatures](docs/qt-conformance.md#current-state) in the native fn, math, map and array libraries.
+- [ ] Complete formatting pictures, JSON options, serialization parameters and locale sort keys.
+- [ ] Support the XPath lookup operator (`?key`, `?1`, `?*`) for maps and arrays.
 
 ### XQuery
 
 - [ ] Support direct XML constructors with enclosed expressions.
 - [ ] Implement nested FLWOR expressions with positional variables, filtering, ordering and grouping.
 - [ ] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
-- [ ] Add user-defined functions, modules, imports, aggregation, maps and arrays.
+- [ ] Add user-defined functions, modules, imports and aggregation.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
+
+### Native XSLT 3.0 and future 4.0 support
+
+- [ ] Share XPath evaluation, XDM types, XML construction and serialization with XQuery.
+- [ ] Add the W3C XSLT 3.0 test suite as a Git submodule. Extend the conformance runner and record a baseline.
+- [ ] Compile stylesheets with explicit language versions. Implement match patterns, template priorities, modes, `xsl:apply-templates` and `xsl:value-of`.
+- [ ] Run compiled stylesheets directly against stored and memory-mapped documents through `fn:transform()`. Compare indexed and scan-only results.
+- [ ] Add variables, parameters, grouping, sorting, keys and secondary result documents.
+- [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`. Add streaming and measure peak memory on large inputs.
+- [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 
 ### Optimize and retire the runtime fallback
 

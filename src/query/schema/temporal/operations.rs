@@ -301,3 +301,123 @@ pub(in crate::query) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> C
         _ => Err(XPTY0004),
     }
 }
+
+fn zone_name(minutes: i16) -> String {
+    if minutes == 0 {
+        return "Z".into();
+    }
+    let abs = minutes.unsigned_abs();
+    format!(
+        "{}{:02}:{:02}",
+        if minutes < 0 { "-" } else { "+" },
+        abs / 60,
+        abs % 60
+    )
+}
+
+fn as_schema(value: &Atomic) -> Cast<&SchemaValue> {
+    match value {
+        Atomic::Schema(s) => Ok(s),
+        _ => Err(XPTY0004),
+    }
+}
+
+pub(in crate::query) fn component(
+    name: &str,
+    first: Option<&Atomic>,
+    second: Option<&[Item<'_>]>,
+    ctx: &DynamicContext<'_>,
+) -> Cast<Option<Atomic>> {
+    use Atomic::Integer;
+    if name == "implicit-timezone" {
+        return duration_value(DT, (i64::from(ctx.implicit_timezone) * 60).into()).map(Some);
+    }
+    if let Some(kind) = name.strip_prefix("current-") {
+        let utc = ctx
+            .clock
+            .get_or_init(|| std::time::SystemTime::now().into());
+        let offset =
+            chrono::FixedOffset::east_opt(i32::from(ctx.implicit_timezone) * 60).ok_or(FODT0003)?;
+        let dt = utc.with_timezone(&offset);
+        let pattern = match kind {
+            "date" => "%Y-%m-%d",
+            "time" => "%H:%M:%S%.f",
+            _ => "%Y-%m-%dT%H:%M:%S%.f",
+        };
+        return Ok(Some(derived(
+            kind,
+            format!("{}{}", dt.format(pattern), zone_name(ctx.implicit_timezone)),
+            None,
+        )));
+    }
+    let Some(v) = first else { return Ok(None) };
+    if name == "parse-ietf-date" {
+        return ietf::parse(&v.string_value()).map(Some).ok_or(FORG0010);
+    }
+    let v = as_schema(v)?;
+    let part = name.split('-').next().ok_or(XPTY0004)?;
+    if name.ends_with("-from-duration") {
+        let (m, s) = span(v)?;
+        let i = s.trunc().to_i128().ok_or(FODT0002)?;
+        let months = m.to_i64().ok_or(FODT0002)?;
+        return Ok(Some(match part {
+            "years" => Integer(months / 12),
+            "months" => Integer(months % 12),
+            "days" => Integer((i / 86400) as i64),
+            "hours" => Integer((i / 3600 % 24) as i64),
+            "minutes" => Integer((i / 60 % 60) as i64),
+            _ => Atomic::Decimal(s % Decimal::from(60)),
+        }));
+    }
+    let mut c = Calendar::parse(v)?;
+    let n = c.seconds.trunc().to_i64().ok_or(FODT0001)?;
+    let off = c.seconds - c.utc_seconds(0)?;
+    Ok(Some(match part {
+        "dateTime" => {
+            let Some(Item::Atomic(time)) = second.and_then(|seq| seq.first()) else {
+                return Ok(None);
+            };
+            let t = Calendar::parse(as_schema(time)?)?;
+            if !c.zone.is_empty() && !t.zone.is_empty() && c.zone != t.zone {
+                return Err(FORG0008);
+            }
+            if c.zone.is_empty() {
+                c.zone = t.zone;
+            }
+            c.seconds = t.seconds;
+            c.shift("dateTime", DT, Decimal::ZERO)?
+        }
+        "adjust" => {
+            let zone = match second {
+                None => Some(ctx.implicit_timezone),
+                Some([]) => None,
+                Some([Item::Atomic(zone)]) => {
+                    let delta = magnitude(as_schema(zone)?)?;
+                    if delta.abs() > Decimal::from(50400) || !(delta % Decimal::from(60)).is_zero()
+                    {
+                        return Err(FODT0003);
+                    }
+                    Some((delta / Decimal::from(60)).to_i16().ok_or(FODT0003)?)
+                }
+                _ => return Err(XPTY0004),
+            };
+            let change = if !c.zone.is_empty() && zone.is_some() {
+                Decimal::from(i32::from(zone.unwrap_or_default()) * 60) - off
+            } else {
+                Decimal::ZERO
+            };
+            let z = zone.map(zone_name).unwrap_or_default();
+            c.zone = &z;
+            c.shift(kind(v), DT, change)?
+        }
+        "year" => Integer(c.day.year().into()),
+        "month" => Integer(c.day.month().into()),
+        "day" => Integer(c.day.day().into()),
+        "hours" => Integer(n / 3600),
+        "minutes" => Integer(n / 60 % 60),
+        "seconds" => Atomic::Decimal(c.seconds % Decimal::from(60)),
+        "timezone" if c.zone.is_empty() => return Ok(None),
+        "timezone" => duration_value(DT, off)?,
+        _ => return Err(XPTY0004),
+    }))
+}

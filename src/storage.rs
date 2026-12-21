@@ -174,6 +174,11 @@ pub struct DocumentBuilder {
 }
 
 impl DocumentBuilder {
+    pub(crate) fn fragment() -> Self {
+        let mut builder = Self::default();
+        builder.table.fragment = true;
+        builder
+    }
     fn intern(&mut self, name: Name<'_>) -> Result<(u32, u16), BuildError> {
         if name.uri.is_empty() && !name.prefix.is_empty() {
             return Err(BuildError::InvalidName);

@@ -6,6 +6,9 @@ use types::{SequenceType, Signature};
 pub struct FunctionItem<'a>(Arc<Binding<'a>>);
 
 enum Binding<'a> {
+    Map(Vec<(Atomic, Sequence<'a>)>),
+    Array(Vec<Sequence<'a>>),
+    Random(u64, bool),
     Named {
         name: QName,
         arity: usize,
@@ -13,12 +16,18 @@ enum Binding<'a> {
         collation: Collation,
         namespaces: Arc<HashMap<String, String>>,
         timezone: i16,
+        base_uri: Option<Arc<str>>,
+        resources: Arc<Resources<'a>>,
+        clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
     },
     Closure {
         definition: Arc<parser::Inline>,
         query: Query,
         variables: Variables<'a>,
         timezone: i16,
+        base_uri: Option<Arc<str>>,
+        resources: Arc<Resources<'a>>,
+        clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
         scan_only: bool,
     },
     Coerced {
@@ -49,6 +58,29 @@ impl PartialEq for FunctionItem<'_> {
 }
 
 impl<'a> FunctionItem<'a> {
+    pub(super) fn map(entries: Vec<(Atomic, Sequence<'a>)>) -> Self {
+        Self(Arc::new(Binding::Map(entries)))
+    }
+    pub(super) fn array(members: Vec<Sequence<'a>>) -> Self {
+        Self(Arc::new(Binding::Array(members)))
+    }
+    pub(super) fn random(seed: u64, permute: bool) -> Self {
+        Self(Arc::new(Binding::Random(seed, permute)))
+    }
+    pub(super) fn as_map(&self) -> Option<&[(Atomic, Sequence<'a>)]> {
+        if let Binding::Map(m) = self.0.as_ref() {
+            Some(m)
+        } else {
+            None
+        }
+    }
+    pub(super) fn as_array(&self) -> Option<&[Sequence<'a>]> {
+        if let Binding::Array(m) = self.0.as_ref() {
+            Some(m)
+        } else {
+            None
+        }
+    }
     pub(super) fn new(
         name: &QName,
         arity: usize,
@@ -59,7 +91,11 @@ impl<'a> FunctionItem<'a> {
         Self(Arc::new(Binding::Named {
             name: name.clone(),
             arity,
-            focus: if arity == 0 || name.local == "function-lookup" {
+            focus: if arity == 0
+                || matches!(
+                    name.local.as_str(),
+                    "function-lookup" | "lang" | "id" | "idref" | "element-with-id"
+                ) {
                 ctx.focus.clone()
             } else {
                 None
@@ -67,6 +103,9 @@ impl<'a> FunctionItem<'a> {
             collation: collation.clone(),
             namespaces: namespaces.clone(),
             timezone: ctx.implicit_timezone,
+            base_uri: ctx.base_uri.clone(),
+            resources: ctx.resources.clone(),
+            clock: ctx.clock.clone(),
         }))
     }
 
@@ -87,6 +126,9 @@ impl<'a> FunctionItem<'a> {
             query: query.clone(),
             variables,
             timezone: ctx.implicit_timezone,
+            base_uri: ctx.base_uri.clone(),
+            resources: ctx.resources.clone(),
+            clock: ctx.clock.clone(),
             scan_only: ctx.scan_only,
         }))
     }
@@ -120,6 +162,9 @@ impl<'a> FunctionItem<'a> {
 
     fn signature(&self) -> Signature {
         match self.0.as_ref() {
+            Binding::Array(_) | Binding::Map(_) | Binding::Random(..) => {
+                functions::signatures::callable(self)
+            }
             Binding::Named { name, arity, .. } => functions::signatures::named(name, *arity),
             Binding::Closure { definition, .. } => Signature {
                 params: definition
@@ -146,7 +191,19 @@ impl<'a> FunctionItem<'a> {
     }
 
     pub(super) fn matches(&self, expected: &Signature) -> bool {
-        self.arity() == expected.params.len() && self.signature().conforms_to(expected)
+        if self.arity() != expected.params.len() {
+            return false;
+        }
+        if let Some(m) = self.as_map() {
+            return expected.params[0].subtype_of(&self.signature().params[0])
+                && expected.result.matches(&[])
+                && m.iter().all(|(_, v)| expected.result.matches(v));
+        }
+        if let Some(a) = self.as_array() {
+            return expected.params[0].subtype_of(&self.signature().params[0])
+                && a.iter().all(|v| expected.result.matches(v));
+        }
+        self.signature().conforms_to(expected)
     }
 
     pub(super) fn coerce(
@@ -173,6 +230,8 @@ impl<'a> FunctionItem<'a> {
     }
     pub fn arity(&self) -> usize {
         match self.0.as_ref() {
+            Binding::Array(_) | Binding::Map(_) => 1,
+            Binding::Random(_, p) => usize::from(*p),
             Binding::Named { arity, .. } | Binding::Partial { arity, .. } => *arity,
             Binding::Closure { definition, .. } => definition.params.len(),
             Binding::Coerced { signature, .. } => signature.params.len(),
@@ -196,12 +255,22 @@ impl<'a> FunctionItem<'a> {
     ) -> Result<Sequence<'a>, Error> {
         let error = |code, msg| Error::new(source, offset, code, msg);
         match self.0.as_ref() {
+            Binding::Array(_) | Binding::Map(_) => {
+                functions::collections::lookup(self, &args[0]).map_err(|(c, m)| error(c, m))
+            }
+            Binding::Random(seed, p) => Ok(functions::collections::random(
+                *seed,
+                if *p { args.pop() } else { None },
+            )),
             Binding::Named {
                 name,
                 focus,
                 collation,
                 namespaces,
                 timezone,
+                base_uri,
+                resources,
+                clock,
                 ..
             } => {
                 if name.uri == XS {
@@ -211,11 +280,14 @@ impl<'a> FunctionItem<'a> {
                 let ctx = DynamicContext {
                     focus: focus.clone(),
                     implicit_timezone: *timezone,
+                    base_uri: base_uri.clone(),
+                    resources: resources.clone(),
+                    clock: clock.clone(),
                     call_depth: depth,
                     ..DynamicContext::default()
                 };
                 functions::invoke(
-                    &name.local,
+                    &functions::signatures::key(name),
                     args,
                     &ctx,
                     collation,
@@ -263,6 +335,9 @@ impl<'a> FunctionItem<'a> {
                 query,
                 variables,
                 timezone,
+                base_uri,
+                resources,
+                clock,
                 scan_only,
             } => {
                 if depth >= 64 {
@@ -271,6 +346,9 @@ impl<'a> FunctionItem<'a> {
                 let ctx = DynamicContext {
                     variables: variables.clone(),
                     implicit_timezone: *timezone,
+                    base_uri: base_uri.clone(),
+                    resources: resources.clone(),
+                    clock: clock.clone(),
                     scan_only: *scan_only,
                     call_depth: depth + 1,
                     ..DynamicContext::default()

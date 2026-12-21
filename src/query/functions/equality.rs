@@ -3,7 +3,7 @@ use super::*;
 use crate::{NodeKind, ValueKind};
 use std::collections::HashSet;
 
-fn equal(a: &Atomic, b: &Atomic, collation: &Collation, tz: i16) -> Result<bool> {
+pub(super) fn equal(a: &Atomic, b: &Atomic, collation: &Collation, tz: i16) -> Result<bool> {
     let nan = |v: &Atomic| matches!(v.primitive(),Atomic::Double(n) if n.is_nan());
     if nan(a) && nan(b) {
         return Ok(true);
@@ -104,11 +104,9 @@ pub(super) fn deep_equal(
     collation: &Collation,
     tz: i16,
 ) -> Result<bool> {
-    if left
-        .iter()
-        .chain(right)
-        .any(|item| matches!(item, Item::Function(_)))
-    {
+    if left.iter().chain(right).any(
+        |item| matches!(item, Item::Function(f) if f.as_map().is_none() && f.as_array().is_none()),
+    ) {
         return Err((FOTY0015, "cannot compare function items"));
     }
     if left.len() != right.len() {
@@ -116,6 +114,34 @@ pub(super) fn deep_equal(
     }
     for (a, b) in left.iter().zip(right) {
         let same = match (a, b) {
+            (Item::Function(x), Item::Function(y)) => {
+                if let (Some(a), Some(b)) = (x.as_array(), y.as_array()) {
+                    if a.len() != b.len() {
+                        return Ok(false);
+                    }
+                    for (l, r) in a.iter().zip(b) {
+                        if !deep_equal(l, r, collation, tz)? {
+                            return Ok(false);
+                        }
+                    }
+                    true
+                } else if let (Some(a), Some(b)) = (x.as_map(), y.as_map()) {
+                    if a.len() != b.len() {
+                        return Ok(false);
+                    }
+                    for (k, v) in a {
+                        let Some(i) = collections::position(b, k)? else {
+                            return Ok(false);
+                        };
+                        if !deep_equal(v, &b[i].1, collation, tz)? {
+                            return Ok(false);
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             (Item::Atomic(x), Item::Atomic(y)) => equal(x, y, collation, tz)?,
             (Item::Node(x), Item::Node(y)) => x == y || trees(x, y, collation),
             _ => false,

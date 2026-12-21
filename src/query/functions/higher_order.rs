@@ -13,7 +13,33 @@ pub(in crate::query) fn invoke<'a>(
     offset: usize,
 ) -> StdResult<Sequence<'a>, Error> {
     let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
+    if signatures::extended(name, args.len()).is_some() {
+        let signature = signatures::builtin(name, args.len());
+        for (value, ty) in args.iter_mut().zip(&signature.params) {
+            *value = types::convert(std::mem::take(value), Some(ty), namespaces)
+                .map_err(|code| error((code, "invalid standard function argument")))?;
+        }
+    }
     match name {
+        "error" => {
+            let mut e = error((FOER0000, "explicit error"));
+            if let Some([Item::Atomic(a)]) = args.first().map(Vec::as_slice)
+                && let Atomic::QName(q) = a.primitive()
+            {
+                e.error_name = Some(q.clone())
+            }
+            if let Some(description) = args.get(1) {
+                e.message = strings::string(description).map_err(error)?;
+            }
+            return Err(e);
+        }
+        "apply" | "random-number-generator" => {
+            return collections::call(name, args, ctx, collation, source, offset);
+        }
+        n if n.starts_with("map:") || n.starts_with("array:") => {
+            return collections::call(name, args, ctx, collation, source, offset);
+        }
+        "sort" => return super::library::sort(args, ctx, collation, source, offset),
         "function-lookup" => {
             let q = match single(&args[0]).map_err(error)?.map(Atomic::into_primitive) {
                 Some(Atomic::QName(q)) => q,

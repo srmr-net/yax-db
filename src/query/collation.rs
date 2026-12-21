@@ -49,7 +49,10 @@ impl Collation {
     pub(super) fn resolve(uri: &str) -> Result<Self, ErrorCode> {
         match uri {
             CODEPOINT => Ok(Self::Codepoint),
-            ASCII => Ok(Self::AsciiInsensitive),
+            // The FOTS catalog defines this URI for ASCII letters only.
+            ASCII | "http://www.w3.org/2010/09/qt-fots-catalog/collation/caseblind" => {
+                Ok(Self::AsciiInsensitive)
+            }
             UNICODE => Ok(Self::UnicodeInsensitive),
             _ if uri.split('?').next() == Some(UCA) => {
                 // An explicit URI in a predicate is often evaluated once

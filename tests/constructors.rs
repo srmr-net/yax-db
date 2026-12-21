@@ -133,7 +133,7 @@ fn standard_codes_are_structured_and_located() {
         ("9223372036854775807 + 1", FOAR0002),
         ("1/child::a", XPTY0019),
         ("error()", FOER0000),
-        ("translate('x', 'x', 'y')", Unsupported),
+        ("unsupported-example()", Unsupported),
     ] {
         let err = Query::xpath(expr)
             .and_then(|q| q.evaluate(&DynamicContext::default()))

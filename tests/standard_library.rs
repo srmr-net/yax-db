@@ -1,0 +1,274 @@
+use yax_db::{
+    Document,
+    query::{DynamicContext, ErrorCode::*, Item, Language, QName, Query, StaticContext},
+};
+
+fn check_in(source: &str, ctx: &DynamicContext<'_>, expected: &[&str]) {
+    for q in [Query::xpath(source), Query::xquery(source)] {
+        let result = q
+            .and_then(|q| q.evaluate(ctx))
+            .unwrap_or_else(|e| panic!("{source}: {e}"));
+        assert_eq!(
+            result.iter().map(Item::string_value).collect::<Vec<_>>(),
+            expected,
+            "{source}"
+        );
+    }
+}
+fn check(source: &str, expected: &[&str]) {
+    check_in(source, &DynamicContext::default(), expected)
+}
+
+#[test]
+fn exact_lookup_uses_expanded_names_and_converts_arguments() {
+    check(
+        "function-lookup(xs:QName('math:pow'),2)(2,3),
+        math:sqrt#1(81), empty(math:sin(())),
+        empty(function-lookup(xs:QName('fn:pow'),2)),
+        empty(function-lookup(xs:QName('array:get'),3)),
+        function-lookup(xs:QName('fn:translate'),3)('ababa','aab','XYZ'),
+        normalize-unicode('é'), encode-for-uri('a b'),
+        resolve-uri('../x','https://example.org/a/b'),
+        contains-token(('a b','c'),' b ')",
+        &[
+            "8",
+            "9",
+            "true",
+            "true",
+            "true",
+            "XZXZX",
+            "é",
+            "a%20b",
+            "https://example.org/x",
+            "true",
+        ],
+    );
+    let mut sc = StaticContext::default();
+    sc.namespace("math", "urn:shadow");
+    let v = sc
+        .compile(Language::XPath, "function-lookup(xs:QName('math:pi'),0)")
+        .unwrap()
+        .evaluate(&DynamicContext::default())
+        .unwrap();
+    assert!(v.is_empty());
+}
+
+#[test]
+fn temporal_and_picture_functions() {
+    check(
+        "current-dateTime() eq current-dateTime#0(),
+        months-from-duration(xs:duration('-P15M')),
+        adjust-date-to-timezone(xs:date('2024-03-01+10:00'),xs:dayTimeDuration('-PT5H')),
+        format-date(xs:date('2024-02-29'),'[Y0001]-[M01]-[D01]'),
+        format-number(1234.5,'#,##0.00'), format-integer(27,'A'),
+        year-from-dateTime(parse-ietf-date('Sun, 06 Nov 1994 08:49:37 GMT'))",
+        &[
+            "true",
+            "-3",
+            "2024-02-29-05:00",
+            "2024-02-29",
+            "1,234.50",
+            "AA",
+            "1994",
+        ],
+    );
+}
+
+#[test]
+fn arrays_preserve_members_and_callback_contracts() {
+    check(
+        "let $a := [(1,2),(),3] return (
+        array:size($a), count($a(2)), array:for-each($a,count#1)(1),
+        array:fold-right([1,2,3],0,function($x,$acc){$x - $acc}),
+        array:flatten(array:sort([3,1,2])), apply(concat#2,['a','b']),
+        sum([[1,2],3]), deep-equal(array {1 to 3},[1,2,3]),
+        array:for-each-pair([1,2],[4],function($a,$b){$a+$b})(1),
+        array:filter([1,2],function($x){$x gt 1})(1))",
+        &[
+            "3", "0", "2", "2", "1", "2", "3", "ab", "6", "true", "5", "2",
+        ],
+    );
+}
+
+#[test]
+fn maps_are_callable_and_preserve_empty_bindings() {
+    check(
+        "let $m := map:merge((map{'x':1,'y':()},map:entry('x',2)), map{'duplicates':'combine'})
+        return (map:size($m),map:contains($m,'y'),$m('x'),map:get(map:put($m,'x',4),'x'),
+        array:size(map:find([$m,$m],'y')),map:size(map:remove($m,('x','y'))),
+        map:entry(3,5) instance of function(xs:anyAtomicType) as xs:integer?,
+        map:entry(3,5) instance of map(xs:integer,xs:integer),
+        deep-equal(map{'a':1,'b':2},map{'b':2,'a':1}))",
+        &["2", "true", "1", "2", "4", "2", "0", "true", "true", "true"],
+    );
+}
+
+#[test]
+fn transient_documents_and_serialization() {
+    check(
+        "let $d := parse-xml-fragment('text<a>1</a><b>2</b>') return (
+        count($d/*),local-name($d/*[2]),serialize($d/*[1]),string($d),
+        namespace-uri(json-to-xml('{}')/*),parse-json('[true,null]')(1),
+        serialize([1,(),false()],map{'method':'json'}))",
+        &[
+            "2",
+            "b",
+            "<a>1</a>",
+            "text12",
+            "http://www.w3.org/2005/xpath-functions",
+            "true",
+            "[1,null,false]",
+        ],
+    );
+    assert!(Document::from_xml("<a/><b/>").is_err());
+}
+
+#[test]
+fn resource_access_is_explicit_and_captured() {
+    let d = Document::from_xml("<r>ok</r>").unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.bind_document("urn:d", &d);
+    ctx.bind_collection("", vec!["urn:d".into()]);
+    ctx.bind_text("urn:t", "x\r\ny\rz\n");
+    ctx.bind_text("urn:j", r#"{"x":true}"#);
+    check_in(
+        "doc-available('file:///unbound'), doc#1('urn:d') is collection()[1],
+           document-uri(doc('urn:d')), uri-collection(), unparsed-text-lines#1('urn:t'),
+           json-doc('urn:j')('x'), unparsed-text-available('urn:other')",
+        &ctx,
+        &[
+            "false", "true", "urn:d", "urn:d", "x", "y", "z", "true", "false",
+        ],
+    );
+}
+
+#[test]
+fn bound_modules_and_stylesheets_are_invocable() {
+    let mut ctx = DynamicContext::default();
+    let Item::Function(f) = Query::xpath("upper-case#1")
+        .unwrap()
+        .evaluate(&ctx)
+        .unwrap()
+        .remove(0)
+    else {
+        panic!()
+    };
+    ctx.bind_module(
+        "urn:m",
+        vec![(
+            QName {
+                uri: "urn:m".into(),
+                local: "upper".into(),
+            },
+            f,
+        )],
+        vec![],
+    )
+    .unwrap();
+    ctx.bind_stylesheet("urn:sheet", |source| {
+        assert_eq!(source.string_value(), "in");
+        Document::from_xml("<out>done</out>").map_err(|_| FOXT0003)
+    });
+    check_in("function-lookup(xs:QName('fn:load-xquery-module'),2)('urn:m',map{})('functions')(QName('urn:m','upper'))(1)('ok'),
+ string(transform#1(map{'stylesheet-location':'urn:sheet','source-node':parse-xml('<r>in</r>')})('output'))",&ctx,&["OK","done"]);
+}
+
+#[test]
+fn sort_keys_and_repeatable_random_state() {
+    check(
+        "sort(('xx','a','bb'),(),string-length#1),
+ collation-key('a') eq collation-key('a'),
+ random-number-generator(7)('next')()('number') eq random-number-generator(7)('next')()('number'),
+ sort(random-number-generator(7)('permute')(1 to 3))",
+        &["a", "xx", "bb", "true", "true", "1", "2", "3"],
+    );
+}
+
+#[test]
+fn invalid_calls_report_errors() {
+    for (expr, code) in [
+        ("array:get([],1)", FOAY0001),
+        ("array:subarray([1],1,-1)", FOAY0002),
+        ("apply(count#1,[])", FOAP0001),
+        ("map{1:2,1:3}", XQDY0137),
+        (
+            "map:merge((map{1:2},map{1:3}),map{'duplicates':'reject'})",
+            FOJS0003,
+        ),
+        ("parse-json('{')", FOJS0001),
+        ("parse-xml('<a/><b/>')", FODC0006),
+        ("parse-xml('<!DOCTYPE a><a/>')", FODC0006),
+        ("doc('file:///missing')", FODC0002),
+        ("load-xquery-module('missing')", FOQM0002),
+        ("math:pow(1)", XPST0017),
+        ("array:filter([],count#2)", XPST0017),
+        ("array:filter([],concat#2)", XPTY0004),
+    ] {
+        let err = Query::xpath(expr)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{expr}: {err}")
+    }
+    let e = Query::xpath("error(QName('urn:custom','oops'),'details')")
+        .unwrap()
+        .evaluate(&DynamicContext::default())
+        .unwrap_err();
+    assert_eq!(e.error_name.unwrap().local, "oops");
+    assert_eq!(e.message, "details");
+}
+
+#[test]
+fn lookup_invocations_with_compound_catalog_assertions() {
+    check("abs(function-lookup(xs:QName('math:exp'),1)(1e0) - 2.71828182845) lt 1e-10,
+ contains(function-lookup(xs:QName('fn:serialize'),1)((1,true())),'1 true'),
+ contains(function-lookup(xs:QName('fn:serialize'),2)((1,false()),()),'1 false'),
+ function-lookup(xs:QName('fn:parse-ietf-date'),1)('Wed, 20 Aug 2014 19:36:01 GMT') eq xs:dateTime('2014-08-20T19:36:01Z'),
+ deep-equal(function-lookup(xs:QName('fn:json-to-xml'),1)('{}'),parse-xml('<map xmlns=\"http://www.w3.org/2005/xpath-functions\"/>')),
+ deep-equal(function-lookup(xs:QName('map:find'),2)((),17),[]),
+ (let $m := function-lookup(xs:QName('map:entry'),2)(3,5) return
+ ($m instance of map(xs:integer,xs:integer) and $m instance of function(xs:anyAtomicType) as xs:integer? and $m(3) eq 5 and map:size($m) eq 1 and map:size(map:remove($m,3)) eq 0 and map:size(map:remove($m,1)) eq 1))",&["true";7]);
+}
+
+#[test]
+fn lookup_captures_base_uri_and_host_settings() {
+    let mut sc = StaticContext::default();
+    sc.set_base_uri("https://example.org/q/").unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.bind_environment_variable("EXAMPLE", "test");
+    ctx.bind_text("https://example.org/q/a", "value");
+    ctx.set_trace_handler(|label, items| {
+        assert_eq!(label, "label");
+        assert_eq!(items[0].string_value(), "value")
+    });
+    let values=sc.compile(Language::XPath,"static-base-uri#0(),resolve-uri#1('a'),trace#2(unparsed-text('a'),'label'),environment-variable#1('EXAMPLE'),available-environment-variables()").unwrap().evaluate(&ctx).unwrap();
+    assert_eq!(
+        values.iter().map(Item::string_value).collect::<Vec<_>>(),
+        [
+            "https://example.org/q/",
+            "https://example.org/q/a",
+            "value",
+            "test",
+            "EXAMPLE"
+        ]
+    );
+}
+
+#[test]
+fn path_calls_capture_each_node_focus() {
+    let d = Document::from_xml("<root><a/><b/></root>").unwrap();
+    check_in(
+        "/root/*/function-lookup(xs:QName('fn:local-name'),0)(), /root/*/position(),count(/root/*/root())",
+        &DynamicContext::document(&d),
+        &["a", "b", "1", "2", "1"],
+    );
+}
+
+#[test]
+fn variable_step_retains_the_lookup_focus() {
+    let d = Document::from_xml("<root xml:base='urn:a'><extra xml:base='urn:b'/></root>").unwrap();
+    check_in(
+        "let $f := /root/function-lookup(xs:QName('fn:base-uri'),0) return /root/extra/$f()",
+        &DynamicContext::document(&d),
+        &["urn:a"],
+    );
+}

@@ -60,6 +60,7 @@ impl Set<'_> {
         }
 
         let mut docs = Vec::new();
+        let mut ctx = DynamicContext::default();
         if let Some(env) = case.child("environment") {
             let (env, dir) = if let Some(id) = env.attr("ref") {
                 if let Some(local) = self.set.named("environment").find(|e| e.get("name") == id) {
@@ -87,24 +88,57 @@ impl Set<'_> {
                         }
                         .map_err(|_| skip(format!("unknown environment collation {uri}")))?;
                     }
+                    "static-base-uri" if entry.get("uri") != "UNDEFINED" => sc
+                        .set_base_uri(entry.get("uri"))
+                        .map_err(|_| skip("invalid static base URI"))?,
+                    "resource"
+                        if matches!(
+                            entry.get("encoding").to_ascii_lowercase().as_str(),
+                            "" | "utf-8"
+                        ) =>
+                    {
+                        let text = read(dir, entry.get("file"), self.root)?;
+                        ctx.bind_text(entry.attr("uri").unwrap_or(entry.get("file")), text);
+                    }
+                    "collection" => {
+                        let mut uris = vec![];
+                        for source in entry.named("source") {
+                            if !matches!(source.get("validation"), "" | "skip") {
+                                return Err(skip("collection validation"));
+                            }
+                            let uri = source.attr("uri").unwrap_or(source.get("file"));
+                            let xml = read(dir, source.get("file"), self.root)?;
+                            docs.push((
+                                "",
+                                uri,
+                                Document::from_xml(&xml)
+                                    .map_err(|_| skip("unsupported collection document"))?,
+                            ));
+                            uris.push(uri.to_owned());
+                        }
+                        ctx.bind_collection(entry.get("uri"), uris);
+                    }
                     "namespace" => sc.namespace(entry.get("prefix"), entry.get("uri")),
                     "description" | "created" | "modified" => {}
                     "source" if matches!(entry.get("validation"), "" | "skip") => {
                         let role = entry.get("role");
-                        if role != "." && !role.starts_with('$') {
+                        if !role.is_empty() && role != "." && !role.starts_with('$') {
                             return Err(skip("source role"));
                         }
                         let xml = read(dir, entry.get("file"), self.root)?;
                         let doc = Document::from_xml(&xml)
                             .map_err(|_| skip("unsupported source document"))?;
-                        docs.push((role, doc));
+                        docs.push((role, entry.attr("uri").unwrap_or(entry.get("file")), doc));
                     }
                     other => return Err(skip(format!("environment {other}"))),
                 }
             }
         }
-        let mut ctx = DynamicContext::default();
-        for (role, doc) in &docs {
+        for (role, uri, doc) in &docs {
+            ctx.bind_document(*uri, doc);
+            if role.is_empty() {
+                continue;
+            }
             let node = Item::Node(Node::stored(doc, 0).unwrap());
             if *role == "." {
                 ctx.set_focus(node, 1, 1).unwrap()
@@ -136,7 +170,7 @@ impl Set<'_> {
             if e.code == yax_db::query::ErrorCode::Unsupported {
                 return Err(skip(format!("unverified error code: {e}")));
             }
-            if assertions::matches_error(result, &e.code.to_string()) {
+            if assertions::matches_error(result, &e.code_name()) {
                 Ok(())
             } else {
                 Err(("FAIL", e.to_string()))
@@ -202,11 +236,11 @@ mod tests {
         outcome("<test>1 div 0</test><result><any-of><assert-empty/><error code='FOAR0001'/></any-of></result>").unwrap();
         outcome("<test>xs:int('abc')</test><result><error code='FORG0001'/></result>").unwrap();
         for (expr, result, status) in [
-            ("translate('a', 'a', 'A')", "<error code='*'/>", "SKIP"),
+            ("unsupported-example()", "<error code='*'/>", "SKIP"),
             ("1 div 0", "<error code='FOAR0002'/>", "FAIL"),
             ("1", "<error code='XPST0003'/>", "FAIL"),
             (
-                "translate('a', 'a', 'A')",
+                "unsupported-example()",
                 "<assert-string-value>A</assert-string-value>",
                 "REJECTED",
             ),

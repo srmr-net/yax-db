@@ -1,10 +1,15 @@
 //! Standard functions shared by XPath and XQuery.
 use super::*;
 use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
+pub(super) mod collections;
+mod data;
 mod equality;
 mod higher_order;
+mod library;
+mod nodes;
 mod numbers;
 mod patterns;
+mod picture;
 pub(super) mod signatures;
 mod strings;
 pub(super) use higher_order::invoke;
@@ -57,7 +62,22 @@ fn call<'a>(
     if args.is_empty()
         && matches!(
             name,
-            "data" | "string" | "number" | "normalize-space" | "string-length"
+            "data"
+                | "string"
+                | "number"
+                | "normalize-space"
+                | "string-length"
+                | "node-name"
+                | "name"
+                | "local-name"
+                | "namespace-uri"
+                | "document-uri"
+                | "base-uri"
+                | "generate-id"
+                | "root"
+                | "has-children"
+                | "nilled"
+                | "path"
         )
     {
         args.push(vec![focus()?.0.clone()]);
@@ -114,7 +134,12 @@ fn call<'a>(
                 Integer(i64::try_from(f.arity()).map_err(|_| MATH)?)
             }
         }
-        "data" => return input.iter().map(|i| atomize(i).map(Item::Atomic)).collect(),
+        "data" => {
+            return collections::expand(&input)
+                .iter()
+                .map(|i| atomize(i).map(Item::Atomic))
+                .collect();
+        }
         "string" if matches!(input.as_slice(), [Item::Function(_)]) => {
             return Err((FOTY0014, "function has no string value"));
         }
@@ -178,12 +203,16 @@ fn call<'a>(
             return Ok(input);
         }
         "sum" | "avg" | "min" | "max" => {
-            return Ok(
-                numbers::aggregate(name, &input, &args, ctx.implicit_timezone, default)?
-                    .map(Item::Atomic)
-                    .into_iter()
-                    .collect(),
-            );
+            return Ok(numbers::aggregate(
+                name,
+                &collections::expand(&input),
+                &args,
+                ctx.implicit_timezone,
+                default,
+            )?
+            .map(Item::Atomic)
+            .into_iter()
+            .collect());
         }
         "abs" | "round" | "round-half-to-even" | "ceiling" | "floor" | "number" => {
             return Ok(numbers::scalar(name, &input, &args)?
@@ -194,7 +223,7 @@ fn call<'a>(
         "matches" | "replace" | "tokenize" | "analyze-string" => {
             return patterns::call(name, &input, &args);
         }
-        _ => return strings::call(name, &input, &args, default),
+        _ => return library::call(name, input, args, ctx, default),
     };
     Ok(vec![Item::Atomic(value)])
 }

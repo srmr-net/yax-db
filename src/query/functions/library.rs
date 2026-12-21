@@ -1,0 +1,386 @@
+//! Standard scalar functions and stable sorting by atomized sequence keys.
+use super::*;
+use Atomic::{Boolean, Double, Integer};
+use std::cmp::Ordering;
+use std::fmt::Write;
+
+pub(super) fn text_type(t: &str, s: String) -> Atomic {
+    schema::derived(t, s.clone(), Some(Atomic::String(s)))
+}
+fn escape(name: &str, s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        let keep = match name {
+            "encode-for-uri" => b.is_ascii_alphanumeric() || b"-_.~".contains(&b),
+            "iri-to-uri" => (33..=126).contains(&b) && !b"\"<>\\^`{|}".contains(&b),
+            _ => (32..=126).contains(&b),
+        };
+        if keep {
+            out.push(b as char)
+        } else {
+            write!(out, "%{b:02X}").unwrap();
+        }
+    }
+    out
+}
+
+pub(super) fn call<'a>(
+    name: &str,
+    input: Sequence<'a>,
+    args: Vec<Sequence<'a>>,
+    ctx: &DynamicContext<'a>,
+    default: &Collation,
+) -> Result<Sequence<'a>> {
+    let first = || single(&input);
+    let text = || strings::string(&input);
+    let arg = |i: usize| strings::string(&args[i]);
+    let scalar = match name {
+        "collation-key" => {
+            use base64::prelude::*;
+            let c = resolve_collation(args.first(), default)?;
+            if matches!(c, Collation::Locale(_)) {
+                return Err((FOCH0004, "no sort key for this collation"));
+            }
+            schema::derived(
+                "base64Binary",
+                BASE64_STANDARD.encode(c.key(&text()?).as_bytes()),
+                None,
+            )
+        }
+        "load-xquery-module"
+        | "transform"
+        | "doc"
+        | "doc-available"
+        | "collection"
+        | "uri-collection"
+        | "unparsed-text"
+        | "unparsed-text-lines"
+        | "unparsed-text-available"
+        | "json-doc"
+        | "json-to-xml"
+        | "parse-json"
+        | "serialize" => return data::call(name, input, args, ctx),
+        n if n.starts_with("format-") => return picture::call(n, input, args, ctx),
+        "parse-xml" | "parse-xml-fragment" => {
+            if input.is_empty() {
+                return Ok(vec![]);
+            }
+            let xml = text()?;
+            let doc = Document::read_xml(xml.as_bytes(), name == "parse-xml-fragment")
+                .map_err(|_| (FODC0006, "invalid XML"))?;
+            return Ok(vec![Item::Node(Node::generated(doc, 0))]);
+        }
+        "trace" => {
+            if let Some(trace) = ctx.resources.trace {
+                trace(
+                    &if args.is_empty() {
+                        String::new()
+                    } else {
+                        arg(0)?
+                    },
+                    &input,
+                )
+            }
+            return Ok(input);
+        }
+        "unordered" => return Ok(input),
+        "environment-variable" => {
+            return Ok(ctx
+                .resources
+                .environment
+                .get(&text()?)
+                .map(|s| Item::Atomic(Atomic::String(s.clone())))
+                .into_iter()
+                .collect());
+        }
+        "available-environment-variables" => {
+            return Ok(ctx
+                .resources
+                .environment
+                .keys()
+                .map(|s| Item::Atomic(Atomic::String(s.clone())))
+                .collect());
+        }
+        "static-base-uri" => {
+            return Ok(ctx
+                .base_uri
+                .iter()
+                .map(|s| Item::Atomic(text_type("anyURI", s.to_string())))
+                .collect());
+        }
+        "default-language" => text_type("language", "en".into()),
+        "math:pi" => Double(std::f64::consts::PI),
+        n if n.starts_with("math:") => {
+            let Some(x) = first()? else { return Ok(vec![]) };
+            let x = double(x.primitive())?;
+            let y = || double(single(&args[0])?.ok_or(TYPE)?.primitive());
+            Double(match n {
+                "math:exp" => x.exp(),
+                "math:exp10" => 10f64.powf(x),
+                "math:log" => x.ln(),
+                "math:log10" => x.log10(),
+                "math:pow" => {
+                    let y = y()?;
+                    if x == 1.0 || x == -1.0 && y.is_infinite() {
+                        1.0
+                    } else {
+                        x.powf(y)
+                    }
+                }
+                "math:sqrt" => x.sqrt(),
+                "math:sin" => x.sin(),
+                "math:cos" => x.cos(),
+                "math:tan" => x.tan(),
+                "math:asin" => x.asin(),
+                "math:acos" => x.acos(),
+                "math:atan" => x.atan(),
+                "math:atan2" => x.atan2(y()?),
+                _ => return Err(TYPE),
+            })
+        }
+        "index-of" => {
+            let key = single(&args[0])?.ok_or(TYPE)?;
+            let col = resolve_collation(args.get(1), default)?;
+            let mut result = Vec::new();
+            for (i, item) in input.iter().enumerate() {
+                match operators::compare(
+                    "eq",
+                    atomize(item)?,
+                    key.clone(),
+                    false,
+                    ctx.implicit_timezone,
+                    &col,
+                ) {
+                    Ok(true) => result.push(Item::Atomic(Integer(i as i64 + 1))),
+                    Ok(false) | Err((XPTY0004, _)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok(result);
+        }
+        "contains-token" => {
+            let token = arg(0)?;
+            let token = token.trim_matches([' ', '\t', '\n', '\r']);
+            let col = resolve_collation(args.get(1), default)?;
+            Boolean(
+                !token.is_empty()
+                    && input.iter().any(|v| {
+                        v.string_value()
+                            .split([' ', '\t', '\n', '\r'])
+                            .any(|t| !t.is_empty() && col.compare(token, t).is_eq())
+                    }),
+            )
+        }
+        "translate" => {
+            let mut map = HashMap::new();
+            let to = arg(1)?;
+            let mut chars = to.chars();
+            for c in arg(0)?.chars() {
+                map.entry(c).or_insert(chars.next());
+            }
+            Atomic::String(
+                text()?
+                    .chars()
+                    .filter_map(|c| map.get(&c).copied().unwrap_or(Some(c)))
+                    .collect(),
+            )
+        }
+        "normalize-unicode" => {
+            use icu_normalizer::{ComposingNormalizer as C, DecomposingNormalizer as D};
+            let s = text()?;
+            let form = if args.is_empty() {
+                "NFC".into()
+            } else {
+                arg(0)?
+                    .trim_matches([' ', '\t', '\r', '\n'])
+                    .to_ascii_uppercase()
+            };
+            Atomic::String(match form.as_str() {
+                "" => s,
+                "NFC" => C::new_nfc().normalize(&s),
+                "NFD" => D::new_nfd().normalize(&s),
+                "NFKC" => C::new_nfkc().normalize(&s),
+                "NFKD" => D::new_nfkd().normalize(&s),
+                _ => return Err((FOCH0003, "unknown Unicode normalization form")),
+            })
+        }
+        "encode-for-uri" | "iri-to-uri" | "escape-html-uri" => {
+            Atomic::String(escape(name, &text()?))
+        }
+        "resolve-uri" => {
+            use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
+            if input.is_empty() {
+                return Ok(vec![]);
+            }
+            let bad = (FORG0002, "invalid URI");
+            let relative = text()?;
+            let r = IriReferenceStr::new(&relative).map_err(|_| bad)?;
+            let resolved = if r.to_iri().is_ok() {
+                relative
+            } else {
+                let base = if args.is_empty() {
+                    ctx.base_uri
+                        .as_ref()
+                        .ok_or((FONS0005, "no static base URI"))?
+                        .to_string()
+                } else {
+                    arg(0)?
+                };
+                if base
+                    .split_once(':')
+                    .is_some_and(|(_, p)| !p.starts_with('/'))
+                {
+                    return Err(bad);
+                }
+                r.resolve_against(IriAbsoluteStr::new(&base).map_err(|_| bad)?)
+                    .to_string()
+            };
+            text_type("anyURI", resolved)
+        }
+        "prefix-from-QName" | "local-name-from-QName" | "namespace-uri-from-QName" => {
+            let Some(v) = first()? else { return Ok(vec![]) };
+            let Atomic::QName(q) = v.primitive() else {
+                return Err(TYPE);
+            };
+            match name {
+                "namespace-uri-from-QName" => text_type("anyURI", q.uri.clone()),
+                "local-name-from-QName" => text_type("NCName", q.local.clone()),
+                _ => {
+                    let s = v.string_value();
+                    let Some((p, _)) = s.split_once(':') else {
+                        return Ok(vec![]);
+                    };
+                    text_type("NCName", p.into())
+                }
+            }
+        }
+        "dateTime" | "parse-ietf-date" | "implicit-timezone" => {
+            return temporal(name, &input, &args, ctx);
+        }
+        n if n.starts_with("adjust-") || n.starts_with("current-") || n.contains("-from-") => {
+            return temporal(name, &input, &args, ctx);
+        }
+        "node-name"
+        | "root"
+        | "has-children"
+        | "path"
+        | "name"
+        | "local-name"
+        | "namespace-uri"
+        | "document-uri"
+        | "base-uri"
+        | "generate-id"
+        | "nilled"
+        | "id"
+        | "idref"
+        | "element-with-id"
+        | "lang"
+        | "innermost"
+        | "outermost"
+        | "in-scope-prefixes"
+        | "resolve-QName"
+        | "namespace-uri-for-prefix" => return nodes::call(name, input, args, ctx),
+        _ => return strings::call(name, &input, &args, default),
+    };
+    Ok(vec![Item::Atomic(scalar)])
+}
+
+fn temporal<'a>(
+    name: &str,
+    input: &[Item<'a>],
+    args: &[Sequence<'a>],
+    ctx: &DynamicContext<'a>,
+) -> Result<Sequence<'a>> {
+    Ok(schema::temporal::component(
+        name,
+        single(input)?.as_ref(),
+        args.first().map(Vec::as_slice),
+        ctx,
+    )
+    .map_err(|code| (code, "invalid temporal argument"))?
+    .into_iter()
+    .map(Item::Atomic)
+    .collect())
+}
+
+pub(super) fn compare_keys(
+    a: &[Atomic],
+    b: &[Atomic],
+    tz: i16,
+    col: &Collation,
+) -> Result<Ordering> {
+    let nan = |x: &Atomic| matches!(x.primitive(),Double(n) if n.is_nan());
+    for (x, y) in a.iter().zip(b) {
+        let order = if nan(x) || nan(y) {
+            nan(y).cmp(&nan(x))
+        } else if operators::compare("eq", x.clone(), y.clone(), false, tz, col)? {
+            Ordering::Equal
+        } else if operators::compare("lt", x.clone(), y.clone(), false, tz, col)? {
+            Ordering::Less
+        } else {
+            Ordering::Greater
+        };
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(a.len().cmp(&b.len()))
+}
+
+pub(super) fn sort<'a>(
+    args: Vec<Sequence<'a>>,
+    ctx: &DynamicContext<'a>,
+    default: &Collation,
+    source: &str,
+    offset: usize,
+) -> std::result::Result<Sequence<'a>, Error> {
+    let mut args = args.into_iter();
+    let members = args.next().unwrap().into_iter().map(|x| vec![x]).collect();
+    Ok(
+        sorted(members, args.as_slice(), ctx, default, source, offset)?
+            .into_iter()
+            .flatten()
+            .collect(),
+    )
+}
+pub(super) fn sorted<'a>(
+    input: Vec<Sequence<'a>>,
+    args: &[Sequence<'a>],
+    ctx: &DynamicContext<'a>,
+    default: &Collation,
+    source: &str,
+    offset: usize,
+) -> std::result::Result<Vec<Sequence<'a>>, Error> {
+    let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
+    let mut args = args.iter();
+    let col = resolve_collation(args.next().filter(|v| !v.is_empty()), default).map_err(error)?;
+    let f = args.next();
+    let mut keyed = Vec::with_capacity(input.len());
+    for item in input {
+        let key = if let Some([Item::Function(f)]) = f.map(Vec::as_slice) {
+            f.invoke_checked(vec![item.clone()], ctx.call_depth, source, offset)?
+                .iter()
+                .map(atomize)
+                .collect::<Result<Vec<_>>>()
+                .map_err(error)?
+        } else {
+            collections::flatten(&item)
+                .iter()
+                .map(atomize)
+                .collect::<Result<Vec<_>>>()
+                .map_err(error)?
+        };
+        keyed.push((item, key));
+    }
+    let mut fault = None;
+    keyed.sort_by(|a, b| {
+        compare_keys(&a.1, &b.1, ctx.implicit_timezone, &col).unwrap_or_else(|e| {
+            fault = Some(e);
+            Ordering::Equal
+        })
+    });
+    if let Some(e) = fault {
+        return Err(error(e));
+    }
+    Ok(keyed.into_iter().map(|(i, _)| i).collect())
+}

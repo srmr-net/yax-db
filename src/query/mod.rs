@@ -25,6 +25,9 @@ use parser::{Expr, Kind, Step};
 use std::collections::HashMap;
 pub use xdm::*;
 
+const MATH_NS: &str = "http://www.w3.org/2005/xpath-functions/math";
+const MAP_NS: &str = "http://www.w3.org/2005/xpath-functions/map";
+const ARRAY_NS: &str = "http://www.w3.org/2005/xpath-functions/array";
 const FN: &str = "http://www.w3.org/2005/xpath-functions";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +53,7 @@ pub enum ErrorCode {
     XPDY0002,
     XPDY0050,
     XPTY0004,
+    XPTY0018,
     XPTY0019,
     XPTY0020,
     XPTY0117,
@@ -62,6 +66,38 @@ pub enum ErrorCode {
     FOCA0003,
     FOCA0005,
     FOER0000,
+    FOCH0003,
+    FOCH0004,
+    FODT0003,
+    FORG0008,
+    FORG0002,
+    FORG0010,
+    FONS0005,
+    FODC0002,
+    FODC0006,
+    FOUT1170,
+    FOUT1190,
+    FODF1280,
+    FODF1310,
+    FOFD1340,
+    FOFD1350,
+    FOJS0001,
+    FOJS0003,
+    FOJS0005,
+    FOJS0006,
+    XQDY0137,
+    FOAY0001,
+    FOAY0002,
+    FOAP0001,
+    FOQM0001,
+    FOQM0002,
+    FOQM0005,
+    FOXT0002,
+    FOXT0003,
+    SERE0020,
+    SERE0022,
+    SERE0023,
+    SENR0001,
     FOTY0013,
     FOTY0014,
     FOTY0015,
@@ -99,8 +135,9 @@ impl std::fmt::Display for ErrorCode {
     }
 }
 #[derive(Debug, thiserror::Error)]
-#[error("{code} at {line}:{column}: {message}")]
+#[error("{} at {line}:{column}: {message}", self.code_name())]
 pub struct Error {
+    pub error_name: Option<QName>,
     pub code: ErrorCode,
     pub phase: ErrorPhase,
     pub line: usize,
@@ -109,6 +146,15 @@ pub struct Error {
     pub message: String,
 }
 impl Error {
+    /// The exact error QName supplied to fn:error, or the standard local code.
+    pub fn code_name(&self) -> String {
+        match &self.error_name {
+            None => self.code.to_string(),
+            Some(q) if q.uri == "http://www.w3.org/2005/xqt-errors" => q.local.clone(),
+            Some(q) => format!("Q{{{}}}{}", q.uri, q.local),
+        }
+    }
+
     fn at(source: &str, offset: usize, message: &str) -> Self {
         Self {
             phase: ErrorPhase::Static,
@@ -119,6 +165,7 @@ impl Error {
         let prefix = &source[..offset];
         Self {
             code,
+            error_name: None,
             phase: code.phase(),
             offset,
             line: prefix.bytes().filter(|&b| b == b'\n').count() + 1,
@@ -129,15 +176,20 @@ impl Error {
 }
 
 pub struct StaticContext {
+    base_uri: Option<Arc<str>>,
     collation: Collation,
     namespaces: HashMap<String, String>,
 }
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            base_uri: None,
             collation: Collation::Codepoint,
             namespaces: HashMap::from([
                 ("fn".into(), FN.into()),
+                ("math".into(), MATH_NS.into()),
+                ("map".into(), MAP_NS.into()),
+                ("array".into(), ARRAY_NS.into()),
                 ("xs".into(), XS.into()),
                 ("err".into(), "http://www.w3.org/2005/xqt-errors".into()),
                 ("xml".into(), "http://www.w3.org/XML/1998/namespace".into()),
@@ -146,6 +198,13 @@ impl Default for StaticContext {
     }
 }
 impl StaticContext {
+    /// Set an absolute base URI for subsequently compiled queries.
+    pub fn set_base_uri(&mut self, uri: &str) -> Result<(), ErrorCode> {
+        iri_string::types::IriAbsoluteStr::new(uri).map_err(|_| FORG0002)?;
+        self.base_uri = Some(uri.into());
+        Ok(())
+    }
+
     /// Set the default string collation for subsequently compiled expressions.
     /// An invalid URI leaves the current default unchanged.
     pub fn set_default_collation(&mut self, uri: &str) -> Result<(), ErrorCode> {
@@ -166,6 +225,7 @@ impl StaticContext {
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
         let (expr, collation) = parser::parse(source, self, language)?;
         Ok(Query {
+            base_uri: self.base_uri.clone(),
             expr: Arc::new(expr),
             collation,
             source: source.into(),
@@ -176,14 +236,113 @@ impl StaticContext {
 
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
+    base_uri: Option<Arc<str>>,
+    resources: Arc<Resources<'a>>,
     focus: Option<(Item<'a>, usize, usize)>,
     variables: Variables<'a>,
     index: Arc<OnceLock<(&'a Document, NameIndex<'a>)>>,
     scan_only: bool,
     implicit_timezone: i16,
+    clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
     call_depth: usize,
 }
+#[derive(Default, Clone)]
+struct Resources<'a> {
+    environment: std::collections::BTreeMap<String, String>,
+    trace: Option<fn(&str, &[Item<'_>])>,
+    modules: HashMap<String, FunctionItem<'a>>,
+    stylesheets: HashMap<String, Stylesheet>,
+    documents: HashMap<String, &'a Document>,
+    texts: HashMap<String, String>,
+    collections: HashMap<String, Vec<String>>,
+}
+/// A host-compiled stylesheet with a single principal document result.
+pub type Stylesheet = fn(&Node<'_>) -> Result<Document, ErrorCode>;
 impl<'a> DynamicContext<'a> {
+    /// Expose one variable without reading the process environment.
+    pub fn bind_environment_variable(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        Arc::make_mut(&mut self.resources)
+            .environment
+            .insert(name.into(), value.into());
+    }
+    /// Install a trace receiver. By default trace() produces no diagnostics.
+    pub fn set_trace_handler(&mut self, handler: fn(&str, &[Item<'_>])) {
+        Arc::make_mut(&mut self.resources).trace = Some(handler);
+    }
+    /// Register a compiled stylesheet by URI for transform() with source-node.
+    pub fn bind_stylesheet(&mut self, uri: impl Into<String>, stylesheet: Stylesheet) {
+        Arc::make_mut(&mut self.resources)
+            .stylesheets
+            .insert(uri.into(), stylesheet);
+    }
+    /// Register public exports for load-xquery-module(). Overloads are keyed by arity.
+    pub fn bind_module(
+        &mut self,
+        uri: &str,
+        functions: Vec<(QName, FunctionItem<'a>)>,
+        variables: Vec<(QName, Sequence<'a>)>,
+    ) -> Result<(), ErrorCode> {
+        if uri.is_empty() {
+            return Err(FOQM0001);
+        }
+        let mut exports: HashMap<QName, HashMap<usize, FunctionItem<'a>>> = HashMap::new();
+        for (q, f) in functions {
+            if q.uri != uri || exports.entry(q).or_default().insert(f.arity(), f).is_some() {
+                return Err(FOQM0005);
+            }
+        }
+        let mut vars = HashMap::new();
+        for (q, v) in variables {
+            if q.uri != uri || vars.insert(q, v).is_some() {
+                return Err(FOQM0005);
+            }
+        }
+        let map = |m| vec![Item::Function(FunctionItem::map(m))];
+        let funcs = exports
+            .into_iter()
+            .map(|(q, fs)| {
+                (
+                    Atomic::QName(q),
+                    map(fs
+                        .into_iter()
+                        .map(|(arity, f)| (Atomic::Integer(arity as i64), vec![Item::Function(f)]))
+                        .collect()),
+                )
+            })
+            .collect();
+        let vars = vars
+            .into_iter()
+            .map(|(q, v)| (Atomic::QName(q), v))
+            .collect();
+        let module = FunctionItem::map(vec![
+            (Atomic::String("functions".into()), map(funcs)),
+            (Atomic::String("variables".into()), map(vars)),
+        ]);
+        Arc::make_mut(&mut self.resources)
+            .modules
+            .insert(uri.into(), module);
+        Ok(())
+    }
+
+    /// Expose an existing snapshot to doc() under this URI.
+    pub fn bind_document(&mut self, uri: impl Into<String>, doc: &'a Document) {
+        Arc::make_mut(&mut self.resources)
+            .documents
+            .insert(uri.into(), doc);
+    }
+    /// Expose UTF-8 text to unparsed-text() and json-doc(). No implicit I/O occurs.
+    pub fn bind_text(&mut self, uri: impl Into<String>, text: impl Into<String>) {
+        Arc::make_mut(&mut self.resources)
+            .texts
+            .insert(uri.into(), text.into());
+    }
+    /// Register document URIs in order. The empty name selects the default collection.
+    pub fn bind_collection(&mut self, name: impl Into<String>, uris: Vec<String>) {
+        Arc::make_mut(&mut self.resources)
+            .collections
+            .insert(name.into(), uris);
+    }
+
     pub(crate) fn index_for(&self, doc: &'a Document) -> Option<&NameIndex<'a>> {
         let (owner, index) = self.index.get_or_init(|| (doc, doc.name_index()));
         std::ptr::eq(*owner, doc).then_some(index)
@@ -229,6 +388,7 @@ impl<'a> DynamicContext<'a> {
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    base_uri: Option<Arc<str>>,
     collation: Collation,
     source: Arc<str>,
     expr: Arc<Expr>,
@@ -242,7 +402,10 @@ impl Query {
         StaticContext::default().compile(Language::XQuery, source)
     }
     pub fn evaluate<'a>(&self, context: &DynamicContext<'a>) -> Result<Sequence<'a>, Error> {
-        self.eval(&self.expr, context, &mut Vec::new())
+        let mut context = context.clone();
+        context.base_uri = self.base_uri.clone();
+        context.clock = Arc::default();
+        self.eval(&self.expr, &context, &mut Vec::new())
     }
 
     fn eval<'a, 'q>(
@@ -305,6 +468,34 @@ impl Query {
                 locals.pop();
                 return result;
             }
+            Kind::Array(items, curly) => {
+                let mut v = vec![];
+                for item in items {
+                    let seq = self.eval(item, ctx, locals)?;
+                    if *curly {
+                        v.extend(seq.into_iter().map(|x| vec![x]))
+                    } else {
+                        v.push(seq)
+                    }
+                }
+                return Ok(vec![Item::Function(FunctionItem::array(v))]);
+            }
+            Kind::Map(pairs) => {
+                let mut m = vec![];
+                for (k, v) in pairs {
+                    let key = operators::single(&self.eval(k, ctx, locals)?)
+                        .map_err(|(c, m)| error(c, m))?
+                        .ok_or_else(|| error(XPTY0004, "empty map key"))?;
+                    if functions::collections::position(&m, &key)
+                        .map_err(|(c, m)| error(c, m))?
+                        .is_some()
+                    {
+                        return Err(error(XQDY0137, "duplicate map key"));
+                    }
+                    m.push((key, self.eval(v, ctx, locals)?))
+                }
+                return Ok(vec![Item::Function(FunctionItem::map(m))]);
+            }
             Kind::Sequence(items) => {
                 let mut out = vec![];
                 for item in items {
@@ -343,13 +534,27 @@ impl Query {
             }
             Kind::Binary(op, left, right) => {
                 let a = self.eval(left, ctx, locals)?;
-                if op == "!" {
+                if op == "!" || op == "/" {
+                    let mut a = a;
+                    if op == "/" {
+                        if a.iter().any(|v| !matches!(v, Item::Node(_))) {
+                            return Err(error(XPTY0019, "path requires nodes"));
+                        }
+                        axes::normalize(&mut a)
+                    }
+
                     let mut nested = ctx.clone();
                     let size = a.len();
                     let mut out = vec![];
                     for (i, item) in a.into_iter().enumerate() {
                         nested.focus = Some((item, i + 1, size));
                         out.extend(self.eval(right, &nested, locals)?);
+                    }
+                    if op == "/" && out.iter().any(|v| matches!(v, Item::Node(_))) {
+                        if !out.iter().all(|v| matches!(v, Item::Node(_))) {
+                            return Err(error(XPTY0018, "mixed node and non-node path results"));
+                        }
+                        axes::normalize(&mut out)
                     }
                     return Ok(out);
                 }

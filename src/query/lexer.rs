@@ -87,6 +87,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             }
             b'/' if rest.starts_with("//") => i += 2,
             b':' if rest.starts_with(":=") => i += 2,
+            b':' => i += 1,
             b'0'..=b'9' | b'.'
                 if bytes[i] != b'.' || bytes.get(i + 1).is_some_and(u8::is_ascii_digit) =>
             {

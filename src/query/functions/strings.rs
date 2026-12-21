@@ -79,7 +79,7 @@ pub(super) fn call<'a>(
         _ => {
             use collation::Search;
             let collation = resolve_collation(args.get(1), default)?;
-            let (source, needle) = (string(input)?, string(&args[0])?);
+            let (source, needle) = (string(input)?, string(args.first().ok_or(TYPE)?)?);
             if matches!(name, "compare" | "codepoint-equal")
                 && (input.is_empty() || args[0].is_empty())
             {

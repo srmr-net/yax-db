@@ -34,6 +34,8 @@ pub(super) enum ItemType {
     Typed(Arc<Signature>),
     Map,
     Array,
+    MapOf(String, Box<SequenceType>),
+    ArrayOf(Box<SequenceType>),
 }
 
 #[derive(Debug, Clone)]
@@ -92,13 +94,16 @@ fn node_subtype(actual: &Test, expected: &Test) -> bool {
 }
 
 impl ItemType {
-    fn subtype_of(&self, target: &Self) -> bool {
+    pub(super) fn subtype_of(&self, target: &Self) -> bool {
         use ItemType::*;
         match (self, target) {
             (_, Any)
             | (Function | Typed(_) | Map | Array, Function)
             | (Map, Map)
             | (Array, Array) => true,
+            (MapOf(..), Map | Function) | (ArrayOf(_), Array | Function) => true,
+            (MapOf(k, v), MapOf(l, w)) => subtype(k, l) && v.subtype_of(w),
+            (ArrayOf(a), ArrayOf(b)) => a.subtype_of(b),
             (Atomic(a), Atomic(b)) => subtype(a, b),
             (Node(a), Node(b)) => node_subtype(a, b),
             (Typed(a), Typed(b)) => a.conforms_to(b),
@@ -123,7 +128,7 @@ impl SequenceType {
         Self::Items(ItemType::Any, Occurrence::Many)
     }
 
-    fn subtype_of(&self, target: &Self) -> bool {
+    pub(super) fn subtype_of(&self, target: &Self) -> bool {
         // xs:error has no values. Its optional and zero-or-more forms
         // admit only the empty sequence.
         let normalize = |ty: &Self| match ty {
@@ -158,6 +163,15 @@ impl SequenceType {
         };
         fits && items.iter().all(|item| match (target, item) {
             (ItemType::Any, _) | (ItemType::Function, Item::Function(_)) => true,
+            (ItemType::MapOf(k, v), Item::Function(f)) => f.as_map().is_some_and(|m| {
+                m.iter()
+                    .all(|(key, value)| subtype(key.type_name(), k) && v.matches(value))
+            }),
+            (ItemType::ArrayOf(t), Item::Function(f)) => {
+                f.as_array().is_some_and(|a| a.iter().all(|v| t.matches(v)))
+            }
+            (ItemType::Map, Item::Function(f)) => f.as_map().is_some(),
+            (ItemType::Array, Item::Function(f)) => f.as_array().is_some(),
             (ItemType::Typed(signature), Item::Function(f)) => f.matches(signature),
             (ItemType::Node(test), Item::Node(n)) => {
                 axes::matches_kind(n.document(), n.pre(), test, false)
@@ -258,6 +272,9 @@ pub(super) fn convert<'a>(
         }
     }
     if let SequenceType::Items(ItemType::Atomic(name), _) = target {
+        if let std::borrow::Cow::Owned(flat) = functions::collections::expand(&values) {
+            values = flat
+        }
         for item in &mut values {
             let value = item.atomize()?;
             let actual = value.type_name();

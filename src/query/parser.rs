@@ -22,6 +22,8 @@ pub(super) enum Kind {
     Context,
     Variable(QName),
     Sequence(Vec<Expr>),
+    Map(Vec<(Expr, Expr)>),
+    Array(Vec<Expr>, bool),
     If {
         condition: Box<Expr>,
         then_branch: Box<Expr>,
@@ -329,22 +331,7 @@ impl<'a> Parser<'a> {
                 kind: Kind::Unary(s == "-", Box::new(self.binary(UNARY_PRECEDENCE)?)),
             }
         } else {
-            let kind = self.primary(s)?;
-            let mut base = Expr { offset, kind };
-            let mut postfixes = 0;
-            while matches!(self.peek(), "[" | "(") {
-                postfixes += 1;
-                if self.depth + postfixes > 64 {
-                    return Err(self.error("postfix nesting limit exceeded"));
-                }
-                let offset = self.tokens[self.pos].start;
-                let kind = if self.peek() == "(" {
-                    Kind::Invoke(Box::new(base), self.arguments()?)
-                } else {
-                    Kind::Filter(Box::new(base), self.predicates()?)
-                };
-                base = Expr { offset, kind };
-            }
+            let mut base = self.postfix()?;
             if matches!(self.peek(), "/" | "//") {
                 base = Expr {
                     offset,
@@ -387,6 +374,27 @@ impl<'a> Parser<'a> {
         }
         self.depth -= 1;
         Ok(expr)
+    }
+    fn postfix(&mut self) -> Result<Expr, Error> {
+        let offset = self.tokens[self.pos].start;
+        let s = self.peek();
+        let kind = self.primary(s)?;
+        let mut base = Expr { offset, kind };
+        let mut postfixes = 0;
+        while matches!(self.peek(), "[" | "(") {
+            postfixes += 1;
+            if self.depth + postfixes > 64 {
+                return Err(self.error("postfix nesting limit exceeded"));
+            }
+            let offset = self.tokens[self.pos].start;
+            let kind = if self.peek() == "(" {
+                Kind::Invoke(Box::new(base), self.arguments()?)
+            } else {
+                Kind::Filter(Box::new(base), self.predicates()?)
+            };
+            base = Expr { offset, kind };
+        }
+        Ok(base)
     }
     fn predicates(&mut self) -> Result<Vec<Expr>, Error> {
         let mut list = vec![];
@@ -508,6 +516,38 @@ impl<'a> Parser<'a> {
         })))
     }
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if s == "map" && self.next_is("{") {
+            self.pos += 2;
+            let mut pairs = vec![];
+            if !self.take("}") {
+                loop {
+                    let k = self.single()?;
+                    self.expect(":")?;
+                    pairs.push((k, self.single()?));
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+                self.expect("}")?
+            }
+            return Ok(Kind::Map(pairs));
+        }
+        let curly = s == "array" && self.next_is("{");
+        if curly || s == "[" {
+            self.pos += if curly { 2 } else { 1 };
+            let end = if curly { "}" } else { "]" };
+            let mut v = vec![];
+            if !self.take(end) {
+                loop {
+                    v.push(self.single()?);
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+                self.expect(end)?
+            }
+            return Ok(Kind::Array(v, curly));
+        }
         if s == "function" && self.next_is("(") {
             return self.inline();
         }
@@ -614,18 +654,7 @@ impl<'a> Parser<'a> {
             self.validate_function(&name, arity, start)?;
             return Ok(Kind::Reference(name, arity));
         }
-        if self.next_is("(")
-            && !matches!(
-                s,
-                "node"
-                    | "text"
-                    | "comment"
-                    | "processing-instruction"
-                    | "element"
-                    | "attribute"
-                    | "document-node"
-            )
-        {
+        if self.function_call() {
             let start = self.tokens[self.pos].start;
             let name = self.name(FN)?;
             let args = self.arguments()?;
@@ -641,13 +670,29 @@ impl<'a> Parser<'a> {
             if name.uri == XS {
                 return Ok(Kind::Constructor(name.local, Box::new(args.remove(0))));
             }
-            return Ok(Kind::Call(name.local, args));
+            return Ok(Kind::Call(
+                functions::signatures::key(&name).into_owned(),
+                args,
+            ));
         }
         self.path(if matches!(s, "/" | "//") {
             Start::Root
         } else {
             Start::Focus
         })
+    }
+    fn function_call(&self) -> bool {
+        self.next_is("(")
+            && !matches!(
+                self.peek(),
+                "node"
+                    | "text"
+                    | "comment"
+                    | "processing-instruction"
+                    | "element"
+                    | "attribute"
+                    | "document-node"
+            )
     }
     fn path(&mut self, start: Start) -> Result<Kind, Error> {
         use Axis::*;
@@ -661,6 +706,28 @@ impl<'a> Parser<'a> {
                 && matches!(self.peek(), "" | ")" | "," | "]" | "}" | "|" | "=")
             {
                 break;
+            }
+            if self.peek() == "$"
+                || self.function_call()
+                    && self
+                        .peek()
+                        .starts_with(|c: char| c.is_alphabetic() || c == '_')
+            {
+                if deep {
+                    steps.push(Step {
+                        deep: false,
+                        axis: DescendantOrSelf,
+                        test: Test::Any,
+                        predicates: vec![],
+                    })
+                }
+                let offset = self.tokens[self.pos].start;
+                let left = Expr {
+                    kind: Kind::Path(start, steps),
+                    offset,
+                };
+                let right = self.postfix()?;
+                return Ok(Kind::Binary("/".into(), Box::new(left), Box::new(right)));
             }
             let (axis, test) = if self.take("..") {
                 (Parent, Test::Any)
@@ -857,13 +924,29 @@ impl<'a> Parser<'a> {
                 "function" => self.function_test()?,
                 kind @ ("map" | "array") => {
                     self.pos += 2;
-                    self.expect("*")?;
-                    self.expect(")")?;
-                    if kind == "map" {
-                        ItemType::Map
+                    let test = if self.take("*") {
+                        if kind == "map" {
+                            ItemType::Map
+                        } else {
+                            ItemType::Array
+                        }
                     } else {
-                        ItemType::Array
-                    }
+                        if self.depth >= 64 {
+                            return Err(self.error("collection type nesting limit exceeded"));
+                        }
+                        self.depth += 1;
+                        let t = if kind == "map" {
+                            let key = self.schema_name(TypeUse::Item)?;
+                            self.expect(",")?;
+                            ItemType::MapOf(key, Box::new(self.sequence_type()?))
+                        } else {
+                            ItemType::ArrayOf(Box::new(self.sequence_type()?))
+                        };
+                        self.depth -= 1;
+                        t
+                    };
+                    self.expect(")")?;
+                    test
                 }
                 "empty-sequence" => {
                     return Err(self.coded(XPST0003, "empty-sequence is not an item type"));

@@ -102,6 +102,7 @@ pub struct TableBuilder {
     nodes: Vec<Node32>,
     open: Vec<usize>,
     has_root: bool,
+    pub(crate) fragment: bool,
 }
 
 impl Default for TableBuilder {
@@ -110,6 +111,7 @@ impl Default for TableBuilder {
             nodes: vec![Node32::document()],
             open: vec![0],
             has_root: false,
+            fragment: false,
         }
     }
 }
@@ -129,7 +131,7 @@ impl TableBuilder {
 
     pub fn start_element(&mut self, name_id: u32, namespace_id: u16) -> Result<usize, BuildError> {
         let (pre, parent) = self.position()?;
-        if parent == 0 && self.has_root {
+        if parent == 0 && self.has_root && !self.fragment {
             return Err(BuildError::MultipleRoots);
         }
         self.has_root = true;
@@ -157,7 +159,9 @@ impl TableBuilder {
                     count.checked_add(1).ok_or(BuildError::TooManyAttributes)?,
                 );
             }
-            ValueKind::Text if parent == 0 => return Err(BuildError::TopLevelText),
+            ValueKind::Text if parent == 0 && !self.fragment => {
+                return Err(BuildError::TopLevelText);
+            }
             _ => {}
         }
         self.nodes.push(node);
@@ -175,7 +179,7 @@ impl TableBuilder {
     }
 
     pub fn finish(mut self) -> Result<NodeTable, BuildError> {
-        if !self.has_root {
+        if !self.has_root && !self.fragment {
             return Err(BuildError::MissingRoot);
         }
         if self.open.len() != 1 {

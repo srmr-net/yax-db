@@ -47,11 +47,10 @@ type Build = fn(usize) -> (Vec<SequenceType>, SequenceType);
 
 fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
-        "error" if n != 0 => return None,
         "true" | "false" => (n == 0, |_| (vec![], boolean())),
         "position" | "last" => (n == 0, |_| (vec![], int())),
         "default-collation" => (n == 0, |_| (vec![], string())),
-        "error" => (n == 0, |_| (vec![], atomic("error", One))),
+
         "QName" => (n == 2, |_| {
             (vec![opt_str(), string()], atomic("QName", One))
         }),
@@ -169,19 +168,26 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
         "substring-before" | "substring-after" => ((2..=3).contains(&n), |_| {
             (vec![opt_str(), opt_str(), string()], string())
         }),
-        _ => return None,
+        _ => return extended(name, n),
     })
 }
 
 // Static calls distinguish unsupported libraries from invalid arities.
 // Dynamic lookup exposes only functions that can actually be called.
+pub(in crate::query) fn key(name: &QName) -> std::borrow::Cow<'_, str> {
+    let prefix = match name.uri.as_str() {
+        MATH_NS => "math",
+        MAP_NS => "map",
+        ARRAY_NS => "array",
+        _ => return (&name.local).into(),
+    };
+    format!("{prefix}:{}", name.local).into()
+}
+
 pub(in crate::query) fn available(name: &QName, arity: usize) -> Option<bool> {
     match name.uri.as_str() {
-        FN => declaration(&name.local, arity).map(|(valid, _)| valid),
+        FN | MATH_NS | MAP_NS | ARRAY_NS => declaration(&key(name), arity).map(|(valid, _)| valid),
         XS => Some(arity == 1 && schema::known(&name.local)),
-        "http://www.w3.org/2005/xpath-functions/map"
-        | "http://www.w3.org/2005/xpath-functions/array"
-        | "http://www.w3.org/2005/xpath-functions/math" => None,
         _ => Some(false),
     }
 }
@@ -199,7 +205,7 @@ pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
             result,
         };
     }
-    builtin(&name.local, n)
+    builtin(&key(name), n)
 }
 
 pub(super) fn builtin(name: &str, n: usize) -> Signature {
@@ -208,4 +214,275 @@ pub(super) fn builtin(name: &str, n: usize) -> Signature {
     let (mut params, result) = build(n);
     params.truncate(n);
     Signature { params, result }
+}
+
+fn opt_double() -> SequenceType {
+    atomic("double", Optional)
+}
+fn node(size: types::Occurrence) -> SequenceType {
+    SequenceType::Items(ItemType::Node(Box::new(parser::Test::Any)), size)
+}
+fn element(size: types::Occurrence) -> SequenceType {
+    SequenceType::Items(
+        ItemType::Node(Box::new(parser::Test::Element(None, None, true))),
+        size,
+    )
+}
+fn doc(size: types::Occurrence) -> SequenceType {
+    SequenceType::Items(ItemType::Node(Box::new(parser::Test::Document(None))), size)
+}
+fn strings() -> SequenceType {
+    atomic("string", Many)
+}
+fn uri() -> SequenceType {
+    atomic("anyURI", Optional)
+}
+fn opt(t: &str) -> SequenceType {
+    atomic(t, Optional)
+}
+fn map() -> SequenceType {
+    SequenceType::Items(ItemType::Map, One)
+}
+fn array() -> SequenceType {
+    SequenceType::Items(ItemType::Array, One)
+}
+pub(in crate::query) fn callable(f: &FunctionItem<'_>) -> Signature {
+    let (params, result) = if f.as_map().is_some() {
+        (vec![atom(One)], any())
+    } else if f.as_array().is_some() {
+        (vec![int()], any())
+    } else if f.arity() == 0 {
+        (vec![], map())
+    } else {
+        (vec![any()], any())
+    };
+    Signature { params, result }
+}
+pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
+    Some(match name {
+        "error" => (n <= 3, |n| {
+            (
+                vec![
+                    atomic("QName", if n == 1 { One } else { Optional }),
+                    string(),
+                    any(),
+                ],
+                atomic("error", One),
+            )
+        }),
+        "load-xquery-module" => (matches!(n, 1 | 2), |_| (vec![string(), map()], map())),
+        "transform" => (n == 1, |_| (vec![map()], map())),
+        "apply" => (n == 2, |_| (vec![function(), array()], any())),
+        "random-number-generator" => (n <= 1, |_| (vec![atom(Optional)], map())),
+        "map:entry" => (n == 2, |_| (vec![atom(One), any()], map())),
+        "map:merge" => (matches!(n, 1 | 2), |_| {
+            (vec![SequenceType::Items(ItemType::Map, Many), map()], map())
+        }),
+        "map:get" => (n == 2, |_| (vec![map(), atom(One)], any())),
+        "map:find" => (n == 2, |_| (vec![any(), atom(One)], array())),
+        "map:contains" => (n == 2, |_| (vec![map(), atom(One)], boolean())),
+        "map:put" => (n == 3, |_| (vec![map(), atom(One), any()], map())),
+        "map:remove" => (n == 2, |_| (vec![map(), atom(Many)], map())),
+        "map:keys" => (n == 1, |_| (vec![map()], atom(Many))),
+        "map:size" => (n == 1, |_| (vec![map()], int())),
+        "map:for-each" => (n == 2, |_| {
+            (vec![map(), callback(vec![atom(One), any()], any())], any())
+        }),
+        "array:join" => (n == 1, |_| {
+            (vec![SequenceType::Items(ItemType::Array, Many)], array())
+        }),
+        "array:flatten" => (n == 1, |_| (vec![any()], any())),
+        "array:size" => (n == 1, |_| (vec![array()], int())),
+        "array:get" => (n == 2, |_| (vec![array(), int()], any())),
+        "array:head" => (n == 1, |_| (vec![array()], any())),
+        "array:tail" | "array:reverse" => (n == 1, |_| (vec![array()], array())),
+        "array:append" => (n == 2, |_| (vec![array(), any()], array())),
+        "array:put" | "array:insert-before" => (n == 3, |_| (vec![array(), int(), any()], array())),
+        "array:remove" => (n == 2, |_| {
+            (vec![array(), atomic("integer", Many)], array())
+        }),
+        "array:subarray" => (matches!(n, 2 | 3), |_| {
+            (vec![array(), int(), int()], array())
+        }),
+        "array:sort" => ((1..=3).contains(&n), |_| {
+            (
+                vec![array(), opt_str(), callback(vec![any()], atom(Many))],
+                array(),
+            )
+        }),
+        "array:for-each" => (n == 2, |_| {
+            (vec![array(), callback(vec![any()], any())], array())
+        }),
+        "array:filter" => (n == 2, |_| {
+            (vec![array(), callback(vec![any()], boolean())], array())
+        }),
+        "array:for-each-pair" => (n == 3, |_| {
+            (
+                vec![array(), array(), callback(vec![any(), any()], any())],
+                array(),
+            )
+        }),
+        "array:fold-left" | "array:fold-right" => (n == 3, |_| {
+            (
+                vec![array(), any(), callback(vec![any(), any()], any())],
+                any(),
+            )
+        }),
+        "collation-key" => (matches!(n, 1 | 2), |_| {
+            (vec![string(), string()], atomic("base64Binary", One))
+        }),
+        "parse-json" | "json-doc" => (matches!(n, 1 | 2), |_| {
+            (vec![opt_str(), map()], item(Optional))
+        }),
+        "json-to-xml" => (matches!(n, 1 | 2), |_| {
+            (vec![opt_str(), map()], doc(Optional))
+        }),
+        "serialize" => (matches!(n, 1 | 2), |_| {
+            (vec![any(), item(Optional)], string())
+        }),
+        "doc" => (n == 1, |_| (vec![opt_str()], doc(Optional))),
+        "doc-available" => (n == 1, |_| (vec![opt_str()], boolean())),
+        "collection" => (n <= 1, |_| (vec![opt_str()], any())),
+        "uri-collection" => (n <= 1, |_| (vec![opt_str()], atomic("anyURI", Many))),
+        "unparsed-text" => (matches!(n, 1 | 2), |_| {
+            (vec![opt_str(), string()], opt_str())
+        }),
+        "unparsed-text-lines" => (matches!(n, 1 | 2), |_| {
+            (vec![opt_str(), string()], strings())
+        }),
+        "unparsed-text-available" => (matches!(n, 1 | 2), |_| {
+            (vec![opt_str(), string()], boolean())
+        }),
+        "format-integer" => (matches!(n, 2 | 3), |_| {
+            (vec![opt("integer"), string(), opt_str()], string())
+        }),
+        "format-number" => (matches!(n, 2 | 3), |_| {
+            (vec![num(), string(), opt_str()], string())
+        }),
+        "format-date" => (matches!(n, 2 | 5), |_| {
+            (
+                vec![opt("date"), string(), opt_str(), opt_str(), opt_str()],
+                opt_str(),
+            )
+        }),
+        "format-dateTime" => (matches!(n, 2 | 5), |_| {
+            (
+                vec![opt("dateTime"), string(), opt_str(), opt_str(), opt_str()],
+                opt_str(),
+            )
+        }),
+        "format-time" => (matches!(n, 2 | 5), |_| {
+            (
+                vec![opt("time"), string(), opt_str(), opt_str(), opt_str()],
+                opt_str(),
+            )
+        }),
+        "math:pi" => (n == 0, |_| (vec![], double())),
+        "math:atan2" => (n == 2, |_| (vec![double(), double()], double())),
+        "math:pow" => (n == 2, |_| {
+            (vec![opt_double(), atomic("numeric", One)], opt_double())
+        }),
+        "math:exp" | "math:exp10" | "math:log" | "math:log10" | "math:sqrt" | "math:sin"
+        | "math:cos" | "math:tan" | "math:asin" | "math:acos" | "math:atan" => {
+            (n == 1, |_| (vec![opt_double()], opt_double()))
+        }
+        "trace" => (matches!(n, 1 | 2), |_| (vec![any(), string()], any())),
+        "unordered" => (n == 1, |_| (vec![any()], any())),
+        "index-of" => (matches!(n, 2 | 3), |_| {
+            (
+                vec![atom(Many), atom(One), string()],
+                atomic("integer", Many),
+            )
+        }),
+        "contains-token" => (matches!(n, 2 | 3), |_| {
+            (vec![strings(), string(), string()], boolean())
+        }),
+        "normalize-unicode" => (matches!(n, 1 | 2), |_| {
+            (vec![opt_str(), string()], string())
+        }),
+        "translate" => (n == 3, |_| (vec![opt_str(), string(), string()], string())),
+        "encode-for-uri" | "iri-to-uri" | "escape-html-uri" => {
+            (n == 1, |_| (vec![opt_str()], string()))
+        }
+        "resolve-uri" => (matches!(n, 1 | 2), |_| (vec![opt_str(), string()], uri())),
+        "prefix-from-QName" | "local-name-from-QName" => {
+            (n == 1, |_| (vec![opt("QName")], opt("NCName")))
+        }
+        "namespace-uri-from-QName" => (n == 1, |_| (vec![opt("QName")], uri())),
+        "node-name" => (n <= 1, |_| (vec![node(Optional)], opt("QName"))),
+        "name" | "local-name" | "generate-id" => (n <= 1, |_| (vec![node(Optional)], string())),
+        "namespace-uri" => (n <= 1, |_| (vec![node(Optional)], atomic("anyURI", One))),
+        "path" => (n <= 1, |_| (vec![node(Optional)], opt_str())),
+        "root" => (n <= 1, |_| (vec![node(Optional)], node(Optional))),
+        "has-children" => (n <= 1, |_| (vec![node(Optional)], boolean())),
+        "nilled" => (n <= 1, |_| (vec![node(Optional)], opt("boolean"))),
+        "document-uri" | "base-uri" => (n <= 1, |_| (vec![node(Optional)], uri())),
+        "innermost" | "outermost" => (n == 1, |_| (vec![node(Many)], node(Many))),
+        "id" | "element-with-id" => (matches!(n, 1 | 2), |_| {
+            (vec![strings(), node(One)], element(Many))
+        }),
+        "idref" => (matches!(n, 1 | 2), |_| {
+            (vec![strings(), node(One)], node(Many))
+        }),
+        "lang" => (matches!(n, 1 | 2), |_| {
+            (vec![opt_str(), node(One)], boolean())
+        }),
+        "in-scope-prefixes" => (n == 1, |_| (vec![element(One)], strings())),
+        "resolve-QName" => (n == 2, |_| (vec![opt_str(), element(One)], opt("QName"))),
+        "namespace-uri-for-prefix" => (n == 2, |_| (vec![opt_str(), element(One)], uri())),
+        "environment-variable" => (n == 1, |_| (vec![string()], opt_str())),
+        "available-environment-variables" => (n == 0, |_| (vec![], strings())),
+        "default-language" => (n == 0, |_| (vec![], atomic("language", One))),
+        "parse-xml" | "parse-xml-fragment" => (n == 1, |_| (vec![opt_str()], doc(Optional))),
+        "static-base-uri" => (n == 0, |_| (vec![], uri())),
+        "sort" => (matches!(n, 1..=3), |_| {
+            (
+                vec![any(), opt_str(), callback(vec![item(One)], atom(Many))],
+                any(),
+            )
+        }),
+        "current-dateTime" => (n == 0, |_| (vec![], atomic("dateTime", One))),
+        "current-time" => (n == 0, |_| (vec![], atomic("time", One))),
+        "current-date" => (n == 0, |_| (vec![], atomic("date", One))),
+        "implicit-timezone" => (n == 0, |_| (vec![], atomic("dayTimeDuration", One))),
+        "dateTime" => (n == 2, |_| {
+            (vec![opt("date"), opt("time")], opt("dateTime"))
+        }),
+        "parse-ietf-date" => (n == 1, |_| (vec![opt_str()], opt("dateTime"))),
+        "adjust-date-to-timezone" => (matches!(n, 1 | 2), |_| {
+            (vec![opt("date"), opt("dayTimeDuration")], opt("date"))
+        }),
+        "adjust-dateTime-to-timezone" => (matches!(n, 1 | 2), |_| {
+            (
+                vec![opt("dateTime"), opt("dayTimeDuration")],
+                opt("dateTime"),
+            )
+        }),
+        "adjust-time-to-timezone" => (matches!(n, 1 | 2), |_| {
+            (vec![opt("time"), opt("dayTimeDuration")], opt("time"))
+        }),
+        "years-from-duration"
+        | "months-from-duration"
+        | "days-from-duration"
+        | "hours-from-duration"
+        | "minutes-from-duration" => (n == 1, |_| (vec![opt("duration")], opt("integer"))),
+        "seconds-from-duration" => (n == 1, |_| (vec![opt("duration")], opt("decimal"))),
+        "year-from-date" | "month-from-date" | "day-from-date" => {
+            (n == 1, |_| (vec![opt("date")], opt("integer")))
+        }
+        "year-from-dateTime"
+        | "month-from-dateTime"
+        | "day-from-dateTime"
+        | "hours-from-dateTime"
+        | "minutes-from-dateTime" => (n == 1, |_| (vec![opt("dateTime")], opt("integer"))),
+        "hours-from-time" | "minutes-from-time" => {
+            (n == 1, |_| (vec![opt("time")], opt("integer")))
+        }
+        "seconds-from-dateTime" => (n == 1, |_| (vec![opt("dateTime")], opt("decimal"))),
+        "seconds-from-time" => (n == 1, |_| (vec![opt("time")], opt("decimal"))),
+        "timezone-from-dateTime" => (n == 1, |_| (vec![opt("dateTime")], opt("dayTimeDuration"))),
+        "timezone-from-date" => (n == 1, |_| (vec![opt("date")], opt("dayTimeDuration"))),
+        "timezone-from-time" => (n == 1, |_| (vec![opt("time")], opt("dayTimeDuration"))),
+        _ => return None,
+    })
 }

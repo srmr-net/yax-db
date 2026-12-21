@@ -27,7 +27,7 @@ pub(super) fn atomize(item: &Item<'_>) -> Result<Atomic> {
 }
 
 pub(super) fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
-    match seq {
+    match functions::collections::expand(seq).as_ref() {
         [] => Ok(None),
         [item] => atomize(item).map(Some),
         _ => Err((XPTY0004, "expected at most one item")),
@@ -299,8 +299,10 @@ pub(super) fn binary<'a>(
             })
         }
         "=" | "!=" | "<" | ">" | "<=" | ">=" => {
-            for x in &a {
-                for y in &b {
+            let a = functions::collections::expand(&a);
+            let b = functions::collections::expand(&b);
+            for x in a.iter() {
+                for y in b.iter() {
                     if compare(op, atomize(x)?, atomize(y)?, true, tz, collation)? {
                         return Ok(vec![Item::Atomic(Atomic::Boolean(true))]);
                     }

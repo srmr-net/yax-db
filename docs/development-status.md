@@ -25,8 +25,15 @@ examples.
 - **Errors.** Preserve the standard error code, phase and location.
   Use `Unsupported` for implementation gaps. It cannot satisfy an expected
   error in the conformance runner.
+- **Standard functions.** The [native library](query-engine.md#native-standard-library)
+  covers the previously missing catalog signatures. Maps and arrays are
+  callable. Resource access requires explicit host bindings.
 
 ## Known limitations
+
+- The host supplies compiled module exports and stylesheet callbacks.
+  Formatting, JSON options and serialization parameters have partial coverage.
+  Locale-sensitive comparison is available but ICU sort keys are pending.
 
 - Calendar operations use Chrono's date range. Fractional seconds use
   bounded decimal precision. The implicit timezone defaults to UTC.
@@ -42,11 +49,11 @@ examples.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 14,961 (66.55%) | 3,888 | 3,346 | 3 | 282 |
-| QT4 | 23,232 | 15,272 (65.74%) | 3,960 | 3,716 | 19 | 265 |
+| QT3 | 22,480 | 18,771 (83.50%) | 617 | 2,829 | 162 | 101 |
+| QT4 | 23,232 | 19,180 (82.56%) | 623 | 3,130 | 185 | 114 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 13,643 with no lost passes. A green
+1,318 passes. The checkpoint gained 17,453 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -54,7 +61,7 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Extend native function coverage to close the [lookup gaps](qt-conformance.md#current-state).
+1. Address formatting, serialization and locale collation key [mismatches](qt-conformance.md#current-state).
 2. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.
 3. Track oversized QT3 ranges and the four 100-million-item QT4 folds when introducing lazy evaluation.

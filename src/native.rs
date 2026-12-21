@@ -384,6 +384,11 @@ mod tests {
         assert_eq!(queries.query("matches('hi', 'h')").unwrap(), ["true"]);
         assert!(queries.xee.is_none());
         assert_eq!(queries.query("translate('hi', 'h', 'H')").unwrap(), ["Hi"]);
+        assert!(queries.xee.is_none());
+        assert_eq!(
+            queries.query("for $x in 1 to 2 return $x").unwrap(),
+            ["1", "2"]
+        );
         assert!(queries.xee.is_some());
         assert_eq!(queries.query("string(//a[1])").unwrap(), ["first"]);
         assert!(queries.query("//*[").is_err());

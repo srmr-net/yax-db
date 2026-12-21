@@ -53,17 +53,25 @@ fn escaped(out: &mut impl Write, s: &str, attribute: bool) -> io::Result<()> {
 impl Document {
     /// Serialize stored names and values as UTF-8 without adding whitespace.
     pub fn write_xml(&self, mut out: impl Write) -> io::Result<()> {
+        self.write_subtree(0, &mut out)
+    }
+
+    pub(crate) fn write_subtree(&self, root: usize, mut out: impl Write) -> io::Result<()> {
         let records = self.table().records();
+        let limit = root + records.get(root).ok_or_else(invalid)?.subtree_size() as usize;
         let name = |pre| self.name(pre).ok_or_else(invalid);
         let value = |pre| self.value(pre).ok_or_else(invalid);
         let mut stack: Vec<(usize, Name<'_>, &str)> = Vec::new();
-        let mut pre = 1;
+        let mut pre = root.max(1);
         loop {
             while stack.last().is_some_and(|entry| entry.0 == pre) {
                 let (_, n, _) = stack.pop().unwrap();
                 write!(out, "</")?;
                 qualified(&mut out, n)?;
                 write!(out, ">")?;
+            }
+            if pre >= limit {
+                break;
             }
             let Some(record) = records.get(pre) else {
                 break;

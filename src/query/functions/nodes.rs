@@ -1,0 +1,283 @@
+//! Functions over stored and transient untyped trees.
+use super::*;
+use crate::{NodeKind, ValueKind};
+use library::text_type;
+use std::collections::{BTreeMap, HashSet};
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+
+fn ancestors(d: &Document, p: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(p), move |&i| d.table().parent(i))
+}
+fn attribute<'d>(d: &'d Document, p: usize, local: &str) -> Option<&'d str> {
+    let a = d
+        .table()
+        .attributes(p)?
+        .find(|&i| d.name(i).is_some_and(|q| q.uri == XML && q.local == local))?;
+    d.value(a)
+}
+fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str> {
+    let mut map = BTreeMap::from([("xml", XML)]);
+    for el in ancestors(d, p) {
+        if !matches!(d.table().records()[el].kind(), NodeKind::Element(_)) {
+            continue;
+        }
+        for i in el..d.table().attributes(el).unwrap().end {
+            if let Some(q) = d.name(i)
+                && (i == el || !q.prefix.is_empty())
+            {
+                map.entry(q.prefix).or_insert(q.uri);
+            }
+        }
+    }
+    map.retain(|_, v| !v.is_empty());
+    map
+}
+fn path(d: &Document, p: usize) -> String {
+    use NodeKind::*;
+    use ValueKind::*;
+    let table = d.table();
+    let mut parts = vec![];
+    for i in ancestors(d, p).take_while(|i| *i != 0) {
+        let kind = table.records()[i].kind();
+        let name = d.name(i);
+        let mut step = match kind {
+            Element(_) => {
+                let q = name.unwrap();
+                format!("Q{{{}}}{}", q.uri, q.local)
+            }
+            Value(Attribute(_)) => {
+                let q = name.unwrap();
+                if q.uri.is_empty() {
+                    format!("@{}", q.local)
+                } else {
+                    format!("@Q{{{}}}{}", q.uri, q.local)
+                }
+            }
+            Value(ProcessingInstruction(_)) => {
+                format!("processing-instruction({})", name.unwrap().local)
+            }
+            Value(Comment) => "comment()".into(),
+            Value(Text) => "text()".into(),
+            Document => break,
+        };
+        if !matches!(kind, Value(Attribute(_))) {
+            let parent = table.parent(i).unwrap();
+            let pos = std::iter::successors(table.first_child(parent), |&j| table.next_sibling(j))
+                .take_while(|&j| j < i)
+                .filter(|&j| table.records()[j].kind() == kind)
+                .count()
+                + 1;
+            step.push_str(&format!("[{pos}]"));
+        }
+        parts.push(step);
+    }
+    parts.reverse();
+    format!("/{}", parts.join("/"))
+}
+fn extremes<'a>(items: Sequence<'a>, outer: bool) -> Sequence<'a> {
+    let mut nodes: Vec<_> = items
+        .into_iter()
+        .filter_map(|i| if let Item::Node(n) = i { Some(n) } else { None })
+        .collect();
+    nodes.sort_by_key(Node::order_key);
+    nodes.dedup();
+    let mut out = Vec::new();
+    let mut iter = nodes.into_iter().peekable();
+    let mut covered = None;
+    while let Some(node) = iter.next() {
+        let (doc, p) = node.order_key();
+        let end = p + node.document().table().records()[p].subtree_size() as usize;
+        if outer {
+            if covered.is_some_and(|(d, e)| doc == d && p < e) {
+                continue;
+            }
+            covered = Some((doc, end));
+        } else if iter
+            .peek()
+            .is_some_and(|n| n.order_key().0 == doc && n.pre() < end)
+        {
+            continue;
+        }
+        out.push(Item::Node(node));
+    }
+    out
+}
+
+pub(super) fn call<'a>(
+    name: &str,
+    input: Sequence<'a>,
+    args: Vec<Sequence<'a>>,
+    ctx: &DynamicContext<'a>,
+) -> Result<Sequence<'a>> {
+    use Atomic::{Boolean, String as Str};
+    if matches!(name, "innermost" | "outermost") {
+        return Ok(extremes(input, name == "outermost"));
+    }
+    let second = matches!(
+        name,
+        "id" | "idref" | "element-with-id" | "lang" | "resolve-QName" | "namespace-uri-for-prefix"
+    );
+    let node = if second {
+        if let Some(arg) = args.first() {
+            arg.first()
+        } else {
+            Some(
+                &ctx.focus
+                    .as_ref()
+                    .ok_or((XPDY0002, "missing context item"))?
+                    .0,
+            )
+        }
+    } else {
+        input.first()
+    };
+    let n = match node {
+        Some(Item::Node(n)) => n,
+        Some(_) => return Err(TYPE),
+        None => {
+            return Ok(match name {
+                "name" | "local-name" | "generate-id" => vec![Item::Atomic(Str(String::new()))],
+                "namespace-uri" => vec![Item::Atomic(text_type("anyURI", String::new()))],
+                "has-children" => vec![Item::Atomic(Boolean(false))],
+                _ => vec![],
+            });
+        }
+    };
+    let d = n.document();
+    let p = n.pre();
+    let q = d.name(p);
+    let lexical = || {
+        q.map_or_else(String::new, |q| {
+            if q.prefix.is_empty() {
+                q.local.to_owned()
+            } else {
+                format!("{}:{}", q.prefix, q.local)
+            }
+        })
+    };
+    let value = match name {
+        "node-name" => {
+            let Some(q) = q else { return Ok(vec![]) };
+            schema::derived(
+                "QName",
+                lexical(),
+                Some(Atomic::QName(QName {
+                    uri: q.uri.into(),
+                    local: q.local.into(),
+                })),
+            )
+        }
+        "local-name" => Str(q.map_or("", |q| q.local).into()),
+        "name" => Str(lexical()),
+        "namespace-uri" => text_type("anyURI", q.map_or("", |q| q.uri).into()),
+        "root" => return Ok(vec![Item::Node(n.at(0))]),
+        "has-children" => Boolean(d.table().first_child(p).is_some()),
+        "nilled" if matches!(n.kind(), NodeKind::Element(_)) => Boolean(false),
+        "nilled" => return Ok(vec![]),
+        "document-uri" => {
+            let Some(uri) = ctx
+                .resources
+                .documents
+                .iter()
+                .filter(|(_, doc)| p == 0 && std::ptr::eq(**doc, d))
+                .map(|(u, _)| u)
+                .min()
+            else {
+                return Ok(vec![]);
+            };
+            text_type("anyURI", uri.clone())
+        }
+        "base-uri" => {
+            let Some(base) = ancestors(d, p)
+                .find_map(|i| attribute(d, i, "base"))
+                .or_else(|| {
+                    ctx.resources
+                        .documents
+                        .iter()
+                        .filter(|(_, doc)| std::ptr::eq(**doc, d))
+                        .map(|(u, _)| u.as_str())
+                        .min()
+                })
+                .or(ctx.base_uri.as_deref())
+            else {
+                return Ok(vec![]);
+            };
+            text_type("anyURI", base.into())
+        }
+        "generate-id" => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            n.order_key().hash(&mut h);
+            Str(format!("n{:x}", h.finish()))
+        }
+        "path" => Str(path(d, p)),
+        "in-scope-prefixes" => {
+            return Ok(bindings(d, p)
+                .into_keys()
+                .map(|p| Item::Atomic(Str(p.into())))
+                .collect());
+        }
+        "namespace-uri-for-prefix" => {
+            let map = bindings(d, p);
+            let Some(uri) = map.get(strings::string(&input)?.as_str()) else {
+                return Ok(vec![]);
+            };
+            text_type("anyURI", (*uri).into())
+        }
+        "resolve-QName" => {
+            if input.is_empty() {
+                return Ok(vec![]);
+            }
+            let ns = bindings(d, p)
+                .into_iter()
+                .map(|(p, u)| (p.to_owned(), u.to_owned()))
+                .collect();
+            return types::cast(input, "QName", false, &ns).map_err(|c| {
+                (
+                    if c == FONS0004 { FONS0004 } else { FOCA0002 },
+                    "invalid QName",
+                )
+            });
+        }
+        "lang" => {
+            let lang = strings::string(&input)?.to_ascii_lowercase();
+            Boolean(
+                ancestors(d, p)
+                    .find_map(|i| attribute(d, i, "lang"))
+                    .is_some_and(|actual| {
+                        let actual = actual.to_ascii_lowercase();
+                        actual == lang
+                            || actual
+                                .strip_prefix(&lang)
+                                .is_some_and(|suffix| suffix.starts_with('-'))
+                    }),
+            )
+        }
+        // The untyped store recognizes xml:id but has no IDREF annotations.
+        "idref" => return Ok(vec![]),
+        "id" | "element-with-id" => {
+            let ids: HashSet<_> = input
+                .iter()
+                .flat_map(|v| {
+                    v.string_value()
+                        .split_ascii_whitespace()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            return Ok(d
+                .table()
+                .descendants(0)
+                .unwrap()
+                .filter(|&i| {
+                    attribute(d, i, "id").is_some_and(|id| {
+                        ids.contains(id.trim()) && crate::import::ncname(id.trim())
+                    })
+                })
+                .map(|i| Item::Node(n.at(i)))
+                .collect());
+        }
+        _ => return Err(TYPE),
+    };
+    Ok(vec![Item::Atomic(value)])
+}

@@ -6,8 +6,10 @@ use yax_db::{NodeKind, ValueKind};
 fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
     // A trailing occurrence indicator can belong to the function result.
     // Parse the entire signature, including nested and parenthesized types.
-    if expected.trim_start_matches('(').starts_with("function(")
-        && !expected.starts_with("function(*)")
+    if expected.starts_with("map(")
+        || expected.starts_with("array(")
+        || expected.trim_start_matches('(').starts_with("function(")
+            && !expected.starts_with("function(*)")
     {
         return yax_db::query::StaticContext::default()
             .matches_type(items, expected)

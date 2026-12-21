@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 14,961 | 15,272 |
-| Compilation rejected | 3,888 | 3,960 |
-| Unverified or skipped | 3,346 | 3,716 |
-| Unsupported during evaluation | 3 | 19 |
-| Explicit mismatches | 282 | 265 |
-| Passes / in scope | 66.55% | 65.74% |
+| Passed | 18,771 | 19,180 |
+| Compilation rejected | 617 | 623 |
+| Unverified or skipped | 2,829 | 3,130 |
+| Unsupported during evaluation | 162 | 185 |
+| Explicit mismatches | 101 | 114 |
+| Passes / in scope | 83.50% | 82.56% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -37,8 +37,8 @@ checks added 37 passes in each suite. Type operators and conversion fixes
 added 3,215 QT3 passes and 3,257 QT4 passes with no lost passes.
 `distinct-values()` and `deep-equal()` added 278 QT3 passes and 286 QT4
 passes without regressions. Indexed and scan-only QT3 reports
-matched case by case. The three remaining unsupported QT3 evaluations
-exceed the materialized range limit.
+matched case by case. At that checkpoint, three unsupported QT3 evaluations
+exceeded the materialized range limit.
 
 The [local regexml patch](../vendor/regexml/PATCHES.md) resolves QT4
 `fn-matches-70` and `fn-matches-72`. Multiline `$` stops before a final LF.
@@ -57,14 +57,22 @@ sequence type parser for function signatures and checks primitive types
 independently.
 
 Higher-order sequence functions, dynamic lookup and `fn:QName` added
-493 QT3 passes and 491 QT4 passes with no lost passes. All explicit
-mismatches came from lookups of unavailable functions. QT3 requires
-180 missing signatures and QT4 requires 163 across the standard, math,
-array and map namespaces. Lookup returns the empty sequence for these
-signatures. Cases that immediately call the result raise `XPTY0004`.
-The runner reports these as mismatches because the catalogs expect
-the functions to exist. Four additional QT4 folds exceed the materialized
-range limit with 100 million input items.
+493 QT3 passes and 491 QT4 passes with no lost passes. That checkpoint
+identified 180 missing signatures in QT3 and 163 in QT4.
+
+The [native library expansion](query-engine.md#native-standard-library)
+and runner support for collection types and bound resources added 3,810
+QT3 passes and 3,908 QT4 passes. Neither suite lost a pass. Indexed and
+scan-only reports matched case by case. The `fn-function-lookup` sets have
+no rejections or mismatches. QT3 passed 622 and skipped 44 in scope.
+QT4 passed 620 and skipped 46.
+
+Of the previous explicit mismatches, 275 now pass in QT3 and 258 in QT4.
+Seven cases in each suite reached assertions the runner cannot verify.
+[Integration tests](../tests/standard_library.rs) check those scenarios
+separately. They remain skips in the catalog counts. The largest remaining
+mismatch groups involve numeric formatting, serialization and locale sort
+keys. Four QT4 folds still exceed the materialized range limit.
 
 ## 1. Populate the pinned suites
 

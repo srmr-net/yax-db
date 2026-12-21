@@ -122,10 +122,19 @@ impl Document {
 
     /// Read incrementally. DTDs are disabled and element depth is capped at 1024.
     pub fn from_reader(input: impl BufRead) -> Result<Self, ImportError> {
+        Self::read_xml(input, false)
+    }
+
+    // Only transient XDM document nodes may contain arbitrary fragments.
+    pub(crate) fn read_xml(input: impl BufRead, fragment: bool) -> Result<Self, ImportError> {
         let mut reader = NsReader::from_reader(input);
         reader.config_mut().enable_all_checks(true);
         reader.config_mut().expand_empty_elements = true;
-        let mut builder = DocumentBuilder::default();
+        let mut builder = if fragment {
+            DocumentBuilder::fragment()
+        } else {
+            DocumentBuilder::default()
+        };
         let mut buf = Vec::new();
         let mut text = String::new();
         let mut depth = 0;
@@ -162,14 +171,14 @@ impl Document {
                     if s.contains("]]>") {
                         return Err(Invalid("unexpected CDATA terminator"));
                     }
-                    if depth > 0 {
+                    if depth > 0 || fragment {
                         text.push_str(&s);
                     } else if !s.trim_matches(SPACE).is_empty() {
                         return Err(Invalid("text outside root"));
                     }
                 }
-                Event::CData(t) if depth > 0 => text.push_str(&t.xml10_content()),
-                Event::GeneralRef(r) if depth > 0 => {
+                Event::CData(t) if depth > 0 || fragment => text.push_str(&t.xml10_content()),
+                Event::GeneralRef(r) if depth > 0 || fragment => {
                     if let Some(c) = r.resolve_char_ref()? {
                         text.push(c);
                     } else {
@@ -198,6 +207,9 @@ impl Document {
                     )?;
                 }
                 Event::Decl(d) => {
+                    if fragment && (d.encoding().is_none() || d.standalone().is_some()) {
+                        return Err(Invalid("invalid XML text declaration"));
+                    }
                     if !first || d.version()? != "1.0" {
                         return Err(Invalid("expected XML 1.0 declaration at start"));
                     }

@@ -1,8 +1,9 @@
 //! Calendar and duration lexical spaces. Keep timezone absence distinct from UTC.
 use super::*;
+mod ietf;
 mod operations;
 use chrono::{Datelike, NaiveDate};
-pub(in crate::query) use operations::{arithmetic, compare, sum_months};
+pub(in crate::query) use operations::{arithmetic, compare, component, sum_months};
 
 fn digits(s: &str) -> Cast<u32> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {

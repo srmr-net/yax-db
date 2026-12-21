@@ -177,6 +177,47 @@ For example, `fold-left(1 to 3, 0, function($a,$b){$a - $b})` returns
 `-6`. The same expression with `fold-right` returns `2`. Both folds
 iterate over materialized input and share the existing range limit.
 
+### Native standard library
+
+Direct calls, references and dynamic lookup share the
+[signature registry](../src/query/functions/signatures.rs). The default
+prefixes include `fn`, `xs`, `math`, `map` and `array`. Resolution uses
+the expanded name and exact arity. For example, this returns 8.
+
+```xpath
+let $pow := function-lookup(xs:QName('math:pow'), 2)
+return apply($pow, [2, 3])
+```
+
+Maps and arrays are callable. Map keys are atomic and array positions
+start at one. Each value or member can hold a sequence, including the
+empty sequence. For example, `[(), (1, 2)](2)` returns both integers.
+Use `array {1 to 3}` for three members and `[1 to 3]` for a single member.
+The native engine supports typed collection tests, sorting by callback,
+folds, deep comparison and recursive array atomization.
+
+Use `StaticContext::set_base_uri` before compilation. Resource functions
+only read explicit bindings on `DynamicContext`.
+
+- Register snapshots with `bind_document` and lists of document URIs with
+  `bind_collection`. Use an empty collection name for the default.
+- Register UTF-8 text with `bind_text` for `unparsed-text` and `json-doc`.
+  Use `bind_environment_variable` to expose selected names and
+  `set_trace_handler` to receive trace output.
+- Register precompiled exports with `bind_module`. The result of
+  `load-xquery-module` contains functions indexed by QName and arity,
+  plus variables indexed by QName. Module source compilation is pending.
+- `bind_stylesheet` supplies a host callback for `transform`. The supported
+  options are `stylesheet-location` and `source-node`. The callback returns
+  one document under the `output` key. YAX-DB has no built-in XSLT compiler.
+
+`parse-xml-fragment` creates transient trees. Stored XML still requires
+one root element and DTD processing stays disabled. Serialization supports
+basic XML, text and JSON output. JSON parsing uses default options.
+Formatting covers common decimal pictures and English Gregorian date and
+time fields. ICU locale sort keys, full picture syntax, schema-derived
+IDREFs and unused namespace declarations remain limitations.
+
 ### Locale-sensitive collations
 
 Codepoint order remains the default. Pass a W3C Unicode Collation Algorithm
