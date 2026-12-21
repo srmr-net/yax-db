@@ -137,7 +137,7 @@ pub(super) fn aggregate(
     let mut promotion = 0;
     let mut all_uri = true;
     for item in items {
-        let a = item.atomize();
+        let a = atomize(item)?;
         all_uri &= a.type_name() == "anyURI";
         let float = a.type_name() == "float";
         let a = match a {

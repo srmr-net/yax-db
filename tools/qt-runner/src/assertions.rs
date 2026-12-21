@@ -41,6 +41,7 @@ fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
     let check: fn(&Item<'_>) -> bool = match kind {
         "empty-sequence()" => return Some(items.is_empty()),
         "item()" => |_| true,
+        "function(*)" => |i| matches!(i, Item::Function(_)),
         "node()" => |i| matches!(i, Item::Node(_)),
         "element()" => |i| matches!(i,Item::Node(n) if matches!(n.kind(),NodeKind::Element(_))),
         "attribute()" => {
@@ -161,7 +162,7 @@ pub fn check(a: &Element, items: &[Item<'_>]) -> Check<bool> {
         "assert-type" => type_matches(text.trim(), items).ok_or_else(skip)?,
         "assert-eq" => {
             let expected = literal(text).ok_or_else(skip)?;
-            items.len() == 1 && equal(items[0].atomize(), expected)
+            items.len() == 1 && items[0].atomize().is_ok_and(|a| equal(a, expected))
         }
         "assert-deep-eq" => {
             let s = text.trim();

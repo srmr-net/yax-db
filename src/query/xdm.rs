@@ -193,18 +193,23 @@ impl<'a> Node<'a> {
 pub type Sequence<'a> = Vec<Item<'a>>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item<'a> {
+    Function(super::FunctionItem<'a>),
     Node(Node<'a>),
     Atomic(Atomic),
 }
 impl Item<'_> {
+    /// Render an item for the string API. Function items use EQName#arity
+    /// for display only. XPath fn:string raises FOTY0014 for functions.
     pub fn string_value(&self) -> String {
         match self {
+            Self::Function(f) => format!("Q{{{}}}{}#{}", f.name().uri, f.name().local, f.arity()),
             Self::Node(n) => n.string_value(),
             Self::Atomic(a) => a.string_value(),
         }
     }
-    pub fn atomize(&self) -> Atomic {
-        match self {
+    pub fn atomize(&self) -> Result<Atomic, super::ErrorCode> {
+        Ok(match self {
+            Self::Function(_) => return Err(super::FOTY0013),
             Self::Atomic(a) => a.clone(),
             Self::Node(n) => match n.kind() {
                 NodeKind::Value(ValueKind::Comment | ValueKind::ProcessingInstruction(_)) => {
@@ -212,6 +217,6 @@ impl Item<'_> {
                 }
                 _ => Atomic::UntypedAtomic(n.string_value()),
             },
-        }
+        })
     }
 }

@@ -71,7 +71,10 @@ fn names_strings_lists_and_binary() {
         )
         .unwrap();
     let items = query.evaluate(&DynamicContext::document(&doc)).unwrap();
-    assert_eq!(items[0].atomize().primitive(), &Atomic::Integer(42));
+    assert_eq!(
+        items[0].atomize().unwrap().primitive(),
+        &Atomic::Integer(42)
+    );
     assert_eq!(items[1].string_value(), "p:x");
     assert_eq!(items[2], Item::Atomic(Atomic::Boolean(true)));
 }

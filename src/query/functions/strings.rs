@@ -34,8 +34,8 @@ pub(super) fn call<'a>(
             Atomic::String(
                 input
                     .iter()
-                    .map(|i| i.atomize().string_value())
-                    .collect::<Vec<_>>()
+                    .map(|i| atomize(i).map(|a| a.string_value()))
+                    .collect::<Result<Vec<_>>>()?
                     .join(&sep),
             )
         }

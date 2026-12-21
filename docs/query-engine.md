@@ -56,7 +56,7 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 - Results are materialized. Integers use `i64`, decimals use `rust_decimal`,
   and doubles use `f64`. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
-  XML constructors, full FLWOR and higher-order calls
+  XML constructors, full FLWOR and inline functions
   remain outside this subset.
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
@@ -67,6 +67,32 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   general, value and node comparisons, concatenation, simple map, ranges,
   union, intersection and difference. A materialized range is limited to
   one million items. Each operator chain allows up to 64 binary operations.
+
+### Named function items
+
+Use `name#arity` to reference a supported built-in or XML Schema constructor.
+Names can be unprefixed, prefixed or URI-qualified. Arguments are sequences,
+so `count#1((1,2,3))` passes one argument and returns three.
+
+```xpath
+let $f := fn:upper-case#1 return $f('xml')
+(lower-case#1, upper-case#1)[2]('abc')
+Q{http://www.w3.org/2001/XMLSchema}integer#1('42')
+function-arity(concat#3)
+```
+
+Each example is a separate expression. Use `function-name()` for the expanded
+QName and `instance of function(*)` to test the item kind. Dynamic calls
+require exactly one function with the matching arity or raise `XPTY0004`.
+References retain their original focus for context-dependent calls, along
+with namespace bindings, collation and implicit timezone.
+
+Rust callers can extract `Item::Function(f)`, inspect `f.name()` and
+`f.arity()`, and call `f.invoke(args)` with one sequence per argument.
+The string API displays function items as `Q{uri}local#arity`. XPath
+`string()`, atomization and `deep-equal()` reject function items.
+Inline functions, partial application, typed signatures and
+`function-lookup()` remain pending.
 
 ### Locale-sensitive collations
 

@@ -34,10 +34,10 @@ pub(super) fn distinct<'a>(
     let mut values: Vec<Atomic> = input
         .into_iter()
         .map(|item| match item {
-            Item::Atomic(a) => a,
-            node => node.atomize(),
+            Item::Atomic(a) => Ok(a),
+            node => atomize(&node),
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let mut keep = vec![true; values.len()];
     let mut strings = Vec::new();
     let mut keys = HashSet::new();
@@ -104,6 +104,13 @@ pub(super) fn deep_equal(
     collation: &Collation,
     tz: i16,
 ) -> Result<bool> {
+    if left
+        .iter()
+        .chain(right)
+        .any(|item| matches!(item, Item::Function(_)))
+    {
+        return Err((FOTY0015, "cannot compare function items"));
+    }
     if left.len() != right.len() {
         return Ok(false);
     }

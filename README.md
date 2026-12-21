@@ -273,7 +273,7 @@ assert_eq!(doc.value(text), Some("A long title café"));
 
 ## Experimental typed queries
 
-Use `query_typed` to keep nodes and atomic values distinct. Compile once
+Use `query_typed` to preserve nodes, atomic values and function items. Compile once
 with `Query::xpath` or `Query::xquery` to reuse an expression across snapshots.
 
 ```rust
@@ -293,6 +293,12 @@ The [typed subset](docs/query-engine.md#current-typed-subset) reports an
 error for unsupported syntax. Use `Document::query` or the CLI for string
 results with the existing Xee fallback.
 
+Named [function items](docs/query-engine.md#named-function-items) can be
+passed between queries. For example, `let $f := upper-case#1 return $f('xml')`
+returns `XML`. In Rust, handle `Item::Function` in exhaustive matches.
+`Item::atomize()` now returns `Result<Atomic, ErrorCode>` because functions
+cannot be atomized.
+
 ### XML Schema constructors and errors
 
 The typed API preserves derived types and reports standard error codes.
@@ -302,7 +308,7 @@ use yax_db::{Document, query::ErrorCode};
 
 let doc = Document::from_xml("<r n='42'/>")?;
 let value = doc.query_typed("xs:unsignedByte(/r/@n)")?;
-assert_eq!(value[0].atomize().type_name(), "unsignedByte");
+assert_eq!(value[0].atomize().unwrap().type_name(), "unsignedByte");
 let error = doc.query_typed("xs:unsignedByte(256)").unwrap_err();
 assert_eq!(error.code, ErrorCode::FORG0001);
 # Ok::<(), Box<dyn std::error::Error>>(())

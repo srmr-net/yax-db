@@ -107,7 +107,10 @@ pub fn eligible(set: &Element, case: &Element, lang: Language) -> Check<()> {
                 return Err(("NA", format!("spec {value}")));
             }
         } else if d.get("type") == "feature"
-            && matches!(value, "simple-uca-fallback" | "advanced-uca-fallback")
+            && matches!(
+                value,
+                "simple-uca-fallback" | "advanced-uca-fallback" | "higherOrderFunctions"
+            )
         {
             if matches!(d.get("satisfied"), "false" | "0") {
                 return Err(("SKIP", format!("excluded feature {value}")));

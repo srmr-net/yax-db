@@ -1,6 +1,6 @@
 # YAX-DB development status
 
-The native engine supports [distinct values and deep equality](query-engine.md#sequence-equality) in XPath and XQuery.
+The native engine supports [named function items and dynamic calls](query-engine.md#named-function-items) in XPath and XQuery.
 See the [roadmap](../TODO.md) for
 the wider backlog and the [README](../README.md) for public APIs and CLI
 examples.
@@ -42,11 +42,11 @@ examples.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 14,064 (62.56%) | 3,433 | 4,980 | 3 | 0 |
-| QT4 | 23,232 | 14,373 (61.87%) | 3,509 | 5,335 | 15 | 0 |
+| QT3 | 22,480 | 14,379 (63.96%) | 4,619 | 3,479 | 3 | 0 |
+| QT4 | 23,232 | 14,688 (63.22%) | 4,676 | 3,853 | 15 | 0 |
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 12,746 with no lost passes. A green
+1,318 passes. The checkpoint gained 13,061 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -54,9 +54,10 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Extend QT assertions and dependency coverage. Compare native indexed
+1. Add inline functions and lexical closure capture to both languages.
+2. Extend QT assertions and dependency coverage. Compare native indexed
    and scan-only outcomes against the same catalog.
-2. Track the three oversized QT3 ranges when introducing lazy evaluation.
+3. Track the three oversized QT3 ranges when introducing lazy evaluation.
 
 ## Resume development
 

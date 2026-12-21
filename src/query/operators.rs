@@ -21,10 +21,15 @@ fn temporal_error(code: ErrorCode) -> Fault {
     }
 }
 
+pub(super) fn atomize(item: &Item<'_>) -> Result<Atomic> {
+    item.atomize()
+        .map_err(|code| (code, "cannot atomize a function item"))
+}
+
 pub(super) fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
     match seq {
         [] => Ok(None),
-        [item] => Ok(Some(item.atomize())),
+        [item] => atomize(item).map(Some),
         _ => Err((XPTY0004, "expected at most one item")),
     }
 }
@@ -296,7 +301,7 @@ pub(super) fn binary<'a>(
         "=" | "!=" | "<" | ">" | "<=" | ">=" => {
             for x in &a {
                 for y in &b {
-                    if compare(op, x.atomize(), y.atomize(), true, tz, collation)? {
+                    if compare(op, atomize(x)?, atomize(y)?, true, tz, collation)? {
                         return Ok(vec![Item::Atomic(Atomic::Boolean(true))]);
                     }
                 }

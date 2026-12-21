@@ -41,8 +41,18 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             {
                 i += 2
             }
-            b'*' if rest.starts_with("*:") => {
-                i += 2;
+            _ if rest.starts_with("Q{") || rest.starts_with("*:") => {
+                if rest.starts_with("Q{") {
+                    let close = rest
+                        .find('}')
+                        .ok_or_else(|| error("unclosed URI in expanded name"))?;
+                    if rest[2..close].contains('{') {
+                        return Err(error("invalid expanded name"));
+                    }
+                    i += close + 1;
+                } else {
+                    i += 2;
+                }
                 let local = i;
                 for c in source[local..].chars() {
                     if c.is_ascii() && !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
@@ -52,7 +62,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                     i += c.len_utf8();
                 }
                 if !ncname(&source[local..i]) {
-                    return Err(error("expected wildcard local name"));
+                    return Err(error("expected local name"));
                 }
             }
             b'?' | b'!' | b'[' | b']' | b'<' | b'>' | b'=' | b'*' | b'|' => i += 1,
@@ -115,7 +125,7 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
                     ));
                 }
             }
-            b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-' | b'+' => i += 1,
+            b'#' | b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-' | b'+' => i += 1,
             _ => {
                 for c in rest.chars() {
                     if c.is_ascii()

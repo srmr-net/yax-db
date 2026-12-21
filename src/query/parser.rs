@@ -22,6 +22,8 @@ pub(super) enum Kind {
     },
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
+    Reference(QName, usize),
+    Invoke(Box<Expr>, Vec<Expr>),
     Call(String, Vec<Expr>),
     Type(types::Operator, Box<Expr>),
     Constructor(String, Box<Expr>),
@@ -192,6 +194,17 @@ impl<'a> Parser<'a> {
         if name == "::" {
             return Err(self.coded(XPST0003, "missing axis name"));
         }
+        if let Some((uri, local)) = name.strip_prefix("Q{").and_then(|n| n.split_once('}')) {
+            let uri = uri.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            if uri == "http://www.w3.org/2000/xmlns/" {
+                return Err(self.coded(XQST0070, "reserved namespace URI"));
+            }
+            self.pos += 1;
+            return Ok(QName {
+                uri,
+                local: local.into(),
+            });
+        }
         let (uri, local) = if let Some((prefix, local)) = name.split_once(':') {
             let uri = self
                 .context
@@ -294,12 +307,19 @@ impl<'a> Parser<'a> {
         } else {
             let kind = self.primary(s)?;
             let mut base = Expr { offset, kind };
-            let filters = self.predicates()?;
-            if !filters.is_empty() {
-                base = Expr {
-                    offset,
-                    kind: Kind::Filter(Box::new(base), filters),
+            let mut postfixes = 0;
+            while matches!(self.peek(), "[" | "(") {
+                postfixes += 1;
+                if self.depth + postfixes > 64 {
+                    return Err(self.error("postfix nesting limit exceeded"));
+                }
+                let offset = self.tokens[self.pos].start;
+                let kind = if self.peek() == "(" {
+                    Kind::Invoke(Box::new(base), self.arguments()?)
+                } else {
+                    Kind::Filter(Box::new(base), self.predicates()?)
                 };
+                base = Expr { offset, kind };
             }
             if matches!(self.peek(), "/" | "//") {
                 base = Expr {
@@ -371,6 +391,43 @@ impl<'a> Parser<'a> {
                 .get(self.pos + 2)
                 .is_some_and(|t| t.text == "collation")
     }
+    fn validate_function(&self, name: &QName, arity: usize, start: usize) -> Result<(), Error> {
+        let available = match name.uri.as_str() {
+            FN => functions::arity(&name.local, arity),
+            XS => Some(arity == 1 && schema::known(&name.local)),
+            "http://www.w3.org/2005/xpath-functions/map"
+            | "http://www.w3.org/2005/xpath-functions/array"
+            | "http://www.w3.org/2005/xpath-functions/math" => None,
+            _ => Some(false),
+        };
+        match available {
+            Some(true) => Ok(()),
+            Some(false) => Err(Error::new(
+                self.source,
+                start,
+                XPST0017,
+                "unknown function or wrong arity",
+            )),
+            None => Err(Error::at(
+                self.source,
+                start,
+                "unsupported function or arity",
+            )),
+        }
+    }
+
+    fn arguments(&mut self) -> Result<Vec<Expr>, Error> {
+        self.expect("(")?;
+        let mut args = vec![];
+        if !self.take(")") {
+            args.push(self.single()?);
+            while self.take(",") {
+                args.push(self.single()?);
+            }
+            self.expect(")")?;
+        }
+        Ok(args)
+    }
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
         if s == "!" {
             return Err(self.coded(XPST0003, "simple map requires a left operand"));
@@ -441,6 +498,44 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             return Ok(Kind::Literal(atomic));
         }
+        if self.next_is("#") {
+            if matches!(
+                s,
+                "array"
+                    | "attribute"
+                    | "comment"
+                    | "document-node"
+                    | "element"
+                    | "empty-sequence"
+                    | "function"
+                    | "if"
+                    | "item"
+                    | "map"
+                    | "namespace-node"
+                    | "node"
+                    | "processing-instruction"
+                    | "schema-attribute"
+                    | "schema-element"
+                    | "switch"
+                    | "text"
+                    | "typeswitch"
+            ) {
+                return Err(self.coded(XPST0003, "reserved function name"));
+            }
+            let start = self.tokens[self.pos].start;
+            let name = self.name(FN)?;
+            self.expect("#")?;
+            let digits = self.peek();
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(self.coded(XPST0003, "expected integer function arity"));
+            }
+            let arity = digits
+                .parse::<usize>()
+                .map_err(|_| self.coded(FOAR0002, "function arity out of range"))?;
+            self.pos += 1;
+            self.validate_function(&name, arity, start)?;
+            return Ok(Kind::Reference(name, arity));
+        }
         if self.next_is("(")
             && !matches!(
                 s,
@@ -455,58 +550,10 @@ impl<'a> Parser<'a> {
         {
             let start = self.tokens[self.pos].start;
             let name = self.name(FN)?;
-            if name.uri != FN && name.uri != XS {
-                if !matches!(
-                    name.uri.as_str(),
-                    "http://www.w3.org/2005/xpath-functions/map"
-                        | "http://www.w3.org/2005/xpath-functions/array"
-                        | "http://www.w3.org/2005/xpath-functions/math"
-                ) {
-                    return Err(Error::new(self.source, start, XPST0017, "unknown function"));
-                }
-                return Err(Error::at(
-                    self.source,
-                    start,
-                    "unsupported function namespace",
-                ));
-            }
-            self.expect("(")?;
-            let mut args = vec![];
-            if !self.take(")") {
-                args.push(self.single()?);
-                while self.take(",") {
-                    args.push(self.single()?);
-                }
-                self.expect(")")?;
-            }
+            let mut args = self.arguments()?;
+            self.validate_function(&name, args.len(), start)?;
             if name.uri == XS {
-                if !schema::known(&name.local) || args.len() != 1 {
-                    return Err(Error::new(
-                        self.source,
-                        start,
-                        XPST0017,
-                        "unknown XML Schema constructor or wrong arity",
-                    ));
-                }
                 return Ok(Kind::Constructor(name.local, Box::new(args.remove(0))));
-            }
-            match functions::arity(&name.local, args.len()) {
-                Some(true) => {}
-                Some(false) => {
-                    return Err(Error::new(
-                        self.source,
-                        start,
-                        XPST0017,
-                        "wrong function arity",
-                    ));
-                }
-                None => {
-                    return Err(Error::at(
-                        self.source,
-                        start,
-                        "unsupported function or arity",
-                    ));
-                }
             }
             return Ok(Kind::Call(name.local, args));
         }
@@ -681,10 +728,15 @@ impl<'a> Parser<'a> {
                     ItemType::Any
                 }
                 "function" | "map" | "array" => {
+                    let function = self.peek() == "function";
                     self.pos += 2;
                     self.expect("*")?;
                     self.expect(")")?;
-                    ItemType::Function
+                    if function {
+                        ItemType::Function
+                    } else {
+                        ItemType::MapOrArray
+                    }
                 }
                 "empty-sequence" => {
                     return Err(self.coded(XPST0003, "empty-sequence is not an item type"));

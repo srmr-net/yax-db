@@ -31,8 +31,9 @@ pub(super) enum ItemType {
     Any,
     Atomic(String),
     Node(Box<Test>),
-    // No function items (including arrays and maps) in the current XDM.
     Function,
+    // Neither map(*) nor array(*) matches a named function.
+    MapOrArray,
 }
 
 impl SequenceType {
@@ -47,7 +48,7 @@ impl SequenceType {
             Occurrence::NonEmpty => !items.is_empty(),
         };
         fits && items.iter().all(|item| match (target, item) {
-            (ItemType::Any, _) => true,
+            (ItemType::Any, _) | (ItemType::Function, Item::Function(_)) => true,
             (ItemType::Node(test), Item::Node(n)) => {
                 axes::matches_kind(n.document(), n.pre(), test, false)
             }
@@ -95,7 +96,7 @@ pub(super) fn cast<'a>(
 ) -> Result<Sequence<'a>, ErrorCode> {
     match items.as_slice() {
         [] if optional => Ok(vec![]),
-        [item] => schema::construct(target, item.atomize(), ns)
+        [item] => schema::construct(target, item.atomize()?, ns)
             .map(|values| values.into_iter().map(Item::Atomic).collect()),
         _ => Err(XPTY0004),
     }
@@ -118,7 +119,7 @@ impl Operator {
                 test,
             } => {
                 let result = cast(items, target, *optional, ns);
-                if *test {
+                if *test && !matches!(result, Err(FOTY0013)) {
                     boolean(result.is_ok())
                 } else {
                     result.map_err(|code| (code, "cannot cast to requested type"))

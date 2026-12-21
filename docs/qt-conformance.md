@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 14,064 | 14,373 |
-| Compilation rejected | 3,433 | 3,509 |
-| Unverified or skipped | 4,980 | 5,335 |
+| Passed | 14,379 | 14,688 |
+| Compilation rejected | 4,619 | 4,676 |
+| Unverified or skipped | 3,479 | 3,853 |
 | Unsupported during evaluation | 3 | 15 |
 | Explicit mismatches | 0 | 0 |
-| Passes / in scope | 62.56% | 61.87% |
+| Passes / in scope | 63.96% | 63.22% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -45,6 +45,12 @@ The [local regexml patch](../vendor/regexml/PATCHES.md) resolves QT4
 A failed repetition preserves the last successful capture. A group that
 never participates matches the empty string when referenced (`fn-matches-71`).
 Indexed and scan-only runs agree in both catalogs.
+
+The runner now attempts cases marked `higherOrderFunctions` and checks
+`function(*)` assertions. Named function references, dynamic calls and
+URI-qualified names added 315 passes in each suite without losing passes.
+More cases reach the parser, so unsupported syntax such as inline functions
+now accounts for some compilation rejections previously counted as skips.
 
 ## 1. Populate the pinned suites
 
@@ -185,6 +191,8 @@ including alternatives inside `any-of`. A wrong code fails the case.
 | `FOCA0001`, `FOCA0002`, `FOCA0003` | Invalid or out-of-range numeric conversion |
 | `FODT0001`, `FODT0002` | Calendar or duration overflow |
 | `FONS0004` | Unbound prefix in a QName value |
+| `XQST0070` | Reserved namespace URI in an expanded name |
+| `FOTY0013`, `FOTY0014`, `FOTY0015` | Function item used in atomization, string conversion or deep equality |
 | `FOER0000` | Explicit zero-argument `error()` |
 
 ## 6. Separate language and version

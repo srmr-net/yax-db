@@ -1,6 +1,6 @@
 //! Standard functions shared by XPath and XQuery.
 use super::*;
-use operators::{Fault, MATH, TYPE, double, numeric, single};
+use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 mod equality;
 mod numbers;
 mod patterns;
@@ -14,7 +14,9 @@ pub(super) fn arity(name: &str, n: usize) -> Option<bool> {
         "error" if n != 0 => return None,
         "error" => true,
         "data" | "string" | "number" | "string-length" | "normalize-space" => n <= 1,
-        "count"
+        "function-name"
+        | "function-arity"
+        | "count"
         | "exists"
         | "empty"
         | "boolean"
@@ -115,7 +117,20 @@ pub(super) fn call<'a>(
         "last" => Integer(focus()?.2 as i64),
         "count" => Integer(input.len() as i64),
         "exists" | "empty" => Boolean((name == "empty") == input.is_empty()),
-        "data" => return Ok(input.iter().map(|i| Item::Atomic(i.atomize())).collect()),
+        "function-name" | "function-arity" => {
+            let [Item::Function(f)] = input.as_slice() else {
+                return Err(TYPE);
+            };
+            if name == "function-name" {
+                Atomic::QName(f.name().clone())
+            } else {
+                Integer(i64::try_from(f.arity()).map_err(|_| MATH)?)
+            }
+        }
+        "data" => return input.iter().map(|i| atomize(i).map(Item::Atomic)).collect(),
+        "string" if matches!(input.as_slice(), [Item::Function(_)]) => {
+            return Err((FOTY0014, "function has no string value"));
+        }
         "string" if input.len() <= 1 => {
             String(input.first().map(Item::string_value).unwrap_or_default())
         }

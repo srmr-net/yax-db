@@ -70,13 +70,16 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Resolve QT4 regex cases `fn-matches-70` and `fn-matches-72` ([details](docs/qt-conformance.md#current-state)).
 - [x] Support [locale-sensitive collations](docs/query-engine.md#locale-sensitive-collations) and static defaults.
 - [x] Extend core functions with distinct values and deep equality.
+- [x] Support named function items, dynamic calls, `function-name()` and `function-arity()`.
+- [ ] Add inline functions with lexical closures, partial application and typed function tests.
+- [ ] Implement `function-lookup()`, `for-each()`, `filter()`, folds and `for-each-pair()`.
 
 ### XQuery
 
 - [ ] Support direct XML constructors with enclosed expressions.
 - [ ] Implement nested FLWOR expressions with positional variables, filtering, ordering and grouping.
 - [ ] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
-- [ ] Add user-defined functions, modules, imports, aggregation, higher-order functions, maps and arrays.
+- [ ] Add user-defined functions, modules, imports, aggregation, maps and arrays.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
 
 ### Optimize and retire the runtime fallback

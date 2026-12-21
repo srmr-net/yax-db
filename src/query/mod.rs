@@ -3,7 +3,9 @@
 mod axes;
 mod collation;
 use collation::Collation;
+mod function_item;
 mod functions;
+pub use function_item::FunctionItem;
 mod schema;
 mod types;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
@@ -32,6 +34,7 @@ pub enum Language {
 /// reserved for implementation gaps and is never a standard error match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
+    XQST0070,
     XQST0038,
     XQST0052,
     XPST0051,
@@ -54,6 +57,9 @@ pub enum ErrorCode {
     FOCA0003,
     FOCA0005,
     FOER0000,
+    FOTY0013,
+    FOTY0014,
+    FOTY0015,
     FORG0001,
     FORG0003,
     FORG0004,
@@ -76,8 +82,8 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0038 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017
-            | XPST0081 => ErrorPhase::Static,
+            XQST0070 | XQST0038 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008
+            | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -152,7 +158,7 @@ impl StaticContext {
             expr,
             collation,
             source: source.into(),
-            namespaces: self.namespaces.clone(),
+            namespaces: Arc::new(self.namespaces.clone()),
         })
     }
 }
@@ -214,7 +220,7 @@ pub struct Query {
     collation: Collation,
     source: String,
     expr: Expr,
-    namespaces: HashMap<String, String>,
+    namespaces: Arc<HashMap<String, String>>,
 }
 impl Query {
     pub fn xpath(source: &str) -> Result<Self, Error> {
@@ -361,6 +367,27 @@ impl Query {
                 let values = self.eval(arg, ctx, locals)?;
                 return types::cast(values, target, true, &self.namespaces)
                     .map_err(|code| error(code, &format!("cannot construct xs:{target}")));
+            }
+            Kind::Reference(name, arity) => {
+                return Ok(vec![Item::Function(FunctionItem::new(
+                    name, *arity, self, ctx,
+                ))]);
+            }
+            Kind::Invoke(target, args) => {
+                let target = self.eval(target, ctx, locals)?;
+                let [Item::Function(function)] = target.as_slice() else {
+                    return Err(error(XPTY0004, "expected exactly one function item"));
+                };
+                if function.arity() != args.len() {
+                    return Err(error(XPTY0004, "wrong dynamic function arity"));
+                }
+                let values = args
+                    .iter()
+                    .map(|arg| self.eval(arg, ctx, locals))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return function
+                    .invoke_checked(values)
+                    .map_err(|(code, msg)| error(code, msg));
             }
             Kind::Call(name, args) => {
                 let values = args
