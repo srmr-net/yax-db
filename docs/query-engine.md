@@ -150,7 +150,32 @@ The result is an `xs:double` with value 3. A direct signature test for
 `string-length#1` against that type returns false because its declared
 result is `xs:integer`. Rust callers can test values with
 `StaticContext::matches_type(&items, "function(xs:string) as xs:double")`.
-`function-lookup()` remains pending.
+
+### Higher-order functions
+
+`function-lookup()` takes an expanded QName and an integer arity. It
+returns a callable native function or the empty sequence. Use `xs:QName`
+to resolve a prefix in the static context, or `fn:QName` to supply the
+namespace URI explicitly. The returned function captures the lookup
+context, including the focus for `position#0` and `last#0`. Lookup uses
+the same registry as named references and never delegates to Xee.
+
+```xpath
+let $upper := function-lookup(xs:QName('fn:upper-case'), 1)
+return for-each(('red', 'blue'), $upper)
+```
+
+- `for-each` concatenates callback results in input order.
+- `filter` keeps original items whose callback returns a single boolean
+  true after function conversion. Numeric results raise `XPTY0004`.
+- `for-each-pair` processes corresponding items up to the shorter length.
+- `fold-left` calls the function with the accumulator then the item.
+  `fold-right` visits items in reverse, passing the item then the accumulator.
+  Both accept a sequence as the initial value and return it for empty input.
+
+For example, `fold-left(1 to 3, 0, function($a,$b){$a - $b})` returns
+`-6`. The same expression with `fold-right` returns `2`. Both folds
+iterate over materialized input and share the existing range limit.
 
 ### Locale-sensitive collations
 

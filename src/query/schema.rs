@@ -71,7 +71,7 @@ pub(super) fn known(name: &str) -> bool {
         )
 }
 
-fn derived(name: &str, lexical: String, primitive: Option<Atomic>) -> Atomic {
+pub(super) fn derived(name: &str, lexical: String, primitive: Option<Atomic>) -> Atomic {
     Atomic::Schema(SchemaValue {
         name: name.into(),
         lexical,

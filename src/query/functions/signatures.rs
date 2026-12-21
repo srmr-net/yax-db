@@ -37,6 +37,10 @@ fn function() -> SequenceType {
     SequenceType::Items(ItemType::Function, One)
 }
 
+fn callback(params: Vec<SequenceType>, result: SequenceType) -> SequenceType {
+    SequenceType::Items(ItemType::Typed(Arc::new(Signature { params, result })), One)
+}
+
 // Keep arity validation and signature construction together. The parser
 // checks arity without materializing parameters, even for concat#N.
 type Build = fn(usize) -> (Vec<SequenceType>, SequenceType);
@@ -48,6 +52,39 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
         "position" | "last" => (n == 0, |_| (vec![], int())),
         "default-collation" => (n == 0, |_| (vec![], string())),
         "error" => (n == 0, |_| (vec![], atomic("error", One))),
+        "QName" => (n == 2, |_| {
+            (vec![opt_str(), string()], atomic("QName", One))
+        }),
+        "function-lookup" => (n == 2, |_| {
+            (
+                vec![atomic("QName", One), int()],
+                SequenceType::Items(ItemType::Function, Optional),
+            )
+        }),
+        "for-each" => (n == 2, |_| {
+            (vec![any(), callback(vec![item(One)], any())], any())
+        }),
+        "filter" => (n == 2, |_| {
+            (vec![any(), callback(vec![item(One)], boolean())], any())
+        }),
+        "fold-left" => (n == 3, |_| {
+            (
+                vec![any(), any(), callback(vec![any(), item(One)], any())],
+                any(),
+            )
+        }),
+        "fold-right" => (n == 3, |_| {
+            (
+                vec![any(), any(), callback(vec![item(One), any()], any())],
+                any(),
+            )
+        }),
+        "for-each-pair" => (n == 3, |_| {
+            (
+                vec![any(), any(), callback(vec![item(One), item(One)], any())],
+                any(),
+            )
+        }),
         "function-name" => (n == 1, |_| (vec![function()], atomic("QName", Optional))),
         "function-arity" => (n == 1, |_| (vec![function()], int())),
         "data" => (n <= 1, |_| (vec![any()], atom(Many))),
@@ -136,8 +173,17 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
     })
 }
 
-pub(in crate::query) fn arity(name: &str, n: usize) -> Option<bool> {
-    declaration(name, n).map(|(valid, _)| valid)
+// Static calls distinguish unsupported libraries from invalid arities.
+// Dynamic lookup exposes only functions that can actually be called.
+pub(in crate::query) fn available(name: &QName, arity: usize) -> Option<bool> {
+    match name.uri.as_str() {
+        FN => declaration(&name.local, arity).map(|(valid, _)| valid),
+        XS => Some(arity == 1 && schema::known(&name.local)),
+        "http://www.w3.org/2005/xpath-functions/map"
+        | "http://www.w3.org/2005/xpath-functions/array"
+        | "http://www.w3.org/2005/xpath-functions/math" => None,
+        _ => Some(false),
+    }
 }
 
 pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
@@ -153,7 +199,11 @@ pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
             result,
         };
     }
-    let (valid, build) = declaration(&name.local, n).expect("validated built-in");
+    builtin(&name.local, n)
+}
+
+pub(super) fn builtin(name: &str, n: usize) -> Signature {
+    let (valid, build) = declaration(name, n).expect("validated built-in");
     debug_assert!(valid);
     let (mut params, result) = build(n);
     params.truncate(n);

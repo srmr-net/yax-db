@@ -416,15 +416,7 @@ impl<'a> Parser<'a> {
                 .is_some_and(|t| t.text == "collation")
     }
     fn validate_function(&self, name: &QName, arity: usize, start: usize) -> Result<(), Error> {
-        let available = match name.uri.as_str() {
-            FN => functions::arity(&name.local, arity),
-            XS => Some(arity == 1 && schema::known(&name.local)),
-            "http://www.w3.org/2005/xpath-functions/map"
-            | "http://www.w3.org/2005/xpath-functions/array"
-            | "http://www.w3.org/2005/xpath-functions/math" => None,
-            _ => Some(false),
-        };
-        match available {
+        match functions::signatures::available(name, arity) {
             Some(true) => Ok(()),
             Some(false) => Err(Error::new(
                 self.source,

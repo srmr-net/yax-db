@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 14,468 | 14,781 |
-| Compilation rejected | 4,558 | 4,612 |
-| Unverified or skipped | 3,451 | 3,824 |
-| Unsupported during evaluation | 3 | 15 |
-| Explicit mismatches | 0 | 0 |
-| Passes / in scope | 64.36% | 63.62% |
+| Passed | 14,961 | 15,272 |
+| Compilation rejected | 3,888 | 3,960 |
+| Unverified or skipped | 3,346 | 3,716 |
+| Unsupported during evaluation | 3 | 19 |
+| Explicit mismatches | 282 | 265 |
+| Passes / in scope | 66.55% | 65.74% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -55,6 +55,16 @@ without regressions. Typed function tests, coercion and typed `assert-type`
 checks added 13 QT3 passes and 18 QT4 passes. The runner uses the native
 sequence type parser for function signatures and checks primitive types
 independently.
+
+Higher-order sequence functions, dynamic lookup and `fn:QName` added
+493 QT3 passes and 491 QT4 passes with no lost passes. All explicit
+mismatches came from lookups of unavailable functions. QT3 requires
+180 missing signatures and QT4 requires 163 across the standard, math,
+array and map namespaces. Lookup returns the empty sequence for these
+signatures. Cases that immediately call the result raise `XPTY0004`.
+The runner reports these as mismatches because the catalogs expect
+the functions to exist. Four additional QT4 folds exceed the materialized
+range limit with 100 million input items.
 
 ## 1. Populate the pinned suites
 
@@ -187,6 +197,7 @@ including alternatives inside `any-of`. A wrong code fails the case.
 | `XPST0081` | Undeclared namespace prefix |
 | `XPDY0002` | Required dynamic context is absent |
 | `XPTY0004` | Type mismatch |
+| `XPTY0117` | Implicit conversion of an untyped value to a namespace-sensitive type |
 | `FOAR0001` | Division by zero |
 | `FOAR0002` | Numeric overflow or underflow |
 | `FORG0001` | Invalid lexical value for conversion |

@@ -49,13 +49,23 @@ impl PartialEq for FunctionItem<'_> {
 }
 
 impl<'a> FunctionItem<'a> {
-    pub(super) fn new(name: &QName, arity: usize, query: &Query, ctx: &DynamicContext<'a>) -> Self {
+    pub(super) fn new(
+        name: &QName,
+        arity: usize,
+        collation: &Collation,
+        namespaces: &Arc<HashMap<String, String>>,
+        ctx: &DynamicContext<'a>,
+    ) -> Self {
         Self(Arc::new(Binding::Named {
             name: name.clone(),
             arity,
-            focus: if arity == 0 { ctx.focus.clone() } else { None },
-            collation: query.collation.clone(),
-            namespaces: query.namespaces.clone(),
+            focus: if arity == 0 || name.local == "function-lookup" {
+                ctx.focus.clone()
+            } else {
+                None
+            },
+            collation: collation.clone(),
+            namespaces: namespaces.clone(),
             timezone: ctx.implicit_timezone,
         }))
     }
@@ -201,10 +211,18 @@ impl<'a> FunctionItem<'a> {
                 let ctx = DynamicContext {
                     focus: focus.clone(),
                     implicit_timezone: *timezone,
+                    call_depth: depth,
                     ..DynamicContext::default()
                 };
-                functions::call(&name.local, args, &ctx, collation)
-                    .map_err(|(code, msg)| error(code, msg))
+                functions::invoke(
+                    &name.local,
+                    args,
+                    &ctx,
+                    collation,
+                    namespaces,
+                    source,
+                    offset,
+                )
             }
             Binding::Coerced {
                 target,

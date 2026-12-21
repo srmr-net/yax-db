@@ -73,7 +73,8 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Support named function items, dynamic calls, `function-name()` and `function-arity()`.
 - [x] Add inline functions with lexical closures and partial function application.
 - [x] Implement typed function tests and function coercion.
-- [ ] Implement `function-lookup()`, `for-each()`, `filter()`, folds and `for-each-pair()`.
+- [x] Implement `function-lookup()`, `for-each()`, `filter()`, `fold-left()`, `fold-right()` and `for-each-pair()`.
+- [ ] Expand native standard function coverage using the [missing lookup signatures](docs/qt-conformance.md#current-state).
 
 ### XQuery
 

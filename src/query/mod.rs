@@ -52,6 +52,7 @@ pub enum ErrorCode {
     XPTY0004,
     XPTY0019,
     XPTY0020,
+    XPTY0117,
     FOAR0001,
     FOAR0002,
     FOCA0001,
@@ -386,7 +387,11 @@ impl Query {
             }
             Kind::Reference(name, arity) => {
                 return Ok(vec![Item::Function(FunctionItem::new(
-                    name, *arity, self, ctx,
+                    name,
+                    *arity,
+                    &self.collation,
+                    &self.namespaces,
+                    ctx,
                 ))]);
             }
             Kind::Invoke(target, args) => {
@@ -416,8 +421,15 @@ impl Query {
                     .iter()
                     .map(|arg| self.eval(arg, ctx, locals))
                     .collect::<Result<Vec<_>, _>>()?;
-                return functions::call(name, values, ctx, &self.collation)
-                    .map_err(|(code, msg)| error(code, msg));
+                return functions::invoke(
+                    name,
+                    values,
+                    ctx,
+                    &self.collation,
+                    &self.namespaces,
+                    &self.source,
+                    expr.offset,
+                );
             }
         };
         Ok(vec![Item::Atomic(atomic)])

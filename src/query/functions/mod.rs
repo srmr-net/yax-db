@@ -2,13 +2,13 @@
 use super::*;
 use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 mod equality;
+mod higher_order;
 mod numbers;
 mod patterns;
 pub(super) mod signatures;
 mod strings;
+pub(super) use higher_order::invoke;
 type Result<T> = std::result::Result<T, Fault>;
-
-pub(super) use signatures::arity;
 
 fn integer(items: &[Item<'_>]) -> Result<i64> {
     match single(items)?.ok_or(TYPE)?.into_primitive() {
@@ -46,7 +46,7 @@ fn resolve_collation(seq: Option<&Sequence<'_>>, default: &Collation) -> Result<
         .map_err(|code| (code, "unknown or unsupported collation"))
 }
 
-pub(super) fn call<'a>(
+fn call<'a>(
     name: &str,
     mut args: Vec<Sequence<'a>>,
     ctx: &DynamicContext<'a>,
@@ -73,6 +73,30 @@ pub(super) fn call<'a>(
         "default-collation" => String(default.uri().into()),
         "position" => Integer(focus()?.1 as i64),
         "last" => Integer(focus()?.2 as i64),
+        "QName" => {
+            let uri = strings::string(&input)?;
+            if args[0].is_empty() {
+                return Err(TYPE);
+            }
+            let lexical = strings::string(&args[0])?;
+            let (prefix, local) = lexical
+                .split_once(':')
+                .map_or((None, lexical.as_str()), |(p, l)| (Some(p), l));
+            if !crate::import::ncname(local)
+                || prefix.is_some_and(|p| uri.is_empty() || !crate::import::ncname(p))
+            {
+                return Err((FOCA0002, "invalid QName"));
+            }
+            let q = Atomic::QName(QName {
+                uri,
+                local: local.into(),
+            });
+            if prefix.is_some() {
+                schema::derived("QName", lexical, Some(q))
+            } else {
+                q
+            }
+        }
         "count" => Integer(input.len() as i64),
         "exists" | "empty" => Boolean((name == "empty") == input.is_empty()),
         "function-name" | "function-arity" => {

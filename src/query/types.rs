@@ -266,6 +266,7 @@ pub(super) fn convert<'a>(
                 continue;
             }
             let cast_to = match (actual, name.as_str()) {
+                ("untypedAtomic", "QName" | "NOTATION") => return Err(XPTY0117),
                 ("untypedAtomic", "numeric") => "double",
                 ("untypedAtomic", name) => name,
                 ("anyURI", "string") => "string",
