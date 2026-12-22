@@ -238,6 +238,7 @@ fn scale(v: &SchemaValue, factor: Atomic, divide: bool) -> Cast<Atomic> {
         Atomic::Double(f) => f,
         Atomic::Decimal(d) => d.to_f64().ok_or(FODT0002)?,
         Atomic::Integer(i) => i as f64,
+        Atomic::BigInteger(i) => i.to_f64().ok_or(FODT0002)?,
         _ => return Err(XPTY0004),
     };
     if factor.is_nan() {

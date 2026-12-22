@@ -16,11 +16,25 @@ mod xml;
 pub(super) use higher_order::invoke;
 type Result<T> = std::result::Result<T, Fault>;
 
-fn integer(items: &[Item<'_>]) -> Result<i64> {
+fn exact_integer(items: &[Item<'_>]) -> Result<Atomic> {
     match single(items)?.ok_or(TYPE)?.into_primitive() {
-        Atomic::Integer(i) => Ok(i),
-        Atomic::UntypedAtomic(s) => s.trim().parse().map_err(|_| (FORG0001, "invalid integer")),
+        n @ (Atomic::Integer(_) | Atomic::BigInteger(_)) => Ok(n),
+        Atomic::UntypedAtomic(s) => {
+            Atomic::parse_integer(s.trim()).ok_or((FORG0001, "invalid integer"))
+        }
         _ => Err(TYPE),
+    }
+}
+
+// Positions, arities, codepoints and precision only distinguish whether
+// an out-of-range argument is above or below the supported domain.
+fn integer(items: &[Item<'_>]) -> Result<i64> {
+    match exact_integer(items)? {
+        Atomic::Integer(i) => Ok(i),
+        Atomic::BigInteger(i) => {
+            Ok(i64::try_from(&i).unwrap_or(if i < BigInt::ZERO { i64::MIN } else { i64::MAX }))
+        }
+        _ => unreachable!(),
     }
 }
 

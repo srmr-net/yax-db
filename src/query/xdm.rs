@@ -13,6 +13,7 @@ pub enum Atomic {
     String(String),
     UntypedAtomic(String),
     Integer(i64),
+    BigInteger(super::BigInt),
     Decimal(Decimal),
     Double(f64),
     Boolean(bool),
@@ -33,7 +34,7 @@ impl Atomic {
         match self {
             Self::String(_) => "string",
             Self::UntypedAtomic(_) => "untypedAtomic",
-            Self::Integer(_) => "integer",
+            Self::Integer(_) | Self::BigInteger(_) => "integer",
             Self::Decimal(_) => "decimal",
             Self::Double(_) => "double",
             Self::Boolean(_) => "boolean",
@@ -62,6 +63,7 @@ impl Atomic {
         match self {
             Self::String(s) | Self::UntypedAtomic(s) => s.clone(),
             Self::Integer(n) => n.to_string(),
+            Self::BigInteger(n) => n.to_string(),
             Self::Decimal(n) => n.normalize().to_string(),
             Self::Boolean(b) => b.to_string(),
             Self::Double(n) if n.is_infinite() => {

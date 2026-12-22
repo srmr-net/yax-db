@@ -74,7 +74,7 @@ fn digits(s: &str, p: &str) -> Result<String> {
     }
     Ok(out.chars().rev().collect())
 }
-fn integer_picture(n: i64, p: &str, lang: &str) -> Result<String> {
+fn integer_picture(n: BigInt, p: &str, lang: &str) -> Result<String> {
     let (p, modifier) = p.rsplit_once(';').unwrap_or((p, ""));
     let modifier = modifier.strip_suffix(['a', 't']).unwrap_or(modifier);
     let ordinal = modifier.starts_with('o');
@@ -85,8 +85,12 @@ fn integer_picture(n: i64, p: &str, lang: &str) -> Result<String> {
         return Err(INVALID);
     }
     if matches!(p, "W" | "w" | "Ww") {
-        let s =
-            crate::query::icu::words(lang, n.checked_abs().ok_or(OTHER)?, modifier).ok_or(OTHER)?;
+        let s = crate::query::icu::words(
+            lang,
+            i64::try_from(n.magnitude()).map_err(|_| OTHER)?,
+            modifier,
+        )
+        .ok_or(OTHER)?;
         let mut s = match p {
             "W" => s.to_uppercase(),
             "Ww" => s
@@ -101,7 +105,7 @@ fn integer_picture(n: i64, p: &str, lang: &str) -> Result<String> {
                 .join(" "),
             _ => s,
         };
-        if n < 0 {
+        if n < BigInt::ZERO {
             s.insert(0, '-')
         }
         return Ok(s);
@@ -109,15 +113,19 @@ fn integer_picture(n: i64, p: &str, lang: &str) -> Result<String> {
     if p.is_empty() {
         return Err((FODF1310, "empty integer picture"));
     }
-    let mut v = n.unsigned_abs();
+    let mut v = n.magnitude().clone();
     let mut s = String::new();
-    if matches!(p, "a" | "A") && v > 0 {
-        while v > 0 {
-            v -= 1;
-            s.insert(0, (p.as_bytes()[0] + (v % 26) as u8) as char);
-            v /= 26
+    if matches!(p, "a" | "A") && v != num_bigint::BigUint::ZERO {
+        while v != num_bigint::BigUint::ZERO {
+            v -= 1u8;
+            s.insert(
+                0,
+                (p.as_bytes()[0] + u8::try_from(&v % 26u8).unwrap()) as char,
+            );
+            v /= 26u8
         }
-    } else if matches!(p, "I" | "i") && (1..=3999).contains(&v) {
+    } else if matches!(p, "I" | "i") && (1..=3999).contains(&u32::try_from(&v).unwrap_or(0)) {
+        let mut v = u32::try_from(&v).unwrap();
         for (value, roman) in [
             (1000, "M"),
             (900, "CM"),
@@ -147,6 +155,7 @@ fn integer_picture(n: i64, p: &str, lang: &str) -> Result<String> {
         s = digits(&v.to_string(), p)?
     }
     if ordinal && !matches!(p, "A" | "a" | "I" | "i") {
+        let v = u8::try_from(&v % 100u8).unwrap();
         s.push_str(match (v % 100, v % 10) {
             (11..=13, _) => "th",
             (_, 1) => "st",
@@ -155,7 +164,7 @@ fn integer_picture(n: i64, p: &str, lang: &str) -> Result<String> {
             _ => "th",
         })
     }
-    if n < 0 {
+    if n < BigInt::ZERO {
         s.insert(0, '-')
     }
     Ok(s)
@@ -560,7 +569,7 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str) -> Result<String> {
             digits(&format!("{n:0>lo$}"), pic)
         } else {
             integer_picture(
-                n,
+                n.into(),
                 &format!("{pic}{}", if ordinal { ";o" } else { "" }),
                 lang,
             )
@@ -593,7 +602,9 @@ pub(super) fn call<'a>(
     let s = match name {
         "format-number" => number(value.as_ref(), &p)?,
         "format-integer" if input.is_empty() => String::new(),
-        "format-integer" => integer_picture(integer(&input)?, &p, lang)?,
+        "format-integer" => {
+            integer_picture(exact_integer(&input)?.as_integer().unwrap(), &p, lang)?
+        }
         _ => {
             let Some(v) = value else { return Ok(vec![]) };
             let calendar_name = args

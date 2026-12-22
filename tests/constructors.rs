@@ -130,7 +130,6 @@ fn standard_codes_are_structured_and_located() {
         ("1 div 0", FOAR0001),
         ("2 idiv 0e0", FOAR0001),
         ("1 mod 0", FOAR0001),
-        ("9223372036854775807 + 1", FOAR0002),
         ("1/child::a", XPTY0019),
         ("error()", FOER0000),
         ("unsupported-example()", Unsupported),
@@ -162,4 +161,82 @@ fn string_api_retains_native_error_and_fallback() {
         panic!()
     };
     assert_eq!(e.code, FORG0001);
+}
+
+#[test]
+fn integer_promotion_and_exact_arithmetic() {
+    check(
+        "9223372036854775807 + 1, -9223372036854775808 - 1,
+           -9223372036854775808 idiv -1, -9223372036854775808 mod -1,
+           abs(-9223372036854775808), (9223372036854775808 - 1) instance of xs:integer",
+        &[
+            "9223372036854775808",
+            "-9223372036854775809",
+            "9223372036854775808",
+            "0",
+            "9223372036854775808",
+            "true",
+        ],
+    );
+    check(
+        "let $n := 10000000000000000000000000000000000000001
+           return ($n * $n idiv $n, -$n mod 10, $n div ($n * 2),
+                   $n idiv 0.5, $n gt 99999999999999999999.1, $n + 1 gt $n,
+                   sum(($n,1,-$n)), min(($n,-$n)), avg(($n,-$n)))",
+        &[
+            "10000000000000000000000000000000000000001",
+            "-1",
+            "0.5",
+            "20000000000000000000000000000000000000002",
+            "true",
+            "true",
+            "1",
+            "-10000000000000000000000000000000000000001",
+            "0",
+        ],
+    );
+    check(
+        "round(-100000000000000000005,-1), round-half-to-even(100000000000000000015,-1),
+           round(999,-9999999999999999999999), 1e20 idiv 1, xs:integer(1e20)",
+        &[
+            "-100000000000000000000",
+            "100000000000000000020",
+            "0",
+            "100000000000000000000",
+            "100000000000000000000",
+        ],
+    );
+}
+
+#[test]
+fn integer_subtypes_and_lexical_space() {
+    check(
+        "xs:positiveInteger(' +0001000000000000000000000000000000000000000 '),
+           xs:unsignedLong('18446744073709551615') + 1,
+           18446744073709551616 castable as xs:unsignedLong,
+           9223372036854775808 castable as xs:long,
+           '-99999999999999999999999999999999999999999' castable as xs:negativeInteger,
+           '100_000' castable as xs:integer, xs:integer(-3.99), boolean(99999999999999999999)",
+        &[
+            "1000000000000000000000000000000000000000",
+            "18446744073709551616",
+            "false",
+            "false",
+            "true",
+            "false",
+            "-3",
+            "true",
+        ],
+    );
+    assert_eq!(
+        Atomic::parse_integer("-9223372036854775808"),
+        Some(Atomic::Integer(i64::MIN))
+    );
+    for op in ["idiv", "mod", "div"] {
+        let q = Query::xpath(&format!("10000000000000000000000000000000000000001 {op} 0")).unwrap();
+        assert_eq!(
+            q.evaluate(&DynamicContext::default()).unwrap_err().code,
+            FOAR0001
+        );
+    }
 }

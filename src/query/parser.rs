@@ -19,7 +19,6 @@ pub(super) struct Inline {
 #[derive(Debug)]
 pub(super) enum Kind {
     Literal(Atomic),
-    IntegerOverflow,
     Context,
     Variable(QName),
     Sequence(Vec<Expr>),
@@ -574,11 +573,9 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             Kind::Literal(Atomic::String(token.into()))
         } else if !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit()) {
-            let n = token
-                .parse()
-                .map_err(|_| self.coded(FOAR0002, "lookup key out of range"))?;
+            let n = Atomic::parse_integer(token).ok_or_else(|| self.error("invalid integer"))?;
             self.pos += 1;
-            Kind::Literal(Atomic::Integer(n))
+            Kind::Literal(n)
         } else {
             return Err(self.coded(
                 XPST0003,
@@ -704,11 +701,7 @@ impl<'a> Parser<'a> {
             } else if n.contains('.') {
                 Atomic::Decimal(Decimal::from_str_exact(n).map_err(|_| bad())?)
             } else {
-                let Ok(integer) = n.parse() else {
-                    self.pos += 1;
-                    return Ok(Kind::IntegerOverflow);
-                };
-                Atomic::Integer(integer)
+                Atomic::parse_integer(n).ok_or_else(bad)?
             };
             self.pos += 1;
             return Ok(Kind::Literal(atomic));

@@ -53,8 +53,14 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   transient tree and have no persistent reference. Rust `Node` handles
   implement `Clone` and no longer implement `Copy`. Borrow nodes from
   sequences with `let Item::Node(node) = &items[0] else { return };`.
-- Results are materialized. Integers use `i64`, decimals use `rust_decimal`,
-  and doubles use `f64`. Expression nesting is limited to 64 levels.
+- Integer literals, casts and integer arithmetic use arbitrary precision.
+  The evaluator keeps values that fit in `Atomic::Integer(i64)` inline and
+  stores larger values in `Atomic::BigInteger(BigInt)`. Use `Atomic::as_integer()`
+  to read either representation, including derived integer types.
+  For example, `9223372036854775807 + 1` returns the integer `9223372036854775808`.
+- Materialized ranges allow up to one million items regardless of endpoint
+  magnitude. General comparisons between a signed integer literal and a
+  literal range use the endpoints directly. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
   XML constructors, full FLWOR and function declarations
   remain outside this subset.
@@ -373,8 +379,10 @@ dynamic type and `Atomic::string_value()` for its lexical representation.
 
 - Numeric constructors include `xs:numeric`, float, double, decimal,
   integer and the signed, unsigned and sign-restricted integer types.
-  Decimal precision is bounded by `rust_decimal`. Integers outside the
-  `i64` range can use decimal storage within those limits.
+  Bounded types such as `xs:long` and `xs:unsignedLong` enforce their
+  declared limits. Integer `idiv` truncates toward zero. Integer `div`
+  returns a decimal subject to `rust_decimal` limits. Doubles use `f64`.
+  ICU word formatting requires a magnitude that fits in `i64`.
 - String, untyped atomic, boolean, URI, QName, binary, derived string and
   list constructors validate and normalize their input. QName prefixes
   resolve against the compiled namespace bindings. List constructors
@@ -500,8 +508,8 @@ updates in `xquery/`. Introduce planning modules as optimizations mature.
 Represent a result as an ordered sequence of items. An item can be a node,
 atomic value or function item, including maps and arrays. Start with
 strings, untyped atomic values, booleans, integers, decimals, doubles and
-qualified names. Track precision limits explicitly and plan for integers
-beyond machine width.
+qualified names. Track precision limits explicitly when promoting
+integers to decimal or floating-point types.
 
 - Identify a stored node by its immutable snapshot and PRE position during
   evaluation. Keep that snapshot alive while results borrow its data.

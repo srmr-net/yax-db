@@ -44,6 +44,7 @@ pub(super) fn distinct<'a>(
     let mut names = HashSet::new();
     let mut booleans = HashSet::new();
     let mut exact = HashSet::new();
+    let mut large = HashSet::new();
     let mut numbers: HashMap<u32, Vec<&Atomic>> = HashMap::new();
     let mut other = Vec::new();
     let mixed = values
@@ -62,8 +63,15 @@ pub(super) fn distinct<'a>(
             Atomic::QName(q) => names.insert(q),
             Atomic::Boolean(v) => booleans.insert(*v),
             Atomic::Integer(n) if !mixed => exact.insert(Decimal::from(*n)),
+            Atomic::BigInteger(n) if !mixed => match integer::decimal(n) {
+                Some(d) => exact.insert(d),
+                None => large.insert(n),
+            },
             Atomic::Decimal(n) if !mixed => exact.insert(*n),
-            n @ (Atomic::Double(_) | Atomic::Decimal(_) | Atomic::Integer(_)) => {
+            n @ (Atomic::Double(_)
+            | Atomic::Decimal(_)
+            | Atomic::Integer(_)
+            | Atomic::BigInteger(_)) => {
                 let group = numbers.entry(bucket(double(n)?)).or_default();
                 insert_unique(group, a, collation, tz)?
             }

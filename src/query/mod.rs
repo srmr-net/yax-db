@@ -3,7 +3,9 @@
 mod axes;
 mod collation;
 mod icu;
+mod integer;
 use collation::Collation;
+pub use num_bigint::BigInt;
 mod function_item;
 mod functions;
 pub use function_item::FunctionItem;
@@ -453,9 +455,6 @@ impl Query {
         };
         let atomic = match &expr.kind {
             Kind::Literal(a) => a.clone(),
-            Kind::IntegerOverflow => {
-                return Err(error(FOAR0002, "integer literal exceeds supported range"));
-            }
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
             Kind::Variable(name) => {
                 return locals
@@ -589,6 +588,9 @@ impl Query {
                 return operators::unary(*negative, items).map_err(|(code, msg)| error(code, msg));
             }
             Kind::Binary(op, left, right) => {
+                if let Some(result) = integer::range_comparison(op, left, right) {
+                    return Ok(vec![Item::Atomic(Atomic::Boolean(result))]);
+                }
                 let a = self.eval(left, ctx, locals)?;
                 if op == "!" || op == "/" {
                     let mut a = a;
@@ -706,6 +708,7 @@ pub fn effective_boolean(items: &[Item<'_>]) -> Option<bool> {
             Atomic::String(s) | Atomic::UntypedAtomic(s) => !s.is_empty(),
             Atomic::Boolean(b) => *b,
             Atomic::Integer(n) => *n != 0,
+            Atomic::BigInteger(n) => n != &BigInt::ZERO,
             Atomic::Decimal(n) => !n.is_zero(),
             Atomic::Double(n) => *n != 0.0 && !n.is_nan(),
             Atomic::QName(_) | Atomic::Schema(_) => return None,

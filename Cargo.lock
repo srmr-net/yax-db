@@ -2242,6 +2242,8 @@ dependencies = [
  "icu_properties",
  "iri-string",
  "memmap2",
+ "num-bigint",
+ "num-traits",
  "percent-encoding",
  "quick-xml",
  "regexml",

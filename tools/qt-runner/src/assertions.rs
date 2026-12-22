@@ -2,7 +2,7 @@
 use super::*;
 mod expected;
 mod xml;
-use yax_db::query::{Atomic, Decimal, Item};
+use yax_db::query::{Atomic, BigInt, Decimal, Item};
 use yax_db::{NodeKind, ValueKind};
 
 fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
@@ -112,9 +112,22 @@ fn literal(s: &str) -> Option<Atomic> {
             }
             Some(Atomic::String(body.replace(&pair, quote)))
         }
+        // Some boundary expectations spell a signed integer as a sum or
+        // difference. Keep this check independent of the query evaluator.
+        s if s.starts_with('(') && s.ends_with(')') => {
+            let mut parts = s[1..s.len() - 1].split_whitespace();
+            let x = parts.next()?.parse::<BigInt>().ok()?;
+            let op = parts.next()?;
+            let y = parts.next()?.parse::<BigInt>().ok()?;
+            match (op, parts.next()) {
+                ("+", None) => Some(Atomic::from_integer(x + y)),
+                ("-", None) => Some(Atomic::from_integer(x - y)),
+                _ => None,
+            }
+        }
         s if s.contains(['e', 'E']) => s.parse().ok().map(Atomic::Double),
         s if s.contains('.') => Decimal::from_str_exact(s).ok().map(Atomic::Decimal),
-        s => s.parse().ok().map(Atomic::Integer),
+        s => Atomic::parse_integer(s),
     }
 }
 
@@ -126,11 +139,17 @@ fn equal(got: Atomic, expected: Atomic) -> bool {
     {
         match &expected {
             Atomic::Decimal(y) => return y.to_string().parse::<f32>() == Ok(*x as f32),
+            Atomic::BigInteger(y) => return y.to_string().parse::<f32>() == Ok(*x as f32),
             Atomic::Integer(y) => return *y as f32 == *x as f32,
             _ => {}
         }
     }
     match (got.primitive().clone(), expected) {
+        (Atomic::BigInteger(x), Atomic::Decimal(y))
+        | (Atomic::Decimal(y), Atomic::BigInteger(x)) => x.to_string() == y.normalize().to_string(),
+        (Atomic::BigInteger(x), Atomic::Double(y)) | (Atomic::Double(y), Atomic::BigInteger(x)) => {
+            x.to_string().parse::<f64>() == Ok(y)
+        }
         (Atomic::UntypedAtomic(x), Atomic::String(y)) => x == y,
         (Atomic::Integer(x), Atomic::Decimal(y)) | (Atomic::Decimal(y), Atomic::Integer(x)) => {
             Decimal::from(x) == y
@@ -217,18 +236,19 @@ pub fn check(
             // Check simple integer ranges without allocating the expected sequence.
             if kind == "assert-deep-eq"
                 && let [lo, "to", hi] = text.split_whitespace().collect::<Vec<_>>().as_slice()
-                && let (Ok(lo), Ok(hi)) = (lo.parse::<i64>(), hi.parse::<i64>())
+                && let (Ok(lo), Ok(hi)) = (lo.parse::<BigInt>(), hi.parse::<BigInt>())
             {
-                let mut range = lo..=hi;
+                let mut n = lo;
                 for item in items {
-                    let (Item::Atomic(a), Some(n)) = (item, range.next()) else {
+                    let Item::Atomic(a) = item else {
                         return Ok(false);
                     };
-                    if !equal(a.clone(), Atomic::Integer(n)) {
+                    if n > hi || !equal(a.clone(), Atomic::from_integer(n.clone())) {
                         return Ok(false);
                     }
+                    n += 1;
                 }
-                return Ok(range.next().is_none());
+                return Ok(n > hi);
             }
             let expected = expected::parse(text).ok_or_else(skip)?;
             expected::matches(items, &expected, kind == "assert-permutation")
@@ -272,4 +292,21 @@ fn typed_assertions_distinguish_result_and_function_cardinality() {
         Some(true)
     );
     assert_eq!(type_matches("function(xs:missing) as item()", &fs), None);
+}
+
+#[test]
+fn integer_expectations_cross_machine_boundaries() {
+    assert_eq!(
+        literal("(-9223372036854775807 - 1)"),
+        Some(Atomic::Integer(i64::MIN))
+    );
+    assert_eq!(
+        literal("(9223372036854775807 + 1)"),
+        literal("9223372036854775808")
+    );
+    assert!(literal("(1 + 2 + 3)").is_none());
+    assert!(!equal(
+        literal("9223372036854775808").unwrap(),
+        literal("9223372036854775809").unwrap()
+    ));
 }

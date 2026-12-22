@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,406 | 20,911 |
+| Passed | 20,421 | 20,919 |
 | Compilation rejected | 106 | 110 |
-| Unverified or skipped | 1,933 | 2,171 |
-| Unsupported during evaluation | 17 | 33 |
-| Explicit mismatches | 18 | 7 |
-| Passes / in scope | 90.77% | 90.01% |
+| Unverified or skipped | 1,932 | 2,167 |
+| Unsupported during evaluation | 15 | 29 |
+| Explicit mismatches | 6 | 7 |
+| Passes / in scope | 90.84% | 90.04% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -111,6 +111,12 @@ do 158 of 159 in QT4. The remaining QT4 case, `analyzeString-041`, includes
 indentation text without requesting normalization. The runner preserves
 that mismatch. A separate regression test verifies both sibling groups
 against the compact XML.
+
+Arbitrary-precision integers and integer assertion support added 15 QT3
+passes and eight QT4 passes. All twelve QT3 cases in the `RangeExpr-409`
+and `RangeExpr-411` groups now pass. The runner checks parenthesized
+integer sums and differences independently, including QT4's expected
+value for `-9223372036854775808`.
 
 ## 1. Populate the pinned suites
 

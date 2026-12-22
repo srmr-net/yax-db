@@ -197,7 +197,10 @@ impl Params {
                 },
                 "html-version" => match seq.as_slice() {
                     [Item::Atomic(v)]
-                        if matches!(v.primitive(), Atomic::Decimal(_) | Atomic::Integer(_)) =>
+                        if matches!(
+                            v.primitive(),
+                            Atomic::Decimal(_) | Atomic::Integer(_) | Atomic::BigInteger(_)
+                        ) =>
                     {
                         v.string_value()
                     }
@@ -412,6 +415,7 @@ impl Params {
                 Atomic::Boolean(_)
                 | Atomic::Double(_)
                 | Atomic::Integer(_)
+                | Atomic::BigInteger(_)
                 | Atomic::Decimal(_) => v.string_value(),
                 Atomic::QName(q) if adaptive => format!("Q{{{}}}{}", q.uri, q.local),
                 _ if adaptive => {

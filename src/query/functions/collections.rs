@@ -16,6 +16,9 @@ fn same_key(a: &Atomic, b: &Atomic) -> Result<bool> {
         (Double(x), Dec(y)) | (Dec(y), Double(x)) => {
             Ok(Decimal::from_f64_retain(*x) == Some(*y) && (*x == 0.0 || !y.is_zero()))
         }
+        (Double(x), Atomic::BigInteger(y)) | (Atomic::BigInteger(y), Double(x)) => Ok(x.fract()
+            == 0.0
+            && <BigInt as num_traits::FromPrimitive>::from_f64(*x).as_ref() == Some(y)),
         (Double(x), Integer(y)) | (Integer(y), Double(x)) => {
             Ok(Decimal::from_f64_retain(*x) == Some(Decimal::from(*y)) && x.fract() == 0.0)
         }
@@ -232,25 +235,36 @@ pub(super) fn call<'a>(
             // Build a temporary index for homogeneous integer keys. Mixed key
             // types require full XPath same-key comparisons (including numeric
             // promotion), so discard the index on the first non-integer.
-            let mut integers = Some(HashMap::<i64, usize>::new());
+            #[derive(PartialEq, Eq, Hash)]
+            enum Key<'a> {
+                Small(i64),
+                Large(&'a BigInt),
+            }
+            let mut integers = Some(HashMap::new());
             for x in &args[0] {
                 if let Item::Function(f) = x {
                     for (k, v) in f.as_map().unwrap() {
-                        let existing =
-                            if let (Some(index), Integer(n)) = (&mut integers, k.primitive()) {
-                                match index.entry(*n) {
-                                    std::collections::hash_map::Entry::Occupied(entry) => {
-                                        Some(*entry.get())
-                                    }
-                                    std::collections::hash_map::Entry::Vacant(entry) => {
-                                        entry.insert(m.len());
-                                        None
-                                    }
+                        let key = match k.primitive() {
+                            Integer(n) => Some(Key::Small(*n)),
+                            Atomic::BigInteger(n) => {
+                                Some(i64::try_from(n).map_or(Key::Large(n), Key::Small))
+                            }
+                            _ => None,
+                        };
+                        let existing = if let (Some(index), Some(key)) = (&mut integers, key) {
+                            match index.entry(key) {
+                                std::collections::hash_map::Entry::Occupied(entry) => {
+                                    Some(*entry.get())
                                 }
-                            } else {
-                                integers = None;
-                                position(&m, k).map_err(err)?
-                            };
+                                std::collections::hash_map::Entry::Vacant(entry) => {
+                                    entry.insert(m.len());
+                                    None
+                                }
+                            }
+                        } else {
+                            integers = None;
+                            position(&m, k).map_err(err)?
+                        };
                         if let Some(i) = existing {
                             match policy.as_str() {
                                 "reject" => return Err(err((FOJS0003, "duplicate map key"))),

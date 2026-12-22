@@ -8,6 +8,8 @@ license = "BSD-3-Clause"
 publish = false
 
 [dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
 base64 = "0.22"
 hex = "0.4"
 icu_casemap = "1.5"

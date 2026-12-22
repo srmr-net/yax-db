@@ -441,8 +441,7 @@ fn map_comprehensions_bind_each_item_without_changing_focus() {
         ("map{1:2,}", XPST0003),
         ("map{1,2:3}", XPST0003),
         ("map{} instance of map(xs:integer)", XPST0003),
-        ("array:get([1],18446744073709551617)", FOAR0002),
-        ("map:get(map{},18446744073709551617)", FOAR0002),
+        ("array:get([1],18446744073709551617)", FOAY0001),
     ] {
         let err = Query::xpath(expr)
             .and_then(|q| q.evaluate(&DynamicContext::default()))
@@ -736,4 +735,61 @@ fn entity_reference_limit_counts_only_real_references() {
             assert_eq!(r.unwrap_err().code, FODC0006)
         }
     }
+}
+
+#[test]
+fn large_integer_keys_and_output_preserve_digits() {
+    check(
+        "let $n := 100000000000000000001 return (
+        map{$n:'ok'}?100000000000000000001, empty(map:get(map{},$n)),
+        map:contains(map{$n : true()},1e20), map:contains(map{$n - 1 : true()},1e20),
+        count(distinct-values(($n,$n + 1,$n))), deep-equal($n,$n + 1),
+        format-integer($n,'#,##0'), serialize([$n],map{'method':'json'}),
+        serialize($n,map{'method':'adaptive'}), empty((1,2)[$n]))",
+        &[
+            "ok",
+            "true",
+            "false",
+            "true",
+            "2",
+            "false",
+            "100,000,000,000,000,000,001",
+            "[100000000000000000001]",
+            "100000000000000000001",
+            "true",
+        ],
+    );
+}
+
+#[test]
+fn ranges_span_integer_boundaries() {
+    check(
+        "9223372036854775807 to 9223372036854775809,
+           -9223372036854775809 to -9223372036854775808,
+           1 = (0 to 10000000000000000000000000000000000000000),
+           (0 to 10000000000000000000000000000000000000000) > 1,
+           (2 to 1) != 0, 1 != (1 to 1), 1 != (1 to 2)",
+        &[
+            "9223372036854775807",
+            "9223372036854775808",
+            "9223372036854775809",
+            "-9223372036854775809",
+            "-9223372036854775808",
+            "true",
+            "true",
+            "false",
+            "false",
+            "true",
+        ],
+    );
+}
+
+#[test]
+fn integer_operations_beyond_double_range() {
+    let digits = "9".repeat(400);
+    check(&format!("let $n := {digits} return (
+        map:merge((map{{$n : 1}},map{{$n + 1 : 2}},map{{$n : 3}}),map{{'duplicates':'combine'}})($n),
+        count(distinct-values(($n,$n + 1,$n))), $n * $n idiv $n,
+        ($n * $n) div ($n * $n), $n + 1 - $n, xs:integer(string($n)) eq $n)"),
+        &["1","3","2",&digits,"1","1","true"]);
 }

@@ -1,6 +1,6 @@
 use super::schema::temporal;
 use super::*;
-use rust_decimal::prelude::ToPrimitive;
+use num_traits::{FromPrimitive, ToPrimitive};
 use std::cmp::Ordering;
 
 pub(super) type Fault = (ErrorCode, &'static str);
@@ -37,13 +37,16 @@ pub(super) fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
 pub(super) fn numeric(a: Atomic) -> Result<Atomic> {
     match a {
         Atomic::UntypedAtomic(s) => schema::parse_double(&s).map(Atomic::Double).ok_or(LEXICAL),
-        Atomic::Integer(_) | Atomic::Decimal(_) | Atomic::Double(_) => Ok(a),
+        Atomic::Integer(_) | Atomic::BigInteger(_) | Atomic::Decimal(_) | Atomic::Double(_) => {
+            Ok(a)
+        }
         _ => Err(TYPE),
     }
 }
 pub(super) fn double(n: &Atomic) -> Result<f64> {
     match n {
         Atomic::Integer(n) => Ok(*n as f64),
+        Atomic::BigInteger(n) => n.to_f64().ok_or(MATH),
         Atomic::Decimal(n) => n.to_f64().ok_or(MATH),
         Atomic::Double(n) => Ok(*n),
         _ => Err(TYPE),
@@ -52,6 +55,7 @@ pub(super) fn double(n: &Atomic) -> Result<f64> {
 fn decimal(n: &Atomic) -> Result<Decimal> {
     match n {
         Atomic::Integer(i) => Ok((*i).into()),
+        Atomic::BigInteger(i) => integer::decimal(i).ok_or(MATH),
         Atomic::Decimal(n) => Ok(*n),
         _ => Err(TYPE),
     }
@@ -74,7 +78,11 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
         n
     } else {
         match n {
-            Atomic::Integer(i) => Atomic::Integer(i.checked_neg().ok_or(MATH)?),
+            Atomic::Integer(i) => i
+                .checked_neg()
+                .map(Atomic::Integer)
+                .unwrap_or_else(|| Atomic::from_integer(-BigInt::from(i))),
+            Atomic::BigInteger(i) => Atomic::from_integer(-i),
             Atomic::Decimal(n) => Atomic::Decimal(-n),
             Atomic::Double(f) => Atomic::Double(-f),
             _ => unreachable!(),
@@ -105,7 +113,11 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
             "div" => x / y,
             "mod" => x % y,
             "idiv" if y == 0.0 => return Err(ZERO),
-            "idiv" => return (x / y).trunc().to_i64().map(Atomic::Integer).ok_or(MATH),
+            "idiv" => {
+                return BigInt::from_f32(x / y)
+                    .map(Atomic::from_integer)
+                    .ok_or(MATH);
+            }
             _ => return Err(TYPE),
         }));
     }
@@ -115,16 +127,16 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
         if *y == 0 && matches!(op, "mod" | "idiv") {
             return Err(ZERO);
         }
-        return match op {
+        if let Some(i) = match op {
             "+" => x.checked_add(*y),
             "-" => x.checked_sub(*y),
             "*" => x.checked_mul(*y),
             "mod" => x.checked_rem(*y),
             "idiv" => x.checked_div(*y),
             _ => None,
+        } {
+            return Ok(Atomic::Integer(i));
         }
-        .map(Atomic::Integer)
-        .ok_or(MATH);
     }
     if matches!(a, Atomic::Double(_)) || matches!(b, Atomic::Double(_)) {
         let (x, y) = (double(&a)?, double(&b)?);
@@ -137,9 +149,43 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
             "*" => x * y,
             "div" => x / y,
             "mod" => x % y,
-            "idiv" => return (x / y).trunc().to_i64().map(Atomic::Integer).ok_or(MATH),
+            "idiv" => {
+                return BigInt::from_f64(x / y)
+                    .map(Atomic::from_integer)
+                    .ok_or(MATH);
+            }
             _ => return Err(TYPE),
         }));
+    }
+    if op == "idiv"
+        || matches!(a, Atomic::BigInteger(_))
+        || matches!(b, Atomic::BigInteger(_))
+        || (op != "div" && matches!((&a, &b), (Atomic::Integer(_), Atomic::Integer(_))))
+    {
+        let (x, y, scale) = integer::aligned(&a, &b).ok_or(TYPE)?;
+        if y == BigInt::ZERO && matches!(op, "div" | "idiv" | "mod") {
+            return Err(ZERO);
+        }
+        if op == "idiv" {
+            return Ok(Atomic::from_integer(x / y));
+        }
+        if op == "div" {
+            return integer::quotient(x, y).map(Atomic::Decimal).ok_or(MATH);
+        }
+        let result = match op {
+            "+" => x + y,
+            "-" => x - y,
+            "*" => x * y,
+            "mod" => x % y,
+            _ => return Err(TYPE),
+        };
+        if !matches!(a, Atomic::Decimal(_)) && !matches!(b, Atomic::Decimal(_)) {
+            return Ok(Atomic::from_integer(result));
+        }
+        let scale = if op == "*" { scale * 2 } else { scale };
+        return integer::quotient(result, BigInt::from(10).pow(scale))
+            .map(Atomic::Decimal)
+            .ok_or(MATH);
     }
     let (x, y) = (decimal(&a)?, decimal(&b)?);
     if y.is_zero() && matches!(op, "div" | "idiv" | "mod") {
@@ -151,13 +197,6 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
         "*" => x.checked_mul(y),
         "div" => x.checked_div(y),
         "mod" => x.checked_rem(y),
-        "idiv" => {
-            return x
-                .checked_div(y)
-                .and_then(|v| v.trunc().to_i64())
-                .map(Atomic::Integer)
-                .ok_or(MATH);
-        }
         _ => return Err(TYPE),
     }
     .map(Atomic::Decimal)
@@ -172,7 +211,7 @@ fn convert(a: Atomic, b: &Atomic, general: bool) -> Result<Atomic> {
     };
     if general {
         match b {
-            Atomic::Integer(_) | Atomic::Decimal(_) | Atomic::Double(_) => {
+            Atomic::Integer(_) | Atomic::BigInteger(_) | Atomic::Decimal(_) | Atomic::Double(_) => {
                 return numeric(Atomic::UntypedAtomic(s));
             }
             Atomic::Schema(v) => {
@@ -241,6 +280,10 @@ pub(super) fn compare(
         }
         (Atomic::Schema(x), Atomic::Schema(y)) => {
             Some(temporal::compare(op, x, y, tz).map_err(temporal_error)?)
+        }
+        (Atomic::BigInteger(_), _) | (_, Atomic::BigInteger(_)) => {
+            let (x, y, _) = integer::aligned(&a, &b).ok_or(TYPE)?;
+            Some(x.cmp(&y))
         }
         _ => Some(decimal(&a)?.cmp(&decimal(&b)?)),
     };
@@ -326,19 +369,26 @@ pub(super) fn binary<'a>(
                 }
                 "to" => {
                     let bound = |v: Atomic| match v.into_primitive() {
-                        Atomic::Integer(i) => Ok(i),
-                        Atomic::UntypedAtomic(s) => s
-                            .trim_matches([' ', '\t', '\n', '\r'])
-                            .parse::<i64>()
-                            .map_err(|_| LEXICAL),
-                        _ => Err(TYPE),
+                        Atomic::UntypedAtomic(s) => {
+                            Atomic::parse_integer(s.trim_matches([' ', '\t', '\n', '\r']))
+                                .and_then(|a| a.as_integer())
+                                .ok_or(LEXICAL)
+                        }
+                        n => n.as_integer().ok_or(TYPE),
                     };
                     let (lo, hi) = (bound(x)?, bound(y)?);
-                    if hi.saturating_sub(lo) >= 1_000_000 {
-                        return Err((Unsupported, "materialized range exceeds one million items"));
+                    if hi < lo {
+                        return Ok(vec![]);
                     }
-                    return Ok((lo..=hi)
-                        .map(|n| Item::Atomic(Atomic::Integer(n)))
+                    let len = (&hi - &lo)
+                        .to_usize()
+                        .filter(|n| *n < 1_000_000)
+                        .ok_or((Unsupported, "materialized range exceeds one million items"))?;
+                    if let (Some(x), Some(y)) = (lo.to_i64(), hi.to_i64()) {
+                        return Ok((x..=y).map(|n| Item::Atomic(Atomic::Integer(n))).collect());
+                    }
+                    return Ok((0..=len)
+                        .map(|i| Item::Atomic(Atomic::from_integer(&lo + i)))
                         .collect());
                 }
                 _ => arithmetic(op, x, y, tz)?,

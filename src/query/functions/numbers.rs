@@ -1,5 +1,5 @@
 use super::*;
-use rust_decimal::{RoundingStrategy, prelude::ToPrimitive};
+use rust_decimal::RoundingStrategy;
 
 pub(super) fn round(n: f64, even: bool) -> f64 {
     if even {
@@ -83,11 +83,10 @@ pub(super) fn scalar(
     let float = a.type_name() == "float";
     let even = name == "round-half-to-even";
     let result = match numeric(a.into_primitive())? {
-        Atomic::Integer(i) => match name {
-            "abs" if i == i64::MIN => Atomic::Decimal(Decimal::from(i).abs()),
-            "abs" => Atomic::Integer(i.abs()),
-            _ if p >= 0 => Atomic::Integer(i),
-            _ => Atomic::Integer(rounded_decimal(i.into(), p, even)?.to_i64().ok_or(MATH)?),
+        n @ (Atomic::Integer(_) | Atomic::BigInteger(_)) => match name {
+            "abs" => Atomic::from_integer(num_traits::Signed::abs(&n.as_integer().unwrap())),
+            _ if p >= 0 => n,
+            _ => integer::round(n.as_integer().unwrap(), p.unsigned_abs(), even),
         },
         Atomic::Decimal(d) => Atomic::Decimal(match name {
             "abs" => d.abs(),
@@ -149,7 +148,7 @@ pub(super) fn aggregate(
             Atomic::Double(_) if float => 2,
             Atomic::Double(_) => 3,
             Atomic::Decimal(_) => 1,
-            Atomic::Integer(_) => 0,
+            Atomic::Integer(_) | Atomic::BigInteger(_) => 0,
             _ if matches!(a.type_name(), "yearMonthDuration" | "dayTimeDuration") => 0,
             _ if select
                 && matches!(
@@ -186,7 +185,8 @@ pub(super) fn aggregate(
     for mut v in values {
         if !select
             || promotion >= 2
-            || (promotion == 1 && matches!(v.primitive(), Atomic::Integer(_)))
+            || (promotion == 1
+                && matches!(v.primitive(), Atomic::Integer(_) | Atomic::BigInteger(_)))
             || (v.type_name() == "anyURI" && !all_uri)
         {
             v = v.into_primitive();
@@ -195,9 +195,9 @@ pub(super) fn aggregate(
             let n = double(&v).map_err(|_| INVALID)?;
             v = Atomic::Double(if promotion == 2 { n as f32 as f64 } else { n });
         } else if promotion == 1
-            && let Atomic::Integer(i) = v
+            && let Some(i) = v.as_integer()
         {
-            v = Atomic::Decimal(i.into())
+            v = Atomic::Decimal(integer::decimal(&i).ok_or(MATH)?)
         }
         let Some(prev) = acc else {
             acc = Some(v);

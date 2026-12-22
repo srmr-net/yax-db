@@ -95,28 +95,23 @@ pub(super) fn parse_double(s: &str) -> Option<f64> {
 }
 
 fn integer(name: &str, v: &Atomic, lo: i128, hi: i128) -> Cast<Atomic> {
-    let n = match v {
-        Atomic::Integer(n) => i128::from(*n),
-        Atomic::Boolean(b) => i128::from(*b),
-        Atomic::Decimal(d) => d.trunc().to_i128().ok_or(FOCA0003)?,
-        Atomic::Double(n) if !n.is_finite() => return Err(FOCA0002),
-        Atomic::Double(n) => n.trunc().to_i128().ok_or(FOCA0003)?,
+    let base = match v {
+        Atomic::Integer(_) | Atomic::BigInteger(_) => v.clone(),
+        Atomic::Boolean(b) => Atomic::Integer(i64::from(*b)),
+        Atomic::Decimal(d) => Atomic::from_integer(d.trunc().mantissa().into()),
+        Atomic::Double(n) => Atomic::from_integer(BigInt::from_f64(*n).ok_or(FOCA0002)?),
         Atomic::String(s) | Atomic::UntypedAtomic(s) => {
-            s.trim_matches(SPACE).parse().map_err(|_| FORG0001)?
+            Atomic::parse_integer(s.trim_matches(SPACE)).ok_or(FORG0001)?
         }
         _ => return Err(XPTY0004),
     };
-    if !(lo..=hi).contains(&n) {
+    if name == "integer" {
+        return Ok(base);
+    }
+    let n = base.as_integer().unwrap();
+    if (lo != i128::MIN && n < lo.into()) || (hi != i128::MAX && n > hi.into()) {
         return Err(FORG0001);
     }
-    let base = if let Ok(i) = i64::try_from(n) {
-        if name == "integer" {
-            return Ok(Atomic::Integer(i));
-        }
-        Atomic::Integer(i)
-    } else {
-        Atomic::Decimal(Decimal::try_from_i128_with_scale(n, 0).map_err(|_| FOCA0003)?)
-    };
     Ok(derived(name, n.to_string(), Some(base)))
 }
 
@@ -125,6 +120,7 @@ fn numeric(name: &str, v: &Atomic) -> Cast<Atomic> {
     if name == "decimal" {
         return Ok(Decimal(match v {
             Integer(n) => (*n).into(),
+            BigInteger(n) => integer::decimal(n).ok_or(FOCA0001)?,
             Boolean(b) => i32::from(*b).into(),
             Decimal(d) => *d,
             Double(n) if !n.is_finite() => return Err(FOCA0002),
@@ -142,6 +138,7 @@ fn numeric(name: &str, v: &Atomic) -> Cast<Atomic> {
     let n = match v {
         String(s) | UntypedAtomic(s) => parse_double(s).ok_or(FORG0001)?,
         Integer(n) => *n as f64,
+        BigInteger(n) => n.to_f64().ok_or(FOCA0002)?,
         Decimal(n) => n.to_f64().ok_or(FOCA0002)?,
         Boolean(b) => i32::from(*b) as f64,
         Double(n) => *n,
@@ -254,6 +251,7 @@ pub(super) fn construct(
         "boolean" => Boolean(match v {
             Boolean(b) => *b,
             Integer(i) => *i != 0,
+            BigInteger(i) => i != &BigInt::ZERO,
             Double(n) => *n != 0. && !n.is_nan(),
             Decimal(n) => !n.is_zero(),
             String(_) | UntypedAtomic(_) => match s {
@@ -263,7 +261,7 @@ pub(super) fn construct(
             },
             _ => return Err(XPTY0004),
         }),
-        "numeric" if matches!(v, Integer(_) | Decimal(_) | Double(_)) => input,
+        "numeric" if matches!(v, Integer(_) | BigInteger(_) | Decimal(_) | Double(_)) => input,
         "float" | "double" | "decimal" | "numeric" => numeric(name, v)?,
         "QName" if matches!(v, QName(_)) => input,
         "QName" if from_string => {

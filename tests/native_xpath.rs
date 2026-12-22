@@ -140,7 +140,6 @@ fn invalid_operands_and_short_circuit() {
         "//a[1",
         "unknown::a",
         "1/child::*",
-        "9223372036854775807 + 1",
     ] {
         assert!(doc.query_typed(source).is_err(), "{source}");
     }

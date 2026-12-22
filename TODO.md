@@ -65,6 +65,8 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Share name and attribute value indexes across specialized plans and typed evaluation. Compare indexed results with scans.
 - [x] Implement twelve non-namespace axes, node tests, wildcards, namespaces and predicates. Test ordering and duplicate removal.
 - [x] Add arithmetic, boolean, comparison, string concatenation, range, node set and simple map operators.
+- [x] Support arbitrary-precision integers in XPath and XQuery, including casts, arithmetic, ranges and map keys.
+- [ ] Stream large ranges into folds without materializing every item.
 - [x] Expand numeric, aggregate, string, sequence and cardinality functions.
 - [x] Add conditional expressions with lazy branch evaluation.
 - [x] Implement [type operators](docs/query-engine.md#type-operators) and sequence type matching.

@@ -260,6 +260,7 @@ impl Query {
                 };
                 let pass = match singleton {
                     Some(Atomic::Integer(n)) => *n == (i + 1) as i64,
+                    Some(Atomic::BigInteger(n)) => *n == BigInt::from(i + 1),
                     Some(Atomic::Decimal(n)) => *n == Decimal::from(i + 1),
                     Some(Atomic::Double(n)) => *n == (i + 1) as f64,
                     _ => effective_boolean(&result).ok_or_else(|| {
