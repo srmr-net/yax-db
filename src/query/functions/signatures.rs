@@ -208,7 +208,7 @@ pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
     builtin(&key(name), n)
 }
 
-pub(super) fn builtin(name: &str, n: usize) -> Signature {
+pub(in crate::query) fn builtin(name: &str, n: usize) -> Signature {
     let (valid, build) = declaration(name, n).expect("validated built-in");
     debug_assert!(valid);
     let (mut params, result) = build(n);

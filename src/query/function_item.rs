@@ -359,7 +359,7 @@ impl<'a> FunctionItem<'a> {
                 for ((name, annotation), value) in definition.params.iter().zip(args) {
                     let value = types::convert(value, annotation.as_ref(), &query.namespaces)
                         .map_err(|code| error(code, "invalid function argument"))?;
-                    locals.push((name, Arc::new(value)));
+                    locals.push((name, Stored::items(value)));
                 }
                 let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
                     query.eval(&definition.body, &ctx, &mut locals)

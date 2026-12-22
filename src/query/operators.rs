@@ -367,30 +367,6 @@ pub(super) fn binary<'a>(
                 "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
                     Atomic::Boolean(compare(op, x, y, false, tz, collation)?)
                 }
-                "to" => {
-                    let bound = |v: Atomic| match v.into_primitive() {
-                        Atomic::UntypedAtomic(s) => {
-                            Atomic::parse_integer(s.trim_matches([' ', '\t', '\n', '\r']))
-                                .and_then(|a| a.as_integer())
-                                .ok_or(LEXICAL)
-                        }
-                        n => n.as_integer().ok_or(TYPE),
-                    };
-                    let (lo, hi) = (bound(x)?, bound(y)?);
-                    if hi < lo {
-                        return Ok(vec![]);
-                    }
-                    let len = (&hi - &lo)
-                        .to_usize()
-                        .filter(|n| *n < 1_000_000)
-                        .ok_or((Unsupported, "materialized range exceeds one million items"))?;
-                    if let (Some(x), Some(y)) = (lo.to_i64(), hi.to_i64()) {
-                        return Ok((x..=y).map(|n| Item::Atomic(Atomic::Integer(n))).collect());
-                    }
-                    return Ok((0..=len)
-                        .map(|i| Item::Atomic(Atomic::from_integer(&lo + i)))
-                        .collect());
-                }
                 _ => arithmetic(op, x, y, tz)?,
             }
         }

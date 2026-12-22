@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,421 | 20,919 |
+| Passed | 20,427 | 20,935 |
 | Compilation rejected | 106 | 110 |
-| Unverified or skipped | 1,932 | 2,167 |
-| Unsupported during evaluation | 15 | 29 |
+| Unverified or skipped | 1,927 | 2,162 |
+| Unsupported during evaluation | 14 | 18 |
 | Explicit mismatches | 6 | 7 |
-| Passes / in scope | 90.84% | 90.04% |
+| Passes / in scope | 90.87% | 90.11% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -71,7 +71,7 @@ Of the previous explicit mismatches, 275 now pass in QT3 and 258 in QT4.
 Seven cases in each suite originally reached unverified assertions.
 [Integration tests](../tests/standard_library.rs) check those scenarios
 separately. At that checkpoint, numeric formatting, serialization and locale sort
-keys accounted for many mismatches. Four QT4 folds still exceed the materialized range limit.
+keys accounted for many mismatches. At that checkpoint, four QT4 folds exceeded the materialized range limit.
 
 [Map and array lookup](query-engine.md#map-and-array-lookup), arrow calls
 and key comparison fixes added 192 QT3 passes and 205 QT4 passes without
@@ -117,6 +117,12 @@ passes and eight QT4 passes. All twelve QT3 cases in the `RangeExpr-409`
 and `RangeExpr-411` groups now pass. The runner checks parenthesized
 integer sums and differences independently, including QT4's expected
 value for `-9223372036854775808`.
+
+[Lazy sequences](query-engine.md#lazy-sequences) added six QT3 passes
+and 16 QT4 passes. Both directions of `fold-*-022` and `fold-*-023`
+now pass over 100 million integers. The evaluator checks lexical scope
+before pulling the first item, so short-circuiting cannot hide an
+unbound variable.
 
 ## 1. Populate the pinned suites
 

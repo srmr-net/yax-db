@@ -58,9 +58,9 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   stores larger values in `Atomic::BigInteger(BigInt)`. Use `Atomic::as_integer()`
   to read either representation, including derived integer types.
   For example, `9223372036854775807 + 1` returns the integer `9223372036854775808`.
-- Materialized ranges allow up to one million items regardless of endpoint
-  magnitude. General comparisons between a signed integer literal and a
-  literal range use the endpoints directly. Expression nesting is limited to 64 levels.
+- [Lazy sequences](#lazy-sequences) support ranges beyond one million items.
+  General comparisons between a signed integer literal and a literal
+  range use the endpoints directly. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
   XML constructors, full FLWOR and function declarations
   remain outside this subset.
@@ -181,7 +181,11 @@ return for-each(('red', 'blue'), $upper)
 
 For example, `fold-left(1 to 3, 0, function($a,$b){$a - $b})` returns
 `-6`. The same expression with `fold-right` returns `2`. Both folds
-iterate over materialized input and share the existing range limit.
+consume integer ranges directly in the requested direction. A fold can
+stop early when an untyped inline callback tests only the accumulator
+against an integer literal and the selected branch returns it unchanged.
+This optimization applies only to ranges, so it cannot hide a later
+input error.
 
 ### Native standard library
 
@@ -399,6 +403,27 @@ dynamic type and `Atomic::string_value()` for its lexical representation.
   Equality compares months and elapsed seconds across duration types.
 - XML Schema constructors create atomic values. XQuery element constructors
   remain separate work.
+
+### Lazy sequences
+
+`Query::evaluate_iter` returns an iterator of `Result<Item, Error>`. It
+checks external bindings before yielding the first item. A dynamic error
+ends iteration. A consumer such as `head((1, error()))` can finish before
+requesting the error. `Query::evaluate` still returns a vector.
+
+- Integer ranges store a starting value, direction and exact length.
+  Slicing, reversal, counting and positional access require no traversal.
+  Single-argument `sum`, `avg`, `min` and `max` use range endpoints.
+  Range bindings can be read repeatedly and captured by closures.
+- Comma expressions, `for`, simple maps, filters and direct higher-order
+  calls can produce results incrementally. Quantifiers, `exists` and
+  `empty` stop as soon as the answer is known.
+- Collecting a lazy stream into a vector is limited to one million items.
+  Non-range `let` values, path normalization, sorting, dynamic function
+  arguments and reversing a general stream still require buffering.
+  Expressions that may inspect `last()` need a known focus size and can
+  also force buffering. Fold accumulators and individual callback results
+  are materialized.
 
 ### Native execution
 

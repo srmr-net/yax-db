@@ -4,7 +4,9 @@ mod axes;
 mod collation;
 mod icu;
 mod integer;
+mod lazy;
 use collation::Collation;
+use lazy::Stored;
 pub use num_bigint::BigInt;
 mod function_item;
 mod functions;
@@ -19,8 +21,8 @@ use crate::NameIndex;
 use std::sync::{Arc, OnceLock};
 // A closure may outlive its defining query and share a large bound sequence
 // with many other closures. Clone the values only when evaluating a variable.
-type Variables<'a> = Arc<HashMap<QName, Arc<Sequence<'a>>>>;
-type Locals<'q, 'a> = Vec<(&'q QName, Arc<Sequence<'a>>)>;
+type Variables<'a> = Arc<HashMap<QName, Stored<'a>>>;
+type Locals<'q, 'a> = Vec<(&'q QName, Stored<'a>)>;
 mod parser;
 mod xdm;
 use crate::{Document, NameKind};
@@ -236,10 +238,11 @@ impl StaticContext {
     }
 
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
-        let (expr, collation) = parser::parse(source, self, language)?;
+        let (expr, collation, externals) = parser::parse(source, self, language)?;
         Ok(Query {
             base_uri: self.base_uri.clone(),
             expr: Arc::new(expr),
+            externals: Arc::new(externals),
             collation,
             source: source.into(),
             namespaces: Arc::new(self.namespaces.clone()),
@@ -414,7 +417,7 @@ impl<'a> DynamicContext<'a> {
         Ok(())
     }
     pub fn bind(&mut self, name: QName, value: Sequence<'a>) {
-        Arc::make_mut(&mut self.variables).insert(name, Arc::new(value));
+        Arc::make_mut(&mut self.variables).insert(name, Stored::items(value));
     }
 }
 
@@ -425,6 +428,7 @@ pub struct Query {
     collation: Collation,
     source: Arc<str>,
     expr: Arc<Expr>,
+    externals: Arc<parser::Externals>,
     namespaces: Arc<HashMap<String, String>>,
 }
 impl Query {
@@ -435,13 +439,30 @@ impl Query {
         StaticContext::default().compile(Language::XQuery, source)
     }
     pub fn evaluate<'a>(&self, context: &DynamicContext<'a>) -> Result<Sequence<'a>, Error> {
-        let mut context = context.clone();
-        context.base_uri = self.base_uri.clone();
-        context.clock = Arc::default();
+        let context = self.prepare(context)?;
         self.eval(&self.expr, &context, &mut Vec::new())
     }
 
-    fn eval<'a, 'q>(
+    // External variables are bound by the host after compilation. Check
+    // them before any lazy consumer can short-circuit an unbound reference.
+    fn prepare<'a>(&self, context: &DynamicContext<'a>) -> Result<DynamicContext<'a>, Error> {
+        for (name, offset) in self.externals.iter() {
+            if !context.variables.contains_key(name) {
+                return Err(Error::new(
+                    &self.source,
+                    *offset,
+                    XPST0008,
+                    "unbound variable",
+                ));
+            }
+        }
+        let mut ctx = context.clone();
+        ctx.base_uri = self.base_uri.clone();
+        ctx.clock = Arc::default();
+        Ok(ctx)
+    }
+
+    fn eval<'a: 'q, 'q>(
         &'q self,
         expr: &'q Expr,
         ctx: &DynamicContext<'a>,
@@ -456,34 +477,18 @@ impl Query {
         let atomic = match &expr.kind {
             Kind::Literal(a) => a.clone(),
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
-            Kind::Variable(name) => {
-                return locals
-                    .iter()
-                    .rev()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, v)| v)
-                    .or_else(|| ctx.variables.get(name))
-                    .map(|value| value.as_ref().clone())
-                    .ok_or_else(|| error(XPST0008, "unbound variable"));
-            }
-            Kind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                let test =
-                    effective_boolean(&self.eval(condition, ctx, locals)?).ok_or_else(|| {
-                        error(
-                            FORG0006,
-                            "undefined effective boolean value in if condition",
-                        )
-                    })?;
-                return self.eval(if test { then_branch } else { else_branch }, ctx, locals);
+            Kind::Variable(_)
+            | Kind::If { .. }
+            | Kind::For(..)
+            | Kind::Let(..)
+            | Kind::Sequence(_)
+            | Kind::Filter(..) => {
+                return self.stream(expr, ctx, locals)?.materialize(self, expr);
             }
             Kind::Quantified(every, name, source, body) => {
                 let mut result = *every;
-                for item in self.eval(source, ctx, locals)? {
-                    locals.push((name, Arc::new(vec![item])));
+                for item in self.stream(source, ctx, locals)? {
+                    locals.push((name, Stored::items(vec![item?])));
                     let test = self.eval(body, ctx, locals);
                     locals.pop();
                     result = effective_boolean(&test?)
@@ -493,25 +498,6 @@ impl Query {
                     }
                 }
                 Atomic::Boolean(result)
-            }
-            Kind::For(name, source, body) => {
-                let input = self.eval(source, ctx, locals)?;
-                let mut out = Vec::new();
-                for item in input {
-                    // A range variable changes the lexical scope, never the focus.
-                    locals.push((name, Arc::new(vec![item])));
-                    let result = self.eval(body, ctx, locals);
-                    locals.pop();
-                    out.extend(result?);
-                }
-                return Ok(out);
-            }
-            Kind::Let(name, value, body) => {
-                let value = self.eval(value, ctx, locals)?;
-                locals.push((name, Arc::new(value)));
-                let result = self.eval(body, ctx, locals);
-                locals.pop();
-                return result;
             }
             Kind::Lookup(input, key) => {
                 let values = self.eval(input, ctx, locals)?;
@@ -551,13 +537,6 @@ impl Query {
                 }
                 return Ok(vec![Item::Function(FunctionItem::map(m))]);
             }
-            Kind::Sequence(items) => {
-                let mut out = vec![];
-                for item in items {
-                    out.extend(self.eval(item, ctx, locals)?);
-                }
-                return Ok(out);
-            }
             Kind::Path(start, steps) => {
                 let input = match start {
                     parser::Start::Input(e) => self.eval(e, ctx, locals)?,
@@ -579,27 +558,24 @@ impl Query {
                 };
                 return self.steps(input, steps, ctx, locals, expr.offset);
             }
-            Kind::Filter(input, predicates) => {
-                let items = self.eval(input, ctx, locals)?;
-                return self.filter(items, predicates, ctx, locals);
-            }
             Kind::Unary(negative, e) => {
                 let items = self.eval(e, ctx, locals)?;
                 return operators::unary(*negative, items).map_err(|(code, msg)| error(code, msg));
             }
             Kind::Binary(op, left, right) => {
+                if matches!(op.as_str(), "to" | "!") {
+                    return self.stream(expr, ctx, locals)?.materialize(self, expr);
+                }
                 if let Some(result) = integer::range_comparison(op, left, right) {
                     return Ok(vec![Item::Atomic(Atomic::Boolean(result))]);
                 }
                 let a = self.eval(left, ctx, locals)?;
-                if op == "!" || op == "/" {
+                if op == "/" {
                     let mut a = a;
-                    if op == "/" {
-                        if a.iter().any(|v| !matches!(v, Item::Node(_))) {
-                            return Err(error(XPTY0019, "path requires nodes"));
-                        }
-                        axes::normalize(&mut a)
+                    if a.iter().any(|v| !matches!(v, Item::Node(_))) {
+                        return Err(error(XPTY0019, "path requires nodes"));
                     }
+                    axes::normalize(&mut a);
 
                     let mut nested = ctx.clone();
                     let size = a.len();
@@ -608,7 +584,7 @@ impl Query {
                         nested.focus = Some((item, i + 1, size));
                         out.extend(self.eval(right, &nested, locals)?);
                     }
-                    if op == "/" && out.iter().any(|v| matches!(v, Item::Node(_))) {
+                    if out.iter().any(|v| matches!(v, Item::Node(_))) {
                         if !out.iter().all(|v| matches!(v, Item::Node(_))) {
                             return Err(error(XPTY0018, "mixed node and non-node path results"));
                         }
@@ -680,6 +656,9 @@ impl Query {
                 );
             }
             Kind::Call(name, args) => {
+                if lazy::handles(name) {
+                    return self.stream(expr, ctx, locals)?.materialize(self, expr);
+                }
                 let values = args
                     .iter()
                     .map(|arg| self.eval(arg, ctx, locals))

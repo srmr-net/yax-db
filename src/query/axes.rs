@@ -240,7 +240,33 @@ pub(super) fn normalize(items: &mut Sequence<'_>) {
 }
 
 impl Query {
-    pub(super) fn filter<'a, 'q>(
+    pub(super) fn predicate(
+        &self,
+        result: &[Item<'_>],
+        pred: &Expr,
+        i: usize,
+    ) -> Result<bool, Error> {
+        let singleton = match result {
+            [Item::Atomic(a)] => Some(a.primitive()),
+            _ => None,
+        };
+        Ok(match singleton {
+            Some(Atomic::Integer(n)) => *n == (i + 1) as i64,
+            Some(Atomic::BigInteger(n)) => *n == BigInt::from(i + 1),
+            Some(Atomic::Decimal(n)) => *n == Decimal::from(i + 1),
+            Some(Atomic::Double(n)) => *n == (i + 1) as f64,
+            _ => effective_boolean(result).ok_or_else(|| {
+                Error::new(
+                    &self.source,
+                    pred.offset,
+                    FORG0006,
+                    "invalid predicate value",
+                )
+            })?,
+        })
+    }
+
+    pub(super) fn filter<'a: 'q, 'q>(
         &'q self,
         mut items: Sequence<'a>,
         predicates: &'q [Expr],
@@ -254,24 +280,7 @@ impl Query {
             for (i, item) in items.into_iter().enumerate() {
                 nested.focus = Some((item.clone(), i + 1, size));
                 let result = self.eval(pred, &nested, locals)?;
-                let singleton = match result.as_slice() {
-                    [Item::Atomic(a)] => Some(a.primitive()),
-                    _ => None,
-                };
-                let pass = match singleton {
-                    Some(Atomic::Integer(n)) => *n == (i + 1) as i64,
-                    Some(Atomic::BigInteger(n)) => *n == BigInt::from(i + 1),
-                    Some(Atomic::Decimal(n)) => *n == Decimal::from(i + 1),
-                    Some(Atomic::Double(n)) => *n == (i + 1) as f64,
-                    _ => effective_boolean(&result).ok_or_else(|| {
-                        Error::new(
-                            &self.source,
-                            pred.offset,
-                            FORG0006,
-                            "invalid predicate value",
-                        )
-                    })?,
-                };
+                let pass = self.predicate(&result, pred, i)?;
                 if pass {
                     kept.push(item)
                 }
@@ -281,7 +290,7 @@ impl Query {
         Ok(items)
     }
 
-    pub(super) fn steps<'a, 'q>(
+    pub(super) fn steps<'a: 'q, 'q>(
         &'q self,
         mut items: Sequence<'a>,
         steps: &'q [Step],

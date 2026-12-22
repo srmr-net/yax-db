@@ -1,4 +1,4 @@
-//! Ordered, materialized sequences for the initial XDM subset.
+//! XDM items and the materialized sequence type returned by Query::evaluate.
 use crate::{Document, NodeKind, NodeRef, ValueKind};
 pub use rust_decimal::Decimal;
 

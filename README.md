@@ -295,6 +295,22 @@ assert_eq!(first.string_value(), "one");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+Use `evaluate_iter` to pull items on demand. Each item can return a dynamic
+error. Dropping the iterator stops evaluation of the remaining stream.
+
+```rust
+use yax_db::query::{Atomic, DynamicContext, Item, Query};
+
+let query = Query::xpath("for $n in 1 to 100000000 return $n * $n")?;
+let first = query.evaluate_iter(&DynamicContext::default())
+    .take(2).collect::<Result<Vec<_>, _>>()?;
+assert_eq!(first, [Item::Atomic(Atomic::Integer(1)), Item::Atomic(Atomic::Integer(4))]);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+See [lazy sequences](docs/query-engine.md#lazy-sequences) for operations
+that still buffer their inputs.
+
 The [typed subset](docs/query-engine.md#current-typed-subset) reports an
 error for unsupported syntax. Use `Document::query` or the CLI for string
 results with the existing Xee fallback.

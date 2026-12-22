@@ -38,7 +38,7 @@ fn integer(items: &[Item<'_>]) -> Result<i64> {
     }
 }
 
-fn bounds(args: &[Sequence<'_>]) -> Result<impl Fn(usize) -> bool + use<>> {
+pub(super) fn window(args: &[Sequence<'_>]) -> Result<(f64, f64)> {
     let position = |seq: &Sequence<'_>| -> Result<f64> {
         let n = double(&numeric(single(seq)?.ok_or(TYPE)?.into_primitive())?)?;
         Ok(numbers::round(n, false))
@@ -49,6 +49,11 @@ fn bounds(args: &[Sequence<'_>]) -> Result<impl Fn(usize) -> bool + use<>> {
     } else {
         f64::INFINITY
     };
+    Ok((start, end))
+}
+
+fn bounds(args: &[Sequence<'_>]) -> Result<impl Fn(usize) -> bool + use<>> {
+    let (start, end) = window(args)?;
     Ok(move |i| {
         let p = (i + 1) as f64;
         p >= start && p < end

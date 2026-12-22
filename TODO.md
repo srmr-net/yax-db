@@ -66,7 +66,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Implement twelve non-namespace axes, node tests, wildcards, namespaces and predicates. Test ordering and duplicate removal.
 - [x] Add arithmetic, boolean, comparison, string concatenation, range, node set and simple map operators.
 - [x] Support arbitrary-precision integers in XPath and XQuery, including casts, arithmetic, ranges and map keys.
-- [ ] Stream large ranges into folds without materializing every item.
+- [x] Stream large ranges into folds without materializing every item.
 - [x] Expand numeric, aggregate, string, sequence and cardinality functions.
 - [x] Add conditional expressions with lazy branch evaluation.
 - [x] Implement [type operators](docs/query-engine.md#type-operators) and sequence type matching.
@@ -109,7 +109,9 @@ fallback for unsupported standalone XPath expressions during migration.
 ### Optimize and retire the runtime fallback
 
 - [ ] Add logical and physical plans, predicate pushdown and index selection. Compare optimized results with scans.
-- [ ] Introduce lazy sequences and compiled plan caching. Add CLI commands to explain plans and profile execution.
+- [x] Add [lazy sequences](docs/query-engine.md#lazy-sequences) and a pull iterator for typed results.
+- [ ] Extend streaming to non-range bindings and dynamic function arguments.
+- [ ] Introduce compiled plan caching. Add CLI commands to explain plans and profile execution.
 - [ ] Benchmark cold and reused queries, allocations and peak memory against Xee.
 - [ ] Verify public API compatibility and conformance coverage without fallback. Move Xee to test-only use once the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria) are met.
 

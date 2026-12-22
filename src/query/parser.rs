@@ -120,11 +120,13 @@ fn precedence(s: &str) -> u8 {
     }
 }
 
+pub(super) type Externals = Vec<(QName, usize)>;
+
 pub(super) fn parse(
     source: &str,
     context: &StaticContext,
     language: Language,
-) -> Result<(Expr, Collation), Error> {
+) -> Result<(Expr, Collation, Externals), Error> {
     let mut p = Parser::new(source, context, language)?;
     if language == Language::XQuery && p.peek() == "xquery" && p.next_is("version") {
         p.pos += 2;
@@ -162,10 +164,12 @@ pub(super) fn parse(
         }
         return Err(p.error("unexpected trailing input"));
     }
-    Ok((expr, collation))
+    Ok((expr, collation, p.externals))
 }
 
 struct Parser<'a> {
+    scope: Vec<QName>,
+    externals: Externals,
     source: &'a str,
     tokens: Vec<Token<'a>>,
     pos: usize,
@@ -193,6 +197,8 @@ impl<'a> Parser<'a> {
             pos: 0,
             context,
             depth: 0,
+            scope: vec![],
+            externals: vec![],
             language,
         })
     }
@@ -546,6 +552,9 @@ impl<'a> Parser<'a> {
         if !self.take("{") {
             return Err(self.coded(XPST0003, "expected function body"));
         }
+        let outer = self.scope.len();
+        self.scope
+            .extend(params.iter().map(|(name, _)| name.clone()));
         let body = if self.peek() == "}" {
             Expr {
                 offset: self.tokens[self.pos].start,
@@ -555,6 +564,7 @@ impl<'a> Parser<'a> {
             self.sequence()?
         };
         self.expect("}")?;
+        self.scope.truncate(outer);
         Ok(Kind::Inline(Arc::new(Inline {
             params,
             result,
@@ -653,10 +663,16 @@ impl<'a> Parser<'a> {
             return Ok(Kind::Context);
         }
         if self.take("$") {
-            return Ok(Kind::Variable(self.name("")?));
+            let offset = self.tokens[self.pos - 1].start;
+            let name = self.name("")?;
+            if !self.scope.contains(&name) {
+                self.externals.push((name.clone(), offset));
+            }
+            return Ok(Kind::Variable(name));
         }
         if matches!(s, "for" | "let" | "every" | "some") && self.next_is("$") {
             self.pos += 1;
+            let outer = self.scope.len();
             let mut bindings = Vec::new();
             loop {
                 if self.depth + bindings.len() >= 64 {
@@ -665,7 +681,9 @@ impl<'a> Parser<'a> {
                 self.expect("$")?;
                 let name = self.name("")?;
                 self.expect(if s == "let" { ":=" } else { "in" })?;
-                bindings.push((name, self.single()?));
+                let value = self.single()?;
+                self.scope.push(name.clone());
+                bindings.push((name, value));
                 if !self.take(",") {
                     break;
                 }
@@ -676,6 +694,7 @@ impl<'a> Parser<'a> {
                 "satisfies"
             })?;
             let mut body = self.single()?;
+            self.scope.truncate(outer);
             for (name, source) in bindings.into_iter().rev() {
                 body = Expr {
                     offset: source.offset,

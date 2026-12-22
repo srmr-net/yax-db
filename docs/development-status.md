@@ -55,8 +55,9 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
   reimport to recover namespace declarations discarded at import.
 - Integers use `i64` with automatic promotion to `BigInt`. Decimal precision
   remains bounded. General comparisons of literal integers and literal
-  ranges use endpoints. Materialized ranges stop at one million items,
-  which blocks four QT4 folds over 100 million items.
+  ranges use endpoints. [Lazy sequences](query-engine.md#lazy-sequences)
+  stream through `Query::evaluate_iter` and direct folds. Collecting a
+  lazy stream is limited to one million items.
   Calendar operations use Chrono's date range
   and default to UTC when no implicit timezone is configured.
 - Native XQuery supports sequential `let` and simple `for` bindings.
@@ -74,8 +75,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 20,421 (90.84%) | 106 | 1,932 | 15 | 6 |
-| QT4 | 23,232 | 20,919 (90.04%) | 110 | 2,167 | 29 | 7 |
+| QT3 | 22,480 | 20,427 (90.87%) | 106 | 1,927 | 14 | 6 |
+| QT4 | 23,232 | 20,935 (90.11%) | 110 | 2,162 | 18 | 7 |
 
 All in-scope `prod-Lookup` and `prod-UnaryLookup` cases pass (133 in QT3,
 134 in QT4). The runner checks literal collections independently and
@@ -89,7 +90,7 @@ checks XML fragments and file-backed assertions. All 155 previously
 skipped QT3 XML assertions pass. QT4 retains one whitespace mismatch.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 19,103 with no lost passes. A green
+1,318 passes. The checkpoint gained 19,109 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -102,8 +103,8 @@ categories and suite revisions.
 2. Extend the runner to check serialization assertions. Keep schema-dependent
    environments separate from untyped tests. Review QT4 `analyzeString-041`
    against the expected whitespace rules in the pinned catalog.
-3. Evaluate large ranges incrementally for folds. Keep a size limit for
-   consumers that need the entire sequence in memory.
+3. Extend lazy evaluation to non-range variable bindings and dynamic
+   function arguments while preserving replay and closure semantics.
 4. Build shared XML construction for XQuery and XSLT. Start with direct
    constructors and enclosed expressions, then add FLWOR and establish
    an independent XSLT 3.0 baseline.
