@@ -56,7 +56,8 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Implement structured native XPath errors, XML Schema constructor functions and QT error-code matching.
 - [x] Implement native calendar and duration arithmetic and comparisons.
 - [x] Evaluate QT XPath `assert` expressions against typed `$result` values, including maps and arrays.
-- [ ] Extend QT assertion and dependency coverage for XML and schema-dependent tests.
+- [x] Compare inline and file-backed QT XML result assertions structurally.
+- [ ] Extend QT serialization assertions and schema-dependent environments.
 - [ ] Add isolated workers, timeouts and automated CI comparison against the QT3 baseline.
 
 ### Native XPath
@@ -77,6 +78,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Implement `function-lookup()`, `for-each()`, `filter()`, `fold-left()`, `fold-right()` and `for-each-pair()`.
 - [x] Cover the [catalog lookup signatures](docs/qt-conformance.md#current-state) in the native fn, math, map and array libraries.
 - [x] Support typed map and array subtyping, simple `for … return` bindings and integer-key map merges.
+- [x] Handle lone JSON surrogates, preserve numeric spelling in XML and support bounded entities in `parse-xml`.
 - [x] Apply JSON duplicate-key policies in `parse-json`, `json-doc` and `json-to-xml`.
 - [x] Add serialization parameters and XML, HTML, XHTML, JSON, text and adaptive output.
 - [x] Extend numeric and Gregorian date/time pictures and generate ICU locale sort keys.

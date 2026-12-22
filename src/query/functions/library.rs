@@ -63,7 +63,7 @@ pub(super) fn call<'a>(
                 return Ok(vec![]);
             }
             let xml = text()?;
-            let doc = Document::read_xml(xml.as_bytes(), name == "parse-xml-fragment")
+            let doc = xml::parse(&xml, name == "parse-xml-fragment", ctx)
                 .map_err(|_| (FODC0006, "invalid XML"))?;
             return Ok(vec![Item::Node(
                 Node::generated(doc, 0).with_base(ctx.base_uri.clone()),

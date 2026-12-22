@@ -149,7 +149,7 @@ fn element(local: &str) -> Name<'_> {
     Name {
         uri: FN,
         local,
-        prefix: "fn",
+        prefix: "",
     }
 }
 

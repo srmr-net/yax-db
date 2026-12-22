@@ -72,7 +72,7 @@ impl Set<'_> {
         let mut docs = Vec::new();
         let mut ctx = DynamicContext::default();
         let root = self.root.to_owned();
-        ctx.set_text_resolver(move |uri| {
+        let local_text = move |uri: &str| {
             use yax_db::query::ErrorCode::{FOUT1170, FOUT1190};
             let relative = uri.strip_prefix("https://suite.invalid/").ok_or(FOUT1170)?;
             let file = root.join(relative).canonicalize().map_err(|_| FOUT1170)?;
@@ -81,7 +81,9 @@ impl Set<'_> {
             }
             let bytes = fs::read(file).map_err(|_| FOUT1170)?;
             String::from_utf8(bytes).map_err(|_| FOUT1190)
-        });
+        };
+        ctx.set_text_resolver(local_text.clone());
+        ctx.set_xml_entity_resolver(local_text);
         if let Some(env) = case.child("environment") {
             let (env, dir) = if let Some(id) = env.attr("ref") {
                 if let Some(local) = self.set.named("environment").find(|e| e.get("name") == id) {
@@ -282,7 +284,12 @@ impl Set<'_> {
             yax_db::query::effective_boolean(&values)
                 .ok_or_else(|| skip("undefined effective boolean value in assert"))
         };
-        if !assertions::check(result, &items, &mut evaluate)? {
+        if !assertions::check(
+            result,
+            &items,
+            &|file| read(self.dir, file, self.root),
+            &mut evaluate,
+        )? {
             let sample: Vec<_> = items
                 .iter()
                 .take(3)

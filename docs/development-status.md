@@ -49,7 +49,9 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
   mixed-key merges still scan entries. Updates copy collection entries.
 - Named decimal formats, place-based timezone conversion, schema-aware
   serialization, complete HTML output rules and liberal JSON options
-  remain open. XML parsing disables DTDs. Existing snapshots need
+  remain open. Stored imports reject DTDs. Query-time `parse-xml` permits
+  limited non-recursive general entities. External entities require an
+  explicit resolver. Existing snapshots need
   reimport to recover namespace declarations discarded at import.
 - Sequences are materialized. Ranges stop at one million items, which
   blocks four QT4 folds over 100 million items. Integer and decimal
@@ -70,8 +72,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 20,233 (90.00%) | 106 | 2,097 | 17 | 27 |
-| QT4 | 23,232 | 20,736 (89.26%) | 110 | 2,338 | 33 | 15 |
+| QT3 | 22,480 | 20,406 (90.77%) | 106 | 1,933 | 17 | 18 |
+| QT4 | 23,232 | 20,911 (90.01%) | 110 | 2,171 | 33 | 7 |
 
 All in-scope `prod-Lookup` and `prod-UnaryLookup` cases pass (133 in QT3,
 134 in QT4). The runner checks literal collections independently and
@@ -80,8 +82,12 @@ All 133 previously skipped map and array assertions pass in each catalog.
 The collection sets pass 515 of 515 QT3 cases and 549 of 551 QT4 cases.
 Two QT4 cases use bare map constructors outside XPath 3.1.
 
+All 17 in-scope `fn-parse-xml` cases pass in each suite. The runner now
+checks XML fragments and file-backed assertions. All 155 previously
+skipped QT3 XML assertions pass. QT4 retains one whitespace mismatch.
+
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 18,915 with no lost passes. A green
+1,318 passes. The checkpoint gained 19,088 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -91,8 +97,9 @@ categories and suite revisions.
 
 1. Extend JSON parsing options and exercise named decimal formats.
    Keep external entity resolution disabled for untrusted XML.
-2. Extend [runner assertions](../tools/qt-runner/src/assertions.rs) for XML
-   results. Keep schema-dependent environments separate from untyped tests.
+2. Extend the runner to check serialization assertions. Keep schema-dependent
+   environments separate from untyped tests. Review QT4 `analyzeString-041`
+   against the expected whitespace rules in the pinned catalog.
 3. Review integer precision for ranges beyond `i64`. Twelve QT3 range
    cases now report `FOAR0002` instead of a parser rejection.
 4. Build shared XML construction for XQuery and XSLT. Start with direct
@@ -101,7 +108,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The last serial and parallel workspace runs each passed 183 tests with two ignored.
+The last serial and parallel workspace runs each passed 191 tests with two ignored.
 `recovery_rejects_unexpected_temporary_entries` failed once during a parallel
 run. A later parallel run failed the temporary file cleanup assertion in
 `recovery_requires_valid_live_file_and_exclusive_access`. Both passed

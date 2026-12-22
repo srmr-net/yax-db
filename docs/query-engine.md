@@ -227,8 +227,22 @@ No resource function performs implicit network or filesystem access.
   options are `stylesheet-location` and `source-node`. The callback returns
   one document under the `output` key. YAX-DB has no built-in XSLT compiler.
 
-`parse-xml-fragment` creates transient trees. Stored XML still requires
-one root element and DTD processing stays disabled. Serialization accepts a parameter map or a
+`parse-xml` and `parse-xml-fragment` consume Unicode strings. They check
+XML 1.0 declarations and ignore the encoding hint because the input has
+already been decoded. Fragments accept a text declaration and reject DTDs.
+Persistent imports still require a single root, UTF-8 and no DTD.
+
+`parse-xml` is non-validating. It skips external DTD subsets and accepts
+a limited internal subset with single-level general entities. Parameter
+entities and recursive expansion are unsupported. Each parse allows up
+to 4,096 general entity references and 1 MiB of replacement text. External
+general entities require an explicit `DynamicContext::set_xml_entity_resolver`
+callback. The callback receives an absolute URI. Restrict allowed resources
+and bound reads before returning any content. The engine also limits
+the sum of cached external resource sizes to 1 MiB. Binding ordinary text
+resources grants no entity access.
+
+Serialization accepts a parameter map or a
 serialization-parameters element. Methods include XML, XHTML, HTML, text,
 JSON and adaptive. For example, `serialize((1,2), map{'item-separator':'|'})`
 returns `1|2`. Parameters control declarations, document types, indentation,
@@ -242,7 +256,11 @@ JSON escapes. Duplicate policies apply separately to each nested object.
 
 For example, `parse-json('{"k":1,"k":2}', map{'duplicates':'use-last'})?k`
 returns 2. Rejecting a duplicate raises `FOJS0003`. Invalid policies raise
-`FOJS0005`. Liberal parsing and schema validation remain unsupported.
+`FOJS0005`. Valid UTF-16 escape pairs decode to one scalar. Lone surrogates
+in names or values become U+FFFD by default. With `escape` enabled they
+retain their escape spelling. Duplicate detection follows this conversion.
+`json-to-xml` retains the original spelling of numbers, including `-0` and
+exponents. Liberal parsing and schema validation remain unsupported.
 
 Numeric pictures support grouping, decimal scaling, exponents, negative
 subpictures and half-even rounding. Integer pictures include Unicode decimal

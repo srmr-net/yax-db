@@ -21,6 +21,7 @@ percent-encoding = "2"
 unicode-segmentation = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 quick-xml = "0.42.0"
+xmlparser = "0.13"
 regexml = "0.2.2"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
 xot = "0.31.2"

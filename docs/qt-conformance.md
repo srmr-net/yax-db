@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,233 | 20,736 |
+| Passed | 20,406 | 20,911 |
 | Compilation rejected | 106 | 110 |
-| Unverified or skipped | 2,097 | 2,338 |
+| Unverified or skipped | 1,933 | 2,171 |
 | Unsupported during evaluation | 17 | 33 |
-| Explicit mismatches | 27 | 15 |
-| Passes / in scope | 90.00% | 89.26% |
+| Explicit mismatches | 18 | 7 |
+| Passes / in scope | 90.77% | 90.01% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -64,8 +64,8 @@ The [native library expansion](query-engine.md#native-standard-library)
 and runner support for collection types and bound resources added 3,810
 QT3 passes and 3,908 QT4 passes. Neither suite lost a pass. Indexed and
 scan-only reports matched case by case. The `fn-function-lookup` sets have
-no rejections or mismatches. QT3 now passes 646 and skips 20 in scope.
-QT4 passes 644 and skips 22.
+no rejections or mismatches. QT3 now passes 652 and skips 14 in scope.
+QT4 passes 650 and skips 16.
 
 Of the previous explicit mismatches, 275 now pass in QT3 and 258 in QT4.
 Seven cases in each suite originally reached unverified assertions.
@@ -102,6 +102,15 @@ One calendar expectation differs between suites. QT3 `format-date-011`
 assigns 2006-01-30 to week 5 of January. The corrected QT4 case assigns
 it to week 1 of February. YAX-DB follows the Thursday of the ISO week,
 2006-02-02, and leaves the QT3 mismatch visible.
+
+JSON surrogate handling, query-time XML parsing and XML assertions added
+173 QT3 passes and 175 QT4 passes. No previous passes were lost. Indexed
+and scan-only case reports agree. All 17 in-scope `fn-parse-xml` tests pass
+in both suites. All 155 previously skipped QT3 XML assertions pass, as
+do 158 of 159 in QT4. The remaining QT4 case, `analyzeString-041`, includes
+indentation text without requesting normalization. The runner preserves
+that mismatch. A separate regression test verifies both sibling groups
+against the compact XML.
 
 ## 1. Populate the pinned suites
 
@@ -158,7 +167,18 @@ parameters, XML context documents and document variables. The default base
 is a virtual URI under `https://suite.invalid/` for the test set directory.
 A catalog base URI overrides it and `UNDEFINED` clears it. An explicit text
 binding takes precedence over suite files. The runner checks canonical file
-paths against the suite root and never fetches external URIs. It checks boolean, count,
+paths against the suite root and never fetches external URIs. It explicitly
+enables the same restricted suite files for XML general entities.
+
+The [XML assertion checker](../tools/qt-runner/src/assertions/xml.rs)
+compares inline and file-backed expected fragments against the serialized
+result. It resolves expanded names, sorts attributes, merges adjacent text
+and checks child order, comments and processing instructions. Prefixes
+matter unless `ignore-prefixes` is true. Text whitespace is significant
+unless the assertion requests normalization. Invalid expected fragments
+and missing files remain unverified.
+
+The runner also checks boolean, count,
 empty, string, basic type, literal equality, sequence and compound
 assertions. For `assert`, the runner binds the original XDM sequence to
 `$result` and evaluates the assertion as native XPath in the case environment.

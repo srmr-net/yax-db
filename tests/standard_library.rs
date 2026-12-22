@@ -197,7 +197,7 @@ fn invalid_calls_report_errors() {
         ),
         ("parse-json('{')", FOJS0001),
         ("parse-xml('<a/><b/>')", FODC0006),
-        ("parse-xml('<!DOCTYPE a><a/>')", FODC0006),
+        ("parse-xml-fragment('<!DOCTYPE a><a/>')", FODC0006),
         ("doc('file:///missing')", FODC0002),
         ("load-xquery-module('missing')", FOQM0002),
         ("math:pow(1)", XPST0017),
@@ -625,4 +625,115 @@ fn html_uri_escaping_can_be_disabled() {
         r#"let $a:=parse-xml('<a href="café"/>') return (serialize($a,map{'method':'html'}),serialize($a,map{'method':'html','escape-uri-attributes':false()}))"#,
         &[r#"<a href="caf%C3%A9"></a>"#, r#"<a href="café"></a>"#],
     );
+}
+
+#[test]
+fn json_surrogate_pairs_lone_units_and_escaped_backslashes() {
+    check(
+        r#"parse-json('["\uD834\uDD1E","\uDEAD","\ud800x","\ud800\ud800\udc00","\\uDEAD"]')?*,
+ map:keys(parse-json('{"\uDEAD":1}')),
+ parse-json('["\uDEAD","\\uDEAD","\u005c","\uD834\uDD1E"]',map{'escape':true()})?*,
+ let $s := json-to-xml('{"\ud800":"\uDEAD"}',map{'escape':true()})/*/* return ($s/@key,$s/@escaped-key,$s/@escaped,string($s))"#,
+        &[
+            "𝄞", "�", "�x", "�𐀀", r"\uDEAD", "�", r"\uDEAD", r"\\uDEAD", r"\\", "𝄞", r"\ud800",
+            "true", "true", r"\uDEAD",
+        ],
+    );
+    for (q, code) in [
+        (r#"parse-json('"\uD80"')"#, FOJS0001),
+        (
+            r#"parse-json('{"\uDEAD":0,"�":1}',map{'duplicates':'reject'})"#,
+            FOJS0003,
+        ),
+    ] {
+        assert_eq!(
+            Query::xpath(q)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn xml_unicode_declarations_and_internal_entities() {
+    check(
+        r#"string(parse-xml('<?xml version="1.0" encoding="ISO-8859-1"?><r>café 𝄞</r>')),
+ string(parse-xml-fragment('<?xml encoding="UTF-16"?>abc')),
+ count(parse-xml('<!DOCTYPE r SYSTEM "urn:unused"><r/>')/*)"#,
+        &["café 𝄞", "abc", "1"],
+    );
+    let source = r#"<!DOCTYPE r [<!ELEMENT r ANY><!ENTITY word "ok"><!ENTITY part "<b>child</b>">]><r a="&word;">&word;&part;<![CDATA[&word;]]></r>"#;
+    let q = Query::xpath(&format!(
+        "let $r := parse-xml('{source}')/* return ($r/@a,string($r),name($r/*))"
+    ))
+    .unwrap();
+    let result = q.evaluate(&DynamicContext::default()).unwrap();
+    assert_eq!(
+        result.iter().map(Item::string_value).collect::<Vec<_>>(),
+        ["ok", "okchild&word;", "b"]
+    );
+    assert!(Document::from_xml(source).is_err());
+}
+
+#[test]
+fn external_entities_require_a_separate_resolver_and_are_bounded() {
+    let mut sc = StaticContext::default();
+    sc.set_base_uri("https://example.org/docs/test").unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.set_text_resolver(|_| panic!("text resolver must not grant entity access"));
+    let q = sc
+        .compile(
+            Language::XPath,
+            r#"parse-xml('<!DOCTYPE r [<!ENTITY f SYSTEM "part.xml">]><r>&f;</r>')/r/b"#,
+        )
+        .unwrap();
+    assert_eq!(q.evaluate(&ctx).unwrap_err().code, FODC0006);
+    ctx.set_xml_entity_resolver(|uri| {
+        assert_eq!(uri, "https://example.org/docs/part.xml");
+        Ok("<b>resolved</b>".into())
+    });
+    assert_eq!(q.evaluate(&ctx).unwrap()[0].string_value(), "resolved");
+    ctx.set_xml_entity_resolver(|_| Ok("x".repeat(1_048_577)));
+    assert_eq!(q.evaluate(&ctx).unwrap_err().code, FODC0006);
+    for source in [
+        r#"<!DOCTYPE r [<!ENTITY f "&f;">]><r>&f;</r>"#,
+        r#"<!DOCTYPE r [<!ENTITY % f "x">]><r/>"#,
+        r#"<?xml version="1.0" encoding="3bad"?><r/>"#,
+        r#"<!DOCTYPE r [<!ENTITY f "<b>">]><r>&f;</b></r>"#,
+    ] {
+        let q = Query::xpath(&format!("parse-xml('{source}')")).unwrap();
+        assert_eq!(q.evaluate(&ctx).unwrap_err().code, FODC0006, "{source}");
+    }
+}
+
+#[test]
+fn json_xml_number_tokens_survive_duplicate_selection() {
+    check(
+        r#"json-to-xml('{"1":"2","x":23E0,"x":-0,"y":0.23e+02}',map{'duplicates':'use-first'})/*/*/string(),
+ json-to-xml('[-0,23E0,0.2300]')/*/*/string()"#,
+        &["2", "23E0", "0.23e+02", "-0", "23E0", "0.2300"],
+    );
+}
+
+#[test]
+fn entity_reference_limit_counts_only_real_references() {
+    for count in [4096, 4097] {
+        let xml = format!(
+            r#"<!DOCTYPE r [<!ENTITY e "x">]><r><!--&e;--><![CDATA[&e;]]>{}</r>"#,
+            "&e;".repeat(count)
+        );
+        let q = Query::xpath(&format!("parse-xml('{xml}')")).unwrap();
+        let r = q.evaluate(&DynamicContext::default());
+        if count == 4096 {
+            assert_eq!(
+                r.unwrap()[0].string_value(),
+                format!("&e;{}", "x".repeat(count))
+            )
+        } else {
+            assert_eq!(r.unwrap_err().code, FODC0006)
+        }
+    }
 }

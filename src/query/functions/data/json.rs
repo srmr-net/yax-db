@@ -67,7 +67,6 @@ impl Options {
             let mut escaped = String::new();
             for c in s.chars() {
                 match c {
-                    '\\' => escaped.push_str(r"\\"),
                     '\n' => escaped.push_str(r"\n"),
                     '\r' => escaped.push_str(r"\r"),
                     '\t' => escaped.push_str(r"\t"),
@@ -91,12 +90,16 @@ impl Options {
         }
     }
 
-    fn normalize(&self, v: &mut Json) -> Result<()> {
+    fn normalize<'s>(
+        &self,
+        v: &mut Json,
+        numbers: &mut Option<impl Iterator<Item = &'s str>>,
+    ) -> Result<()> {
         match v {
             Json::Object(entries) => {
                 for (key, value) in entries.iter_mut() {
                     self.string(key);
-                    self.normalize(value)?;
+                    self.normalize(value, numbers)?;
                 }
                 let mut seen = HashSet::new();
                 match self.duplicates {
@@ -119,7 +122,17 @@ impl Options {
             }
             Json::Array(members) => {
                 for value in members {
-                    self.normalize(value)?
+                    self.normalize(value, numbers)?
+                }
+            }
+            Json::Number(_, raw) => {
+                if let Some(tokens) = numbers {
+                    *raw = Some(
+                        tokens
+                            .next()
+                            .ok_or((FOJS0001, "missing number token"))?
+                            .into(),
+                    )
                 }
             }
             Json::String(s) => self.string(s),
@@ -129,10 +142,44 @@ impl Options {
     }
 }
 
+// Serde has already validated the JSON grammar. Walk the number tokens in
+// source order, skipping quoted text, before duplicate members are removed.
+fn number_tokens(input: &str) -> impl Iterator<Item = &str> {
+    let mut bytes = input.bytes().enumerate().peekable();
+    std::iter::from_fn(move || {
+        while let Some((start, b)) = bytes.next() {
+            match b {
+                b'"' => {
+                    while let Some((_, c)) = bytes.next() {
+                        match c {
+                            b'\\' => {
+                                bytes.next();
+                            }
+                            b'"' => break,
+                            _ => (),
+                        }
+                    }
+                }
+                b'-' | b'0'..=b'9' => {
+                    while bytes
+                        .next_if(|(_, c)| {
+                            matches!(c, b'0'..=b'9' | b'.' | b'+' | b'-' | b'e' | b'E')
+                        })
+                        .is_some()
+                    {}
+                    return Some(&input[start..bytes.peek().map_or(input.len(), |(i, _)| *i)]);
+                }
+                _ => (),
+            }
+        }
+        None
+    })
+}
+
 enum Json {
     Null,
     Bool(bool),
-    Number(serde_json::Number),
+    Number(serde_json::Number, Option<String>),
     String(String),
     Array(Vec<Json>),
     Object(Vec<(String, Json)>),
@@ -155,14 +202,14 @@ impl<'de> Visitor<'de> for JsonVisitor {
         Ok(Json::Bool(v))
     }
     fn visit_i64<E>(self, v: i64) -> std::result::Result<Json, E> {
-        Ok(Json::Number(v.into()))
+        Ok(Json::Number(v.into(), None))
     }
     fn visit_u64<E>(self, v: u64) -> std::result::Result<Json, E> {
-        Ok(Json::Number(v.into()))
+        Ok(Json::Number(v.into(), None))
     }
     fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<Json, E> {
         serde_json::Number::from_f64(v)
-            .map(Json::Number)
+            .map(|n| Json::Number(n, None))
             .ok_or_else(|| E::custom("non-finite number"))
     }
     fn visit_str<E>(self, v: &str) -> std::result::Result<Json, E> {
@@ -184,6 +231,58 @@ impl<'de> Visitor<'de> for JsonVisitor {
     }
 }
 
+// serde_json requires Unicode scalar values. Handle UTF-16 escapes before
+// decoding so a literal backslash can never be mistaken for a surrogate.
+fn unicode_escapes(input: &str, escape: bool) -> std::borrow::Cow<'_, str> {
+    fn unit(s: &[u8]) -> Option<u16> {
+        let hex = s.strip_prefix(b"\\u")?.get(..4)?;
+        if !hex.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::new();
+    let (mut start, mut pos) = (0, 0);
+    while pos < bytes.len() {
+        if bytes[pos] != b'\\' {
+            pos += 1;
+            continue;
+        }
+        let (size, replacement) = match unit(&bytes[pos..]) {
+            Some(0xd800..=0xdbff) if matches!(unit(&bytes[pos + 6..]), Some(0xdc00..=0xdfff)) => {
+                pos += 12;
+                continue;
+            }
+            Some(0xd800..=0xdfff) if escape => {
+                out.push_str(&input[start..pos]);
+                out.push('\\');
+                start = pos;
+                pos += 6;
+                continue;
+            }
+            Some(0xd800..=0xdfff) => (6, "\u{fffd}"),
+            // Under escape=true, ordinary backslashes must remain doubled
+            // while the unpaired code units above keep one backslash.
+            Some(0x5c) if escape => (6, r"\\\\"),
+            None if escape && bytes.get(pos + 1) == Some(&b'\\') => (2, r"\\\\"),
+            _ => {
+                pos += 2;
+                continue;
+            }
+        };
+        out.push_str(&input[start..pos]);
+        out.push_str(replacement);
+        pos += size;
+        start = pos;
+    }
+    if start == 0 {
+        return input.into();
+    }
+    out.push_str(&input[start..]);
+    out.into()
+}
+
 pub(super) fn parse<'a>(
     s: &str,
     xml: bool,
@@ -191,8 +290,9 @@ pub(super) fn parse<'a>(
     options: Option<&Sequence<'a>>,
 ) -> Result<Sequence<'a>> {
     let opts = Options::parse(xml, options)?;
-    let mut v: Json = serde_json::from_str(s).map_err(|_| (FOJS0001, "invalid JSON"))?;
-    opts.normalize(&mut v)?;
+    let mut v: Json = serde_json::from_str(&unicode_escapes(s, opts.escape))
+        .map_err(|_| (FOJS0001, "invalid JSON"))?;
+    opts.normalize(&mut v, &mut xml.then(|| number_tokens(s)))?;
     if xml {
         let mut b = DocumentBuilder::default();
         let bad = |_| (FOJS0006, "cannot represent JSON as XML");
@@ -207,7 +307,7 @@ fn json<'a>(v: &Json) -> Sequence<'a> {
     let item = match v {
         Json::Null => return vec![],
         Json::Bool(b) => Item::Atomic(Atomic::Boolean(*b)),
-        Json::Number(n) => Item::Atomic(Atomic::Double(n.as_f64().unwrap())),
+        Json::Number(n, _) => Item::Atomic(Atomic::Double(n.as_f64().unwrap())),
         Json::String(s) => Item::Atomic(Atomic::String(s.clone())),
         Json::Array(a) => Item::Function(FunctionItem::array(a.iter().map(json).collect())),
         Json::Object(m) => Item::Function(FunctionItem::map(
@@ -230,7 +330,7 @@ fn json_xml(
         Json::Bool(_) => "boolean",
         Json::Null => "null",
         Json::String(_) => "string",
-        Json::Number(_) => "number",
+        Json::Number(..) => "number",
     };
     b.start_element(Name {
         local,
@@ -263,8 +363,11 @@ fn json_xml(
                 b.text(s)?;
             }
         }
-        Json::Number(n) => {
-            b.text(&n.to_string())?;
+        Json::Number(_, raw) => {
+            b.text(
+                raw.as_deref()
+                    .expect("XML numbers retain their source token"),
+            )?;
         }
         Json::Bool(v) => {
             b.text(if *v { "true" } else { "false" })?;

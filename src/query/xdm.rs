@@ -156,6 +156,10 @@ impl<'a> Node<'a> {
             None
         }
     }
+    /// Write a standalone XML fragment, including inherited namespaces.
+    pub fn write_xml(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        self.document().write_subtree(self.pre, out)
+    }
     pub fn kind(&self) -> NodeKind {
         self.document().table().records()[self.pre].kind()
     }

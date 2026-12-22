@@ -1,6 +1,7 @@
 //! Check primitive expectations independently of the XPath evaluator.
 use super::*;
 mod expected;
+mod xml;
 use yax_db::query::{Atomic, Decimal, Item};
 use yax_db::{NodeKind, ValueKind};
 
@@ -9,6 +10,8 @@ fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
     // Parse the entire signature, including nested and parenthesized types.
     if expected.starts_with("map(")
         || expected.starts_with("array(")
+        || expected.starts_with("document-node(element(")
+        || expected.starts_with("element(*")
         || expected.trim_start_matches('(').starts_with("function(")
             && !expected.starts_with("function(*)")
     {
@@ -54,6 +57,11 @@ fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
         "empty-sequence()" => return Some(items.is_empty()),
         "item()" => |_| true,
         "function(*)" => |i| matches!(i, Item::Function(_)),
+        "document-node()" => |i| matches!(i, Item::Node(n) if n.kind()==NodeKind::Document),
+        "text()" => |i| matches!(i, Item::Node(n) if n.kind()==NodeKind::Value(ValueKind::Text)),
+        "comment()" => {
+            |i| matches!(i, Item::Node(n) if n.kind()==NodeKind::Value(ValueKind::Comment))
+        }
         "node()" => |i| matches!(i, Item::Node(_)),
         "element()" => |i| matches!(i,Item::Node(n) if matches!(n.kind(),NodeKind::Element(_))),
         "attribute()" => {
@@ -99,7 +107,7 @@ fn literal(s: &str) -> Option<Atomic> {
             let quote = &s[..1];
             let body = s[1..].strip_suffix(quote)?;
             let pair = quote.repeat(2);
-            if body.replace(&pair, "").contains(quote) || body.contains('&') {
+            if body.replace(&pair, "").contains(quote) || body.contains('&') && body.contains(';') {
                 return None;
             }
             Some(Atomic::String(body.replace(&pair, quote)))
@@ -147,6 +155,7 @@ fn normalize(s: &str) -> String {
 pub fn check(
     a: &Element,
     items: &[Item<'_>],
+    load: &impl Fn(&str) -> Check<String>,
     evaluate: &mut impl FnMut(&str) -> Check<bool>,
 ) -> Check<bool> {
     let kind = a.name.as_str();
@@ -160,7 +169,7 @@ pub fn check(
             let any = kind == "any-of";
             let mut unknown = None;
             for child in &a.children {
-                match check(child, items, evaluate) {
+                match check(child, items, load, evaluate) {
                     Ok(result) if result == any => return Ok(any),
                     Err(e) => unknown = Some(e),
                     _ => {}
@@ -171,11 +180,20 @@ pub fn check(
             }
             !any
         }
-        "not" if a.children.len() == 1 => !check(&a.children[0], items, evaluate)?,
+        "not" if a.children.len() == 1 => !check(&a.children[0], items, load, evaluate)?,
         "assert-true" | "assert-false" => {
             items == [Item::Atomic(Atomic::Boolean(kind == "assert-true"))]
         }
         "assert" => evaluate(text)?,
+        "assert-xml" if a.children.is_empty() => {
+            let file = a.attr("file").map(load).transpose()?;
+            xml::matches(
+                items,
+                file.as_deref().unwrap_or(text),
+                matches!(a.get("ignore-prefixes"), "true" | "1"),
+                matches!(a.get("normalize-space"), "true" | "1"),
+            )?
+        }
         "assert-empty" => items.is_empty(),
         "assert-count" => items.len() == text.trim().parse::<usize>().map_err(|_| skip())?,
         "assert-string-value" => {

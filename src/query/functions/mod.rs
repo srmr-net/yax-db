@@ -12,6 +12,7 @@ mod patterns;
 mod picture;
 pub(super) mod signatures;
 mod strings;
+mod xml;
 pub(super) use higher_order::invoke;
 type Result<T> = std::result::Result<T, Fault>;
 

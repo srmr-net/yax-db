@@ -267,6 +267,7 @@ struct Resources<'a> {
     documents: HashMap<String, &'a Document>,
     texts: HashMap<String, String>,
     text_resolver: Option<Arc<TextResolver>>,
+    entity_resolver: Option<Arc<TextResolver>>,
     collections: HashMap<String, Vec<String>>,
 }
 /// A host-compiled stylesheet with a single principal document result.
@@ -356,6 +357,15 @@ impl<'a> DynamicContext<'a> {
         resolver: impl Fn(&str) -> Result<String, ErrorCode> + Send + Sync + 'static,
     ) {
         Arc::make_mut(&mut self.resources).text_resolver = Some(Arc::new(resolver));
+    }
+    /// Opt into external general entities in parse-xml(). The callback must
+    /// restrict allowed absolute URIs and bound its own I/O. External subsets
+    /// and parameter entities are never fetched.
+    pub fn set_xml_entity_resolver(
+        &mut self,
+        resolver: impl Fn(&str) -> Result<String, ErrorCode> + Send + Sync + 'static,
+    ) {
+        Arc::make_mut(&mut self.resources).entity_resolver = Some(Arc::new(resolver));
     }
     /// Register document URIs in order. The empty name selects the default collection.
     pub fn bind_collection(&mut self, name: impl Into<String>, uris: Vec<String>) {
