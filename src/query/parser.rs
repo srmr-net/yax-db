@@ -871,6 +871,51 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(Some(Kind::Computed(Arc::new(constructor))))
     }
 
+    fn binding_expression(&mut self, first: &str) -> Result<Kind, Error> {
+        let quantified = matches!(first, "every" | "some");
+        let chain = self.language == Language::XQuery && !quantified;
+        let outer = self.scope.len();
+        let mut bindings = Vec::new();
+        let mut clause = first;
+        self.pos += 1;
+        loop {
+            if self.depth + bindings.len() >= 64 {
+                return Err(self.error("expression nesting limit exceeded"));
+            }
+            self.expect("$")?;
+            let name = self.name("")?;
+            self.expect(if clause == "let" { ":=" } else { "in" })?;
+            // The initializer can still see an earlier binding of the same name.
+            let value = self.single()?;
+            self.scope.push(name.clone());
+            bindings.push((clause, name, value));
+            if self.take(",") {
+                continue;
+            }
+            if chain && matches!(self.peek(), "let" | "for") && self.next_is("$") {
+                clause = self.peek();
+                self.pos += 1;
+                continue;
+            }
+            break;
+        }
+        self.expect(if quantified { "satisfies" } else { "return" })?;
+        let mut body = self.single()?;
+        self.scope.truncate(outer);
+        // Nest in reverse so each later clause runs in the preceding tuple's scope.
+        for (clause, name, source) in bindings.into_iter().rev() {
+            let offset = source.offset;
+            let (source, body_expr) = (Box::new(source), Box::new(body));
+            let kind = match clause {
+                "let" => Kind::Let(name, source, body_expr),
+                "for" => Kind::For(name, source, body_expr),
+                _ => Kind::Quantified(clause == "every", name, source, body_expr),
+            };
+            body = Expr { offset, kind };
+        }
+        Ok(body.kind)
+    }
+
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
         if self.language == Language::XQuery
             && let Some(kind) = self.computed_constructor(s)?
@@ -956,43 +1001,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(Kind::Variable(name));
         }
         if matches!(s, "for" | "let" | "every" | "some") && self.next_is("$") {
-            self.pos += 1;
-            let outer = self.scope.len();
-            let mut bindings = Vec::new();
-            loop {
-                if self.depth + bindings.len() >= 64 {
-                    return Err(self.error("expression nesting limit exceeded"));
-                }
-                self.expect("$")?;
-                let name = self.name("")?;
-                self.expect(if s == "let" { ":=" } else { "in" })?;
-                let value = self.single()?;
-                self.scope.push(name.clone());
-                bindings.push((name, value));
-                if !self.take(",") {
-                    break;
-                }
-            }
-            self.expect(if matches!(s, "let" | "for") {
-                "return"
-            } else {
-                "satisfies"
-            })?;
-            let mut body = self.single()?;
-            self.scope.truncate(outer);
-            for (name, source) in bindings.into_iter().rev() {
-                body = Expr {
-                    offset: source.offset,
-                    kind: if s == "let" {
-                        Kind::Let(name, Box::new(source), Box::new(body))
-                    } else if s == "for" {
-                        Kind::For(name, Box::new(source), Box::new(body))
-                    } else {
-                        Kind::Quantified(s == "every", name, Box::new(source), Box::new(body))
-                    },
-                };
-            }
-            return Ok(body.kind);
+            return self.binding_expression(s);
         }
         if s.starts_with(['\'', '"']) {
             return Ok(Kind::Literal(Atomic::String(self.string_literal(s)?)));

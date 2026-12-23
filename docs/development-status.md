@@ -72,7 +72,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   to the shorter input.
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
-- Native XQuery supports sequential `let` and simple `for` bindings, static
+- Native XQuery supports [chained `let` and `for` bindings](query-engine.md#chained-xquery-bindings), static
   namespace declarations, initialized prolog variables and all four
   [namespace copy modes](query-engine.md#copying-namespaces).
   Full FLWOR, module compilation and XQuery
@@ -104,8 +104,12 @@ cases. The namespace set alone had 34 passes, eight rejections and two skips.
 
 All four modes passed both `nscons-031` through `nscons-034` and
 `Constr-cont-nsmode-1` through `Constr-cont-nsmode-4`. The separate
-`prod-CopyNamespacesDecl` set had 15 passes and 21 rejections involving
-chained FLWOR clauses or ordering. A full XQuery baseline remains pending.
+`prod-CopyNamespacesDecl` set had 16 passes. All 20 rejected cases use
+`order by`.
+
+Chained bindings gained two passes in `prod-ForClause` (79 of 189 in scope),
+five in `prod-LetClause` (36 of 88) and one in `prod-CopyNamespacesDecl`.
+All 21 `prod-FLWORExpr` cases were skipped. A full XQuery baseline remains pending.
 
 Both catalogs ran under the native XPath 3.1 profile. Indexed and scan-only
 reports matched case by case. The catalogs overlap, so report them separately.
@@ -135,7 +139,7 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Support chained `let` and `for` clauses and `order by`, then revisit
+1. Implement `order by` for chained clauses, then revisit
    the rejected `prod-CopyNamespacesDecl` cases.
 2. Extend FLWOR with positional variables, filtering and grouping. Track XQuery conformance separately
    from the XPath 3.1 checkpoint.
@@ -146,7 +150,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **233 tests with two ignored**.
+The latest serial workspace run passed **238 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
@@ -160,7 +164,7 @@ Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test xquery_constructors --test lazy_sequences --test standard_library
+cargo test --locked --test xquery_constructors --test xquery_flwor --test lazy_sequences --test standard_library
 cargo test --workspace --locked -- --test-threads=1
 cargo bench --locked -p yax-db --bench streaming
 cargo fmt --all --check

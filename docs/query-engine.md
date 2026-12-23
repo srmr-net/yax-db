@@ -505,6 +505,27 @@ Namespace lookup and detached subtree serialization respect these settings.
 When serializing a whole tree, XML 1.0 cannot undeclare a non-default
 prefix on a child. Reimporting that output can restore inherited prefixes.
 
+### Chained XQuery bindings
+
+In `Query::xquery`, combine `let` and `for` clauses before a single `return`.
+Each `let` binds the whole sequence, including an empty sequence. Each
+`for` iterates its input in order and skips the remaining clauses for
+empty input. This query returns `11, 12, 21`.
+
+```xquery
+let $groups := (1, 2)
+for $g in $groups
+let $members := 1 to (3 - $g)
+for $m in $members
+return 10 * $g + $m
+```
+
+Comma-separated bindings and repeated clauses can be mixed. Each variable
+enters scope after its initializer, so a new binding can use the previous
+value of the same name. The parser nests the existing lazy operations.
+The 64-level expression limit applies across the chain. Positional
+variables, `where`, `order by` and `group by` remain pending.
+
 ### Lazy sequences
 
 `Query::evaluate_iter` returns an iterator of `Result<Item, Error>`. It
