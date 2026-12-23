@@ -241,7 +241,7 @@ No resource function performs implicit network or filesystem access.
 `parse-xml` and `parse-xml-fragment` consume Unicode strings. They check
 XML 1.0 declarations and ignore the encoding hint because the input has
 already been decoded. Fragments accept a text declaration and reject DTDs.
-Persistent imports still require a single root, UTF-8 and no DTD.
+Persistent imports still require a single root, UTF-8 or US-ASCII encoding, and no DTD.
 
 `parse-xml` is non-validating. It skips external DTD subsets and accepts
 a limited internal subset with single-level general entities. Parameter
@@ -575,6 +575,30 @@ Descending order reverses the comparisons.
 Each sort holds up to one million tuples and their keys in memory.
 Later clauses see the sorted bindings. The final `return` expression
 streams its results in tuple order.
+
+### Grouping XQuery results
+
+`group by` emits one tuple per distinct combination of keys. For example,
+this query totals sales by region and counts the original sale nodes.
+
+```xquery
+for $sale in /sales/sale
+let $amount := xs:decimal($sale/@amount)
+group by $region := $sale/@region
+order by $region
+return <total region="{$region}" count="{count($sale)}">{sum($amount)}</total>
+```
+
+Use `group by $region` for a variable already bound in this FLWOR.
+Computed keys can reference earlier keys in the same clause. Each key
+must atomize to zero or one value. Empty keys group together, as do NaNs.
+String comparisons use the default collation or a per-key `collation "URI"`.
+
+Groups appear in first-seen order. Each grouping variable holds the first
+representative key. Other variables bound by this FLWOR concatenate their
+values in input order, preserving node identity. Outer bindings stay unchanged.
+Each grouping stage holds up to one million input tuples in memory and reads
+grouped member sequences on demand.
 
 ### Lazy sequences
 

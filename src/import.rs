@@ -140,9 +140,14 @@ impl Document {
         let mut text = String::new();
         let mut depth = 0;
         let mut first = true;
+        let mut ascii = false;
         loop {
             buf.clear();
             let event = reader.read_event_into(&mut buf)?;
+            // Check the original spelling, before resolving character references.
+            if ascii && !event.is_ascii() {
+                return Err(Invalid("non-ASCII character in a US-ASCII document"));
+            }
             // Text, CDATA and references form one logical XPath text node.
             if !text.is_empty()
                 && !matches!(
@@ -214,12 +219,12 @@ impl Document {
                     if !first || d.version()? != "1.0" {
                         return Err(Invalid("expected XML 1.0 declaration at start"));
                     }
-                    if let Some(enc) = d.encoding()
-                        && !enc
-                            .map_err(quick_xml::Error::from)?
-                            .eq_ignore_ascii_case("utf-8")
-                    {
-                        return Err(Invalid("only UTF-8 is supported"));
+                    if let Some(enc) = d.encoding() {
+                        let enc = enc.map_err(quick_xml::Error::from)?;
+                        ascii = enc.eq_ignore_ascii_case("us-ascii");
+                        if !ascii && !enc.eq_ignore_ascii_case("utf-8") {
+                            return Err(Invalid("only UTF-8 and US-ASCII are supported"));
+                        }
                     }
                 }
                 Event::DocType(_) => return Err(Invalid("DTDs are disabled")),

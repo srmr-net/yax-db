@@ -114,7 +114,10 @@ pub fn eligible(set: &Element, case: &Element, lang: Language) -> Check<()> {
         ) || d.get("type") == "feature"
             && matches!(
                 value,
-                "simple-uca-fallback" | "advanced-uca-fallback" | "higherOrderFunctions"
+                "simple-uca-fallback"
+                    | "advanced-uca-fallback"
+                    | "higherOrderFunctions"
+                    | "non_unicode_codepoint_collation"
             )
         {
             if matches!(d.get("satisfied"), "false" | "0") {

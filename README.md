@@ -90,7 +90,7 @@ assert_eq!(doc.value(table.first_child(book).unwrap()), Some("Rust"));
 ```
 
 For files, pass a buffered reader to `Document::from_reader`. The importer
-streams UTF-8 XML 1.0 through `quick-xml` and keeps the resulting document
+streams UTF-8 or US-ASCII XML 1.0 through `quick-xml` and keeps the resulting document
 in memory. It preserves whitespace inside elements and merges adjacent
 text, CDATA, and references. Namespace declarations resolve names and
 do not appear as attributes. DTDs are disabled. Only predefined entities

@@ -49,7 +49,7 @@ pub(super) enum Kind {
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     For(Arc<ForBinding>, Box<Expr>, Box<Expr>),
-    Ordered(Arc<[OrderStage]>, Arc<Expr>),
+    Flwor(Arc<[FlworStage]>, Arc<Expr>),
     Reference(QName, usize),
     Inline(Arc<Inline>),
     Invoke(Box<Expr>, Vec<Option<Expr>>),
@@ -138,9 +138,24 @@ fn precedence(s: &str) -> u8 {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct OrderStage {
+pub(super) struct FlworStage {
     pub bindings: Vec<Binding>,
-    pub keys: Vec<OrderKey>,
+    pub operation: TupleOperation,
+}
+#[derive(Debug, Clone)]
+pub(super) enum TupleOperation {
+    Order(Vec<OrderKey>),
+    Group {
+        keys: Vec<GroupKey>,
+        members: Vec<QName>,
+    },
+}
+#[derive(Debug, Clone)]
+pub(super) struct GroupKey {
+    pub name: QName,
+    pub offset: usize,
+    pub required: Option<types::SequenceType>,
+    pub collation: Collation,
 }
 #[derive(Debug, Clone)]
 pub(super) enum Binding {
@@ -958,6 +973,84 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
+    fn key_collation(&mut self) -> Result<Collation, Error> {
+        Ok(if self.take("collation") {
+            let literal = self.peek();
+            if !literal.starts_with(['\'', '"']) {
+                return Err(self.coded(XPST0003, "expected collation URI"));
+            }
+            let offset = self.tokens[self.pos].start;
+            let uri = self.string_literal(literal)?;
+            Collation::resolve_at(&uri, self.context.base_uri.as_deref())
+                .map_err(|_| Error::new(self.source, offset, XQST0076, "unknown FLWOR collation"))?
+        } else {
+            self.context.collation.clone()
+        })
+    }
+
+    fn group_by(
+        &mut self,
+        outer: usize,
+        bindings: &mut Vec<Binding>,
+        depth: &mut usize,
+    ) -> Result<TupleOperation, Error> {
+        self.expect("group")?;
+        if !self.take("by") {
+            return Err(self.coded(XPST0003, "expected group by"));
+        }
+        let mut keys = Vec::new();
+        loop {
+            if !self.take("$") {
+                return Err(self.coded(XPST0003, "expected grouping variable"));
+            }
+            let offset = self.tokens[self.pos].start;
+            let name = self.name("")?;
+            let required = if self.take("as") {
+                Some(self.sequence_type()?)
+            } else {
+                None
+            };
+            if self.take(":=") {
+                if *depth >= 64 {
+                    return Err(self.error("expression nesting limit exceeded"));
+                }
+                *depth += 1;
+                // A computed grouping specification introduces a binding before
+                // grouping, visible to later specifications in the same clause.
+                let value = self.single()?;
+                bindings.push(Binding::Let(name.clone(), value));
+                self.scope.push(name.clone());
+            } else if required.is_some() {
+                return Err(self.coded(XPST0003, "typed grouping variable requires an initializer"));
+            } else if !self.scope[outer..].contains(&name) {
+                return Err(Error::new(
+                    self.source,
+                    offset,
+                    XQST0094,
+                    "grouping variable must be bound by this FLWOR",
+                ));
+            }
+            let collation = self.key_collation()?;
+            keys.retain(|k: &GroupKey| k.name != name);
+            keys.push(GroupKey {
+                name,
+                offset,
+                required,
+                collation,
+            });
+            if !self.take(",") {
+                break;
+            }
+        }
+        let mut members = Vec::new();
+        for name in &self.scope[outer..] {
+            if !keys.iter().any(|key| key.name == *name) && !members.contains(name) {
+                members.push(name.clone());
+            }
+        }
+        Ok(TupleOperation::Group { keys, members })
+    }
+
     fn order_keys(&mut self) -> Result<Vec<OrderKey>, Error> {
         // Both forms use a stable sort, which is also valid for plain order by.
         self.take("stable");
@@ -976,19 +1069,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             } else {
                 self.context.empty_greatest
             };
-            let collation = if self.take("collation") {
-                let literal = self.peek();
-                if !literal.starts_with(['\'', '"']) {
-                    return Err(self.coded(XPST0003, "expected collation URI"));
-                }
-                let offset = self.tokens[self.pos].start;
-                let uri = self.string_literal(literal)?;
-                Collation::resolve_at(&uri, self.context.base_uri.as_deref()).map_err(|_| {
-                    Error::new(self.source, offset, XQST0076, "unknown order by collation")
-                })?
-            } else {
-                self.context.collation.clone()
-            };
+            let collation = self.key_collation()?;
             if matches!(
                 self.peek(),
                 "ascending" | "descending" | "empty" | "collation"
@@ -1088,7 +1169,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             if self.take(",") {
                 continue;
             }
-            while chain && matches!(self.peek(), "where" | "stable" | "order") {
+            while chain && matches!(self.peek(), "where" | "stable" | "order" | "group") {
                 if self.take("where") {
                     if depth >= 64 {
                         return Err(self.error("expression nesting limit exceeded"));
@@ -1096,9 +1177,14 @@ impl<'a, 'c> Parser<'a, 'c> {
                     depth += 1;
                     bindings.push(Binding::Where(self.single()?));
                 } else {
-                    stages.push(OrderStage {
+                    let operation = if self.peek() == "group" {
+                        self.group_by(outer, &mut bindings, &mut depth)?
+                    } else {
+                        TupleOperation::Order(self.order_keys()?)
+                    };
+                    stages.push(FlworStage {
                         bindings: std::mem::take(&mut bindings),
-                        keys: self.order_keys()?,
+                        operation,
                     });
                 }
             }
@@ -1112,7 +1198,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.expect(if quantified { "satisfies" } else { "return" })?;
         let mut body = self.single()?;
         self.scope.truncate(outer);
-        // Keep clauses after the final sort (or the entire unsorted query) lazy.
+        // Keep clauses after the final grouping or sort (or the entire unsorted query) lazy.
         for binding in bindings.into_iter().rev() {
             let tail = Box::new(body);
             body = match binding {
@@ -1152,7 +1238,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if stages.is_empty() {
             Ok(body.kind)
         } else {
-            Ok(Kind::Ordered(stages.into(), Arc::new(body)))
+            Ok(Kind::Flwor(stages.into(), Arc::new(body)))
         }
     }
 

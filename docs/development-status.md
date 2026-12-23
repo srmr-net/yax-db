@@ -74,7 +74,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   use Chrono's date range and default to UTC without an implicit timezone.
 - Native XQuery supports [chained bindings](query-engine.md#chained-xquery-bindings),
   [positional variables and `allowing empty`](query-engine.md#positional-variables-and-empty-inputs),
-  `where`, [multi-key ordering](query-engine.md#ordering-xquery-results), static
+  `where`, [grouping](query-engine.md#grouping-xquery-results),
+  [multi-key ordering](query-engine.md#ordering-xquery-results), static
   namespace declarations, initialized prolog variables and all four
   [namespace copy modes](query-engine.md#copying-namespaces).
   Full FLWOR, module compilation and XQuery
@@ -115,7 +116,11 @@ validated source and four requiring schema imports.
 All 34 `prod-PositionalVar` and 19 `prod-AllowingEmpty` cases passed.
 `prod-ForClause` had 137 passes, 26 rejections and 26 skips across 189
 in-scope cases. `prod-LetClause` had 71 passes out of 88.
-A full XQuery baseline remains pending.
+
+`prod-GroupByClause` had 34 passes and no mismatches across 36 cases.
+The runner skipped `group-015` because its permutation assertion includes
+an `xs:QName` literal. The engine rejected the local function declaration
+in `group-020`. A full XQuery baseline remains pending.
 
 Both catalogs ran under the native XPath 3.1 profile. Indexed and scan-only
 reports matched case by case. The catalogs overlap, so report them separately.
@@ -145,8 +150,8 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Extend FLWOR with `group by` and test grouped variable bindings.
-2. Add user-defined functions and revisit the rejected `prod-ForClause`
+1. Support QName literals in permutation assertions and rerun `group-015`.
+2. Add user-defined functions and revisit the rejected `group-020` and `prod-ForClause`
    cases. Track XQuery conformance separately from the XPath checkpoint.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
@@ -155,7 +160,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **248 tests with two ignored**.
+The latest serial workspace run passed **254 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

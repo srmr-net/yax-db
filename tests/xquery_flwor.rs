@@ -337,3 +337,92 @@ fn host_values_override_external_defaults_in_for_inputs() {
         ]
     );
 }
+
+#[test]
+fn grouping_concatenates_positions_and_sequences_in_tuple_order() {
+    check(
+        "for $x at $p in (3,2,5,4) let $pair := ($x,-$x)
+         group by $odd := $x mod 2 order by $odd return ($odd,count($x),sum($x),$p,$pair)",
+        &[
+            "0", "2", "6", "2", "4", "2", "-2", "4", "-4", "1", "2", "8", "1", "3", "3", "-3", "5",
+            "-5",
+        ],
+    );
+    check(
+        "for $x in (2,3,1,4) order by $x descending group by $k := $x mod 2
+           where count($x)=2 group by $all := 1 return ($k,$x)",
+        &["0", "1", "4", "2", "3", "1"],
+    );
+}
+
+#[test]
+fn grouping_atomizes_keys_and_preserves_outer_scope_and_identity() {
+    check(
+        r#"let $book := <book id="7"/> return
+        (for $n in ($book,$book) group by $k as xs:untypedAtomic := $n/@id
+         return ($k instance of xs:untypedAtomic,$n[1] is $n[2],$n[1] is $book,count($book)))"#,
+        &["true", "true", "true", "1"],
+    );
+    check(
+        "for $x in (1,2) let $payload := if ($x=2) then error() else $x
+           group by $k := 0 return head($payload)",
+        &["1"],
+    );
+}
+
+#[test]
+fn grouping_distinguishes_empty_and_incomparable_keys() {
+    check(
+        "for $x in (1,2,3) group by $k := if ($x=2) then '' else ()
+           return (empty($k),count($x))",
+        &["true", "2", "false", "1"],
+    );
+    check("for $x in () group by $x return 1", &[]);
+    check(
+        "for $x in (true(),'true',xs:QName('true'),xs:double('NaN'),xs:float('NaN'))
+           let $v := 1 group by $x return count($v)",
+        &["1", "1", "1", "2"],
+    );
+}
+
+#[test]
+fn grouping_uses_collation_and_dependent_keys() {
+    check(
+        "for $x in ('Ab','ab','AC') group by $k := substring($x,1,1)
+         collation 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive',
+         $suffix := substring($x,2) return ($k,$suffix,count($x))",
+        &["A", "b", "2", "A", "C", "1"],
+    );
+    check(
+        "for $x in (1,3,2) group by $y := $x, $y := $y mod 2 return ($y,count($x))",
+        &["1", "2", "0", "1"],
+    );
+}
+
+#[test]
+fn grouping_reports_scope_type_and_collation_errors() {
+    use ErrorCode::*;
+    for (source, code) in [
+        (
+            "let $a := 1 return (for $x in 1 group by $a return $x)",
+            XQST0094,
+        ),
+        ("for $x in 1 group by $x as xs:integer return $x", XPST0003),
+        ("for $x in 1 group by $k := ($x,2) return $x", XPTY0004),
+        (
+            "for $x in 1 group by $k as xs:string := $x return $x",
+            XPTY0004,
+        ),
+        (
+            "for $x in 1 group by $x collation 'urn:missing' return $x",
+            XQST0076,
+        ),
+        ("for $x in 1 group by $k := map{} return $x", FOTY0013),
+    ] {
+        let err = Query::xquery(source)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{source}: {err}");
+    }
+    assert!(Query::xpath("for $x in 1 group by $x return $x").is_err());
+}

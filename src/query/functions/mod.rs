@@ -4,6 +4,7 @@ use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 pub(super) mod collections;
 mod data;
 mod equality;
+pub(super) use equality::{bucket as numeric_bucket, equal as atomic_equal};
 mod higher_order;
 mod library;
 pub(super) use library::stable_order;

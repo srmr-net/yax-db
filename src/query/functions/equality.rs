@@ -3,7 +3,12 @@ use super::*;
 use crate::{NodeKind, ValueKind};
 use std::collections::HashSet;
 
-pub(super) fn equal(a: &Atomic, b: &Atomic, collation: &Collation, tz: i16) -> Result<bool> {
+pub(in crate::query) fn equal(
+    a: &Atomic,
+    b: &Atomic,
+    collation: &Collation,
+    tz: i16,
+) -> Result<bool> {
     let nan = |v: &Atomic| matches!(v.primitive(),Atomic::Double(n) if n.is_nan());
     if nan(a) && nan(b) {
         return Ok(true);
@@ -18,7 +23,7 @@ pub(super) fn equal(a: &Atomic, b: &Atomic, collation: &Collation, tz: i16) -> R
 // Keep exact decimal keys for integer and decimal sequences. Mixed numeric
 // equality depends on the pair being compared, so rounded keys are only
 // used to narrow candidates, never to decide equality.
-fn bucket(n: f64) -> u32 {
+pub(in crate::query) fn bucket(n: f64) -> u32 {
     if n.is_nan() {
         return f32::NAN.to_bits();
     }

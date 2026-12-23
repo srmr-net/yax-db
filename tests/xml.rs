@@ -92,3 +92,13 @@ fn reject_invalid_or_unsupported_input() {
     let deep = format!("{}{}", "<a>".repeat(1025), "</a>".repeat(1025));
     assert!(Document::from_xml(&deep).is_err());
 }
+
+#[test]
+fn ascii_declaration_allows_character_references_but_rejects_literal_non_ascii() {
+    let decl = "<?xml version='1.0' encoding='US-ASCII'?>";
+    let doc = Document::from_xml(&format!("{decl}<r>&#233;</r>")).unwrap();
+    assert_eq!(doc.value(2), Some("é"));
+    for xml in ["<r>é</r>", "<r name='é'/>", "<é/>", "<r><![CDATA[é]]></r>"] {
+        assert!(Document::from_xml(&format!("{decl}{xml}")).is_err());
+    }
+}

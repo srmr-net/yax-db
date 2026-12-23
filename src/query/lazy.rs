@@ -8,6 +8,7 @@ type StepResult<'a> = Result<Item<'a>, Error>;
 
 mod binding;
 mod comparison;
+mod flwor;
 mod order;
 pub(super) use binding::Stored;
 
@@ -362,7 +363,7 @@ impl Query {
                     })?;
                 self.stream(if test { then_branch } else { else_branch }, ctx, locals)
             }
-            Kind::Ordered(stages, body) => self.ordered(stages, body, ctx.capture(locals)),
+            Kind::Flwor(stages, body) => self.flwor(stages, body, ctx.capture(locals)),
             Kind::Let(name, value, body) => {
                 let stored = Stored::defer(self, value, ctx, locals).for_body(name, body);
                 locals.push((name, stored));
