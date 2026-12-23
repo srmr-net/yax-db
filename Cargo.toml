@@ -42,6 +42,10 @@ cc = "1"
 name = "workloads"
 harness = false
 
+[[bench]]
+name = "streaming"
+harness = false
+
 [workspace]
 members = ["tools/qt-runner"]
 exclude = ["vendor/regexml"]

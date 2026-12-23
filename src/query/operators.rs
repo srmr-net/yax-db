@@ -341,18 +341,6 @@ pub(super) fn binary<'a>(
                 _ => x.order_key() > y.order_key(),
             })
         }
-        "=" | "!=" | "<" | ">" | "<=" | ">=" => {
-            let a = functions::collections::expand(&a);
-            let b = functions::collections::expand(&b);
-            for x in a.iter() {
-                for y in b.iter() {
-                    if compare(op, atomize(x)?, atomize(y)?, true, tz, collation)? {
-                        return Ok(vec![Item::Atomic(Atomic::Boolean(true))]);
-                    }
-                }
-            }
-            Atomic::Boolean(false)
-        }
         "||" => {
             let string = |s: &[Item<'_>]| {
                 Ok::<_, Fault>(single(s)?.map(|a| a.string_value()).unwrap_or_default())

@@ -85,39 +85,3 @@ pub(super) fn quotient(x: BigInt, y: BigInt) -> Option<Decimal> {
     }
     None
 }
-
-// A general comparison is existential. For a literal range the endpoints
-// suffice, even when the sequence is too large to materialize.
-pub(super) fn range_comparison(op: &str, left: &Expr, right: &Expr) -> Option<bool> {
-    fn ungroup(mut e: &Expr) -> &Expr {
-        while let Kind::Sequence(items) = &e.kind
-            && let [inner] = items.as_slice()
-        {
-            e = inner;
-        }
-        e
-    }
-    fn literal(e: &Expr) -> Option<BigInt> {
-        match &ungroup(e).kind {
-            Kind::Literal(a) => a.as_integer(),
-            Kind::Unary(negative, e) => literal(e).map(|n| if *negative { -n } else { n }),
-            _ => None,
-        }
-    }
-    let (range, scalar, reverse) = match (&ungroup(left).kind, &ungroup(right).kind) {
-        (_, Kind::Binary(s, lo, hi)) if s == "to" => ((lo, hi), left, false),
-        (Kind::Binary(s, lo, hi), _) if s == "to" => ((lo, hi), right, true),
-        _ => return None,
-    };
-    let (x, lo, hi) = (literal(scalar)?, literal(range.0)?, literal(range.1)?);
-    let found = match (op, reverse) {
-        ("=", _) => lo <= x && x <= hi,
-        ("!=", _) => lo != hi || x != lo,
-        ("<", false) | (">", true) => x < hi,
-        ("<=", false) | (">=", true) => x <= hi,
-        (">", false) | ("<", true) => x > lo,
-        (">=", false) | ("<=", true) => x >= lo,
-        _ => return None,
-    };
-    Some(lo <= hi && found)
-}

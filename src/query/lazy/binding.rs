@@ -10,7 +10,7 @@ pub(in crate::query) enum Stored<'a> {
 }
 
 pub(in crate::query) enum State<'a> {
-    Pending(Box<(Query, Expr, DynamicContext<'a>)>),
+    Pending(Box<(Query, Expr, DynamicContext<'a>)>, bool),
     Range(Range),
     Replay {
         source: Option<Stream<'a>>,
@@ -53,11 +53,21 @@ impl<'a> Stored<'a> {
         {
             return value.clone();
         }
-        Self::Deferred(Arc::new(Mutex::new(State::Pending(Box::new((
-            q.clone(),
-            e.clone(),
-            ctx.capture(locals),
-        ))))))
+        Self::Deferred(Arc::new(Mutex::new(State::Pending(
+            Box::new((q.clone(), e.clone(), ctx.capture(locals))),
+            false,
+        ))))
+    }
+
+    pub(in crate::query) fn for_body(mut self, name: &QName, body: &Expr) -> Self {
+        // A shared binding may already have readers outside this scope.
+        if let Self::Deferred(shared) = &mut self
+            && let Some(state) = Arc::get_mut(shared)
+            && let State::Pending(_, linear) = state.get_mut().unwrap()
+        {
+            *linear = reads(body, name) <= 1;
+        }
+        self
     }
 
     pub(in crate::query) fn open(&self) -> Result<Stream<'a>, Error> {
@@ -66,11 +76,15 @@ impl<'a> Stored<'a> {
             Self::Deferred(shared) => shared,
         };
         let mut state = shared.lock().unwrap();
-        if let State::Pending(plan) = &*state {
+        if let State::Pending(plan, linear) = &*state {
             let (q, e, ctx) = plan.as_ref();
-            *state = match stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+            let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
                 q.stream(e, ctx, &mut vec![])
-            }) {
+            });
+            if *linear {
+                return result;
+            }
+            *state = match result {
                 Ok(s) => State::ready(s),
                 Err(e) => State::Failed(e),
             };
@@ -135,5 +149,45 @@ impl<'a> State<'a> {
                 error: None,
             },
         }
+    }
+}
+
+// Count only reads that can be proved to occur at most once. In particular,
+// an inline function may escape, and a predicate or loop body can run once
+// per input item. Passing a variable on can also create a replayable alias.
+fn reads(e: &Expr, name: &QName) -> usize {
+    let repeated = |e: &Expr| if reads(e, name) == 0 { 0 } else { 2 };
+    match &e.kind {
+        Kind::Literal(_) | Kind::Context | Kind::Reference(..) => 0,
+        Kind::Variable(n) => usize::from(n == name),
+        Kind::Unary(_, a) | Kind::Type(_, a) | Kind::Constructor(_, a) => reads(a, name),
+        Kind::Sequence(v) | Kind::Array(v, _) | Kind::Call(_, v) => {
+            v.iter().map(|e| reads(e, name)).sum()
+        }
+        Kind::Map(v) => v.iter().map(|(k, v)| reads(k, name) + reads(v, name)).sum(),
+        Kind::Binary(op, l, r) if matches!(op.as_str(), "!" | "/") => reads(l, name) + repeated(r),
+        Kind::Binary(_, l, r) => reads(l, name) + reads(r, name),
+        Kind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => reads(condition, name) + reads(then_branch, name).max(reads(else_branch, name)),
+        Kind::For(n, input, body) | Kind::Quantified(_, n, input, body) => {
+            reads(input, name) + if n == name { 0 } else { repeated(body) }
+        }
+        Kind::Let(n, value, body) => {
+            repeated(value) + if n == name { 0 } else { reads(body, name) }
+        }
+        Kind::Inline(def) => repeated(&def.body),
+        Kind::Filter(input, preds) => {
+            reads(input, name) + preds.iter().map(repeated).sum::<usize>()
+        }
+        Kind::Lookup(input, key) => {
+            reads(input, name) + key.as_deref().map_or(0, |k| reads(k, name))
+        }
+        Kind::Invoke(f, args) => {
+            reads(f, name) + args.iter().flatten().map(repeated).sum::<usize>()
+        }
+        Kind::Path(..) => 2,
     }
 }

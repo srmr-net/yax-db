@@ -7,6 +7,7 @@ const LIMIT: usize = 1_000_000;
 type StepResult<'a> = Result<Item<'a>, Error>;
 
 mod binding;
+mod comparison;
 pub(super) use binding::Stored;
 
 #[derive(Debug, Clone)]
@@ -81,6 +82,34 @@ impl<'a> Stream<'a> {
     }
     pub(super) fn deferred(result: Result<Self, Error>) -> Self {
         result.unwrap_or_else(|e| Self::pull(std::iter::once(Err(e))))
+    }
+    // Walk array members in order without copying a flattened sequence.
+    // Each open array needs just its handle and two cursor positions.
+    fn expanded(mut self) -> impl Iterator<Item = StepResult<'a>> {
+        let mut stack: Vec<(FunctionItem<'a>, usize, usize)> = Vec::new();
+        std::iter::from_fn(move || {
+            loop {
+                let next = if let Some((array, member, index)) = stack.last_mut() {
+                    let Some(items) = array.as_array().unwrap().get(*member) else {
+                        stack.pop();
+                        continue;
+                    };
+                    let Some(item) = items.get(*index) else {
+                        *member += 1;
+                        *index = 0;
+                        continue;
+                    };
+                    *index += 1;
+                    Ok(item.clone())
+                } else {
+                    self.next()?
+                };
+                match next {
+                    Ok(Item::Function(f)) if f.as_array().is_some() => stack.push((f, 0, 0)),
+                    other => return Some(other),
+                }
+            }
+        })
     }
     fn len_known(&self) -> Option<BigInt> {
         match self {
@@ -309,7 +338,7 @@ impl Query {
                 self.stream(if test { then_branch } else { else_branch }, ctx, locals)
             }
             Kind::Let(name, value, body) => {
-                let stored = Stored::defer(self, value, ctx, locals);
+                let stored = Stored::defer(self, value, ctx, locals).for_body(name, body);
                 locals.push((name, stored));
                 let output = self.stream(body, ctx, locals);
                 locals.pop();
@@ -438,14 +467,8 @@ impl Query {
             "sum" | "avg" | "min" | "max" => {
                 if arity == 1
                     && let Stream::Range(r) = &input
-                    && r.len != BigInt::ZERO
+                    && let Some((lo, hi)) = input.interval()
                 {
-                    let distance = &r.len - 1u8;
-                    let (lo, hi) = if r.descending {
-                        (&r.first - distance, r.first.clone())
-                    } else {
-                        (r.first.clone(), &r.first + distance)
-                    };
                     let value = match name {
                         "min" => Atomic::from_integer(lo),
                         "max" => Atomic::from_integer(hi),
@@ -460,20 +483,18 @@ impl Query {
                     };
                     return single(value);
                 }
-                let mut values = vec![input.collect_at(&self.source, offset)?];
-                for arg in args {
-                    values.push(arg.collect_at(&self.source, offset)?);
+                let params = args
+                    .map(|a| a.collect_at(&self.source, offset))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut aggregate = functions::Aggregate::new(name, &params, ctx, &self.collation)
+                    .map_err(fault)?;
+                for item in input.expanded() {
+                    aggregate.push(&item?).map_err(fault)?;
                 }
-                return functions::invoke(
-                    name,
-                    values,
-                    ctx,
-                    &self.collation,
-                    &self.namespaces,
-                    &self.source,
-                    offset,
-                )
-                .map(Stream::items);
+                let result = aggregate.finish(&params).map_err(fault)?;
+                return Ok(Stream::items(
+                    result.map(Item::Atomic).into_iter().collect(),
+                ));
             }
             "count" => {
                 let count = if let Some(n) = input.len_known() {

@@ -566,7 +566,11 @@ impl Query {
                 if matches!(op.as_str(), "to" | "!") {
                     return self.stream(expr, ctx, locals)?.materialize(self, expr);
                 }
-                if let Some(result) = integer::range_comparison(op, left, right) {
+                if matches!(op.as_str(), "=" | "!=" | "<" | "<=" | ">" | ">=") {
+                    let a = self.stream(left, ctx, locals)?;
+                    let b = self.stream(right, ctx, locals)?;
+                    let result =
+                        self.general_compare(op, a, b, ctx.implicit_timezone, expr.offset)?;
                     return Ok(vec![Item::Atomic(Atomic::Boolean(result))]);
                 }
                 let a = self.eval(left, ctx, locals)?;

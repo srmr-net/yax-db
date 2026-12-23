@@ -352,7 +352,7 @@ impl<'a> FunctionItem<'a> {
                         caller,
                         offset,
                     )?;
-                    locals.push((name, value));
+                    locals.push((name, value.for_body(name, &definition.body)));
                 }
                 let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
                     query.stream(&definition.body, &ctx, &mut locals)

@@ -125,3 +125,40 @@ batches of 1,000 calls each, including result disposal. The before column
 comes from a separate pre-change run with individual calls. The speedup
 also includes reading the selected element’s attributes directly for
 the final `/@id` step. Common values with many matches will cost more.
+
+## Streaming query execution
+
+Run the four workloads in release mode. Use the second command to exceed
+the one-million-item limit for collecting a stream into a vector.
+
+```sh
+cargo bench --locked -p yax-db --bench streaming
+YAX_STREAM_ITEMS=2000000 cargo bench --locked -p yax-db --bench streaming
+```
+
+Each workload runs in a fresh process. The benchmark compiles the query
+before timing evaluation, verifies the result and reads peak resident
+memory from Linux `/proc/self/status` (`VmHWM`). Peak RSS includes process
+startup and compilation. Other platforms report memory as unavailable.
+
+All four workloads compute `for $i in 1 to $n return $i + 1`. The first
+sums the values directly. The next two bind them with `let` and evaluate
+`sum($x)` or `sum($x) + count($x)`. The comparison checks equality with
+the final value, forcing a full traversal. Throughput counts original
+input items once, even when the workload reads the binding twice.
+
+The table shows local medians of three runs per workload with the same
+harness on commit `537a5d2` and the streaming implementation. Each cell
+gives **million input items per second / peak RSS in MiB**.
+
+| Workload | Before, 500k | Streaming, 500k | Streaming, 2M |
+| --- | ---: | ---: | ---: |
+| Direct sum | 2.51 / 60.80 | 2.83 / 7.40 | 2.83 / 7.40 |
+| Single-use binding | 2.20 / 87.58 | 2.84 / 7.40 | 2.84 / 7.42 |
+| Replayed binding | 2.01 / 87.77 | 2.23 / 34.09 | 2.24 / 114.21 |
+| Scalar comparison | 2.62 / 34.14 | 2.70 / 7.32 | 2.69 / 7.27 |
+
+Quadrupling the input kept peak RSS below 8 MiB for the direct sum,
+single-use binding and scalar comparison. The replayed binding retained
+the full sequence for the second read. These measurements are specific
+to the workloads and machine, especially the small timing differences.

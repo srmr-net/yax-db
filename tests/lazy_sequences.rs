@@ -266,3 +266,90 @@ fn partial_function_replays_a_fixed_stream_after_the_query_is_dropped() {
         ErrorCode::FOER0000
     );
 }
+
+#[test]
+fn aggregates_cross_the_collection_limit_and_promote_late() {
+    let q = Query::xpath("let $s := (1 to 1000000, 1) return sum($s)").unwrap();
+    let values = q.evaluate(&DynamicContext::default()).unwrap();
+    assert_eq!(values[0].string_value(), "500000500001");
+    check(
+        "sum((9007199254740993,-9007199254740992,0e0)),
+           sum((16777217,-16777216,xs:float(0))),
+           avg((1,2,3.5,3.5)),min((2,3.5)) instance of xs:decimal,
+           max((2,xs:float(1),0e0)) instance of xs:double,
+           min((xs:anyURI('a'),'b')) instance of xs:string,
+           sum(([1,[2,3]],4)),avg#1((1,2,3)),sum((),42)",
+        &["0", "0", "2.5", "true", "true", "true", "10", "2", "42"],
+    );
+    check(
+        "let $s := (for $i in 1 to 3 return xs:yearMonthDuration('P1M')) return sum($s)",
+        &["P3M"],
+    );
+}
+
+#[test]
+fn general_comparisons_stop_as_soon_as_a_pair_matches() {
+    check(
+        "(1,error()) = 1, 2 != (1,error()), (1,error()) < 2,
+           2 > (1,error()), (1,error()) <= 1, 1 >= (1,error()),
+           (for $i in 1 to 100000000 return $i * 2) = 10,
+           10 = (for $i in 1 to 100000000 return $i * 2),
+           (1,2,3) = (4,5,2), (4,5,2) = (1,2), (1,2) = (3,4,5),
+           [1,[2,3]] = (4,3), () != (1,2)",
+        &[
+            "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+            "false", "true", "false",
+        ],
+    );
+    check(
+        "let $r := reverse(1 to 100000000000000000000) return
+          ($r = (100000000000000000000 to 100000000000000000001),
+           $r < 1, $r != $r, $r > 99999999999999999999, (2 to 1) = $r)",
+        &["true", "false", "true", "true", "false"],
+    );
+    for expr in ["(1,error()) = 3", "max((1,error()))", "sum((1,error()))"] {
+        assert_eq!(
+            Query::xpath(expr)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            ErrorCode::FOER0000
+        );
+    }
+}
+
+#[test]
+fn repeated_contexts_and_aliases_keep_a_shared_producer() {
+    check(
+        "let $a := parse-xml('<a/>') return (for $i in 1 to 2 return $a)[1] is $a",
+        &["true"],
+    );
+    check(
+        "let $a := parse-xml('<a/>'), $b := $a return $b is $b,
+           let $a := parse-xml('<b/>') return function($x){$x is $x}($a),
+           let $a := parse-xml('<c/>'), $f := function(){$a} return $f() is $f()",
+        &["true", "true", "true"],
+    );
+}
+
+#[test]
+fn single_syntactic_read_in_a_loop_still_replays() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let mut ctx = DynamicContext::default();
+    ctx.set_trace_handler(|_, _| {
+        READS.fetch_add(1, Ordering::SeqCst);
+    });
+    let q = Query::xpath(
+        "let $v := (trace(1,'a'),trace(2,'b')) return
+        sum(for $i in 1 to 5 return sum($v))",
+    )
+    .unwrap();
+    assert_eq!(q.evaluate(&ctx).unwrap()[0].string_value(), "15");
+    assert_eq!(READS.load(Ordering::SeqCst), 2);
+    check(
+        "sum([(),[(),(2,3)],4]),min([(),[3,2]]),[[],[1,2]] > [(),1]",
+        &["9", "2", "true"],
+    );
+}

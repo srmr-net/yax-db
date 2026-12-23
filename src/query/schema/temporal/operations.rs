@@ -45,17 +45,17 @@ fn fraction_digits(n: Decimal) -> String {
 
 // Accumulate signed months directly so a long aggregate does not need to
 // serialize and parse a fresh duration for every intermediate result.
-pub(in crate::query) fn sum_months(values: &[Atomic]) -> Cast<Atomic> {
-    let total = values.iter().try_fold(0i64, |sum, value| {
-        let Atomic::Schema(v) = value else {
-            return Err(FORG0006);
-        };
-        if kind(v) != YM {
-            return Err(FORG0006);
-        }
-        let months = magnitude(v)?.to_i64().ok_or(FODT0002)?;
-        sum.checked_add(months).ok_or(FODT0002)
-    })?;
+pub(in crate::query) fn add_months(sum: i64, value: &Atomic) -> Cast<i64> {
+    let Atomic::Schema(v) = value else {
+        return Err(FORG0006);
+    };
+    if kind(v) != YM {
+        return Err(FORG0006);
+    }
+    let months = magnitude(v)?.to_i64().ok_or(FODT0002)?;
+    sum.checked_add(months).ok_or(FODT0002)
+}
+pub(in crate::query) fn month_total(total: i64) -> Cast<Atomic> {
     duration_value(YM, total.into())
 }
 

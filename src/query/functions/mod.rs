@@ -8,6 +8,7 @@ mod higher_order;
 mod library;
 mod nodes;
 mod numbers;
+pub(super) use numbers::Aggregate;
 mod patterns;
 mod picture;
 pub(super) mod signatures;
@@ -227,16 +228,15 @@ fn call<'a>(
             return Ok(input);
         }
         "sum" | "avg" | "min" | "max" => {
-            return Ok(numbers::aggregate(
-                name,
-                &collections::expand(&input),
-                &args,
-                ctx,
-                default,
-            )?
-            .map(Item::Atomic)
-            .into_iter()
-            .collect());
+            let mut aggregate = Aggregate::new(name, &args, ctx, default)?;
+            for item in collections::expand(&input).iter() {
+                aggregate.push(item)?;
+            }
+            return Ok(aggregate
+                .finish(&args)?
+                .map(Item::Atomic)
+                .into_iter()
+                .collect());
         }
         "abs" | "round" | "round-half-to-even" | "ceiling" | "floor" | "number" => {
             return Ok(numbers::scalar(name, &input, &args)?

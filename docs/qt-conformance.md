@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,427 | 20,935 |
+| Passed | 20,427 | 20,939 |
 | Compilation rejected | 106 | 110 |
 | Unverified or skipped | 1,927 | 2,162 |
-| Unsupported during evaluation | 14 | 18 |
+| Unsupported during evaluation | 14 | 14 |
 | Explicit mismatches | 6 | 7 |
-| Passes / in scope | 90.87% | 90.11% |
+| Passes / in scope | 90.87% | 90.13% |
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -123,6 +123,11 @@ and 16 QT4 passes. Both directions of `fold-*-022` and `fold-*-023`
 now pass over 100 million integers. The evaluator checks lexical scope
 before pulling the first item, so short-circuiting cannot hide an
 unbound variable.
+
+Streaming aggregates and general comparisons added four QT4 passes.
+`RangeExpr-408i`, `RangeExpr-408j`, `RangeExpr-410i` and `RangeExpr-410j`
+compare scalar integers with reversed ranges of 100 billion items.
+The evaluator uses the endpoints directly.
 
 ## 1. Populate the pinned suites
 

@@ -59,8 +59,8 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   to read either representation, including derived integer types.
   For example, `9223372036854775807 + 1` returns the integer `9223372036854775808`.
 - [Lazy sequences](#lazy-sequences) support ranges beyond one million items.
-  General comparisons between a signed integer literal and a literal
-  range use the endpoints directly. Expression nesting is limited to 64 levels.
+  General comparisons of integer ranges and singleton integers can use
+  endpoints directly, including reversed ranges. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
   XML constructors, full FLWOR and function declarations
   remain outside this subset.
@@ -427,6 +427,17 @@ requesting the error. `Query::evaluate` still returns a vector.
   built-ins can pull arguments incrementally. Typed `*` and `+` conversions
   run item by item. Singleton contracts check for a second converted item.
   Unused untyped arguments can remain unevaluated.
+- `sum`, `avg`, `min` and `max` reduce computed inputs one item at a time.
+  Numeric reductions retain floating-point totals or extrema alongside
+  exact values so late type promotion can account for earlier inputs.
+- General comparisons stop at the first matching pair. Comparing a scalar
+  with a stream uses constant extra space. For two computed streams the
+  evaluator retains both prefixes until one input ends. Memory scales with
+  the shorter input and the worst case still compares every pair.
+- A binding that the evaluator proves can be read at most once bypasses
+  the replay cache. A single reference in a loop body, predicate or escaping
+  closure may run repeatedly and therefore keeps replay available.
+  See the [streaming benchmarks](benchmarks.md#streaming-query-execution).
 - Collecting a lazy stream into a vector is limited to one million items.
   Sorting, path normalization, reversing a general stream, fold accumulators
   and built-ins that require complete inputs still buffer values. Expressions

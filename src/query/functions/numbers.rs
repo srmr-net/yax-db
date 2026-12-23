@@ -112,40 +112,68 @@ pub(super) fn scalar(
 
 const INVALID: Fault = (FORG0006, "incompatible aggregate values");
 
-pub(super) fn aggregate(
-    name: &str,
-    items: &[Item<'_>],
-    args: &[Sequence<'_>],
-    ctx: &DynamicContext<'_>,
-    default: &Collation,
-) -> Result<Option<Atomic>> {
-    let tz = ctx.implicit_timezone;
-    let select = matches!(name, "min" | "max");
-    let collation = if select {
-        resolve_collation(args.first(), default, ctx)?
-    } else {
-        Collation::Codepoint
-    };
-    if items.is_empty() {
-        return match (name, args.first()) {
-            ("sum", Some(z)) => single(z),
-            ("sum", None) => Ok(Some(Atomic::Integer(0))),
-            _ => Ok(None),
+// The final numeric type depends on every item. Keep floating candidates
+// alongside the exact reduction so a late double can promote earlier inputs
+// individually, even if the intermediate decimal sum overflowed.
+pub(in crate::query) struct Aggregate<'n> {
+    name: &'n str,
+    tz: i16,
+    collation: Collation,
+    count: u64,
+    exact: Result<Option<Atomic>>,
+    floats: Option<(f64, f64)>,
+    promotion: u8,
+    all_uri: bool,
+    months: Option<i64>,
+}
+
+impl<'n> Aggregate<'n> {
+    pub(in crate::query) fn new(
+        name: &'n str,
+        args: &[Sequence<'_>],
+        ctx: &DynamicContext<'_>,
+        default: &Collation,
+    ) -> Result<Self> {
+        let collation = if matches!(name, "min" | "max") {
+            resolve_collation(args.first(), default, ctx)?
+        } else {
+            Collation::Codepoint
         };
+        Ok(Self {
+            name,
+            tz: ctx.implicit_timezone,
+            collation,
+            count: 0,
+            exact: Ok(None),
+            floats: None,
+            promotion: 0,
+            all_uri: true,
+            months: None,
+        })
     }
-    let mut values = Vec::with_capacity(items.len());
-    let mut promotion = 0;
-    let mut all_uri = true;
-    for item in items {
-        let a = atomize(item)?;
-        all_uri &= a.type_name() == "anyURI";
-        let float = a.type_name() == "float";
-        let a = match a {
-            v @ Atomic::UntypedAtomic(_) => numeric(v)?,
-            v => v,
-        };
-        promotion = promotion.max(match a.primitive() {
-            Atomic::Double(_) if float => 2,
+
+    pub(in crate::query) fn push(&mut self, item: &Item<'_>) -> Result<()> {
+        let select = matches!(self.name, "min" | "max");
+        let mut a = atomize(item)?;
+        if matches!(a, Atomic::UntypedAtomic(_)) {
+            a = numeric(a)?;
+        }
+        if !select && a.type_name() == "yearMonthDuration" {
+            if self.count > 0 && self.months.is_none() {
+                return Err(INVALID);
+            }
+            self.months = Some(
+                schema::temporal::add_months(self.months.unwrap_or(0), &a)
+                    .map_err(|code| (code, "invalid year-month duration sum"))?,
+            );
+            self.count += 1;
+            return Ok(());
+        }
+        if self.months.is_some() {
+            return Err(INVALID);
+        }
+        let rank = match a.primitive() {
+            Atomic::Double(_) if a.type_name() == "float" => 2,
             Atomic::Double(_) => 3,
             Atomic::Decimal(_) => 1,
             Atomic::Integer(_) | Atomic::BigInteger(_) => 0,
@@ -166,65 +194,106 @@ pub(super) fn aggregate(
                 0
             }
             _ => return Err(INVALID),
-        });
-        values.push(a);
-    }
-    if name == "sum" && values.len() == 1 {
-        return Ok(values.pop());
-    }
-    if !select && values[0].type_name() == "yearMonthDuration" {
-        let total = schema::temporal::sum_months(&values)
-            .map_err(|code| (code, "invalid year-month duration sum"))?;
-        return if name == "avg" {
-            operators::arithmetic("div", total, Atomic::Integer(items.len() as i64), tz).map(Some)
-        } else {
-            Ok(Some(total))
         };
-    }
-    let mut acc: Option<Atomic> = None;
-    for mut v in values {
-        if !select
-            || promotion >= 2
-            || (promotion == 1
-                && matches!(v.primitive(), Atomic::Integer(_) | Atomic::BigInteger(_)))
-            || (v.type_name() == "anyURI" && !all_uri)
-        {
-            v = v.into_primitive();
+        let numeric = matches!(
+            a.primitive(),
+            Atomic::Integer(_) | Atomic::BigInteger(_) | Atomic::Decimal(_) | Atomic::Double(_)
+        );
+        if self.count != 0 && self.floats.is_some() != numeric {
+            return Err(INVALID);
         }
-        if promotion >= 2 {
-            let n = double(&v).map_err(|_| INVALID)?;
-            v = Atomic::Double(if promotion == 2 { n as f32 as f64 } else { n });
-        } else if promotion == 1
-            && let Some(i) = v.as_integer()
-        {
-            v = Atomic::Decimal(integer::decimal(&i).ok_or(MATH)?)
-        }
-        let Some(prev) = acc else {
-            acc = Some(v);
-            continue;
-        };
-        let aggregate_error = |e: Fault| if e.0 == XPTY0004 { INVALID } else { e };
-        acc = Some(if select {
-            let op = if name == "min" { "lt" } else { "gt" };
-            let better = operators::compare(op, v.clone(), prev.clone(), false, tz, &collation)
-                .map_err(aggregate_error)?;
-            if better || matches!(v,Atomic::Double(n) if n.is_nan()) {
-                v
-            } else {
-                prev
+        self.count += 1;
+        self.all_uri &= a.type_name() == "anyURI";
+        self.promotion = self.promotion.max(rank);
+        if numeric {
+            let d = double(a.primitive())?;
+            let f = d as f32 as f64;
+            let reduce = |prev: f64, v: f64| match self.name {
+                "min" => {
+                    if v.is_nan() || v < prev {
+                        v
+                    } else {
+                        prev
+                    }
+                }
+                "max" => {
+                    if v.is_nan() || v > prev {
+                        v
+                    } else {
+                        prev
+                    }
+                }
+                _ => prev + v,
+            };
+            self.floats = Some(match self.floats {
+                Some((x, y)) => (reduce(x, f), reduce(y, d)),
+                None => (f, d),
+            });
+            if self.promotion >= 2 {
+                return Ok(());
             }
+        }
+        let Ok(previous) = &mut self.exact else {
+            return Ok(());
+        };
+        let Some(prev) = previous.take() else {
+            *previous = Some(a);
+            return Ok(());
+        };
+        let combined = if select {
+            let op = if self.name == "min" { "lt" } else { "gt" };
+            operators::compare(op, a.clone(), prev.clone(), false, self.tz, &self.collation)
+                .map(|better| if better { a } else { prev })
         } else {
-            operators::arithmetic("+", prev, v, tz).map_err(aggregate_error)?
-        });
+            operators::arithmetic("+", prev, a, self.tz)
+        };
+        match combined {
+            Ok(v) => self.exact = Ok(Some(v)),
+            Err(e) if numeric && e == MATH => self.exact = Err(e),
+            Err((XPTY0004, _)) => return Err(INVALID),
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
-    let mut result = acc.unwrap();
-    if name == "avg" {
-        result = operators::arithmetic("div", result, Atomic::Integer(items.len() as i64), tz)?
+
+    pub(in crate::query) fn finish(self, args: &[Sequence<'_>]) -> Result<Option<Atomic>> {
+        if self.count == 0 {
+            return match (self.name, args.first()) {
+                ("sum", Some(z)) => single(z),
+                ("sum", None) => Ok(Some(Atomic::Integer(0))),
+                _ => Ok(None),
+            };
+        }
+        let mut result = if let Some(months) = self.months {
+            schema::temporal::month_total(months)
+                .map_err(|code| (code, "invalid year-month duration sum"))?
+        } else if self.promotion >= 2 {
+            let (f, d) = self.floats.unwrap();
+            Atomic::Double(if self.promotion == 2 { f } else { d })
+        } else {
+            self.exact?.unwrap()
+        };
+        if self.promotion == 1
+            && let Some(i) = result.as_integer()
+        {
+            result = Atomic::Decimal(integer::decimal(&i).ok_or(MATH)?);
+        }
+        if result.type_name() == "anyURI" && !self.all_uri {
+            result = result.into_primitive();
+        }
+        if self.name == "avg" {
+            result = operators::arithmetic(
+                "div",
+                result,
+                Atomic::from_integer(self.count.into()),
+                self.tz,
+            )?;
+        }
+        if self.promotion == 2 {
+            return Ok(schema::construct("float", result, &HashMap::new())
+                .map_err(|_| TYPE)?
+                .pop());
+        }
+        Ok(Some(result))
     }
-    if promotion == 2 {
-        return Ok(schema::construct("float", result, &HashMap::new())
-            .map_err(|_| TYPE)?
-            .pop());
-    }
-    Ok(Some(result))
 }

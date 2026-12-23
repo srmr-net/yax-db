@@ -3,7 +3,9 @@ use super::*;
 mod ietf;
 mod operations;
 use chrono::{Datelike, NaiveDate};
-pub(in crate::query) use operations::{Calendar, arithmetic, compare, component, sum_months};
+pub(in crate::query) use operations::{
+    Calendar, add_months, arithmetic, compare, component, month_total,
+};
 
 fn digits(s: &str) -> Cast<u32> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
