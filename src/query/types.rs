@@ -2,7 +2,7 @@
 use super::*;
 use parser::Test;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Operator {
     Instance(SequenceType),
     Treat(SequenceType),
@@ -190,7 +190,7 @@ impl SequenceType {
     }
 }
 
-fn subtype(mut actual: &str, target: &str) -> bool {
+pub(super) fn subtype(mut actual: &str, target: &str) -> bool {
     if target == "anyAtomicType" {
         return true;
     }

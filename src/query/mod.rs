@@ -149,7 +149,7 @@ impl std::fmt::Display for ErrorCode {
         write!(f, "{self:?}")
     }
 }
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("{} at {line}:{column}: {message}", self.code_name())]
 pub struct Error {
     pub error_name: Option<QName>,
@@ -633,28 +633,7 @@ impl Query {
                     ctx,
                 ))]);
             }
-            Kind::Invoke(target, args) => {
-                let target = self.eval(target, ctx, locals)?;
-                let [Item::Function(function)] = target.as_slice() else {
-                    return Err(error(XPTY0004, "expected exactly one function item"));
-                };
-                if function.arity() != args.len() {
-                    return Err(error(XPTY0004, "wrong dynamic function arity"));
-                }
-                let values = args
-                    .iter()
-                    .map(|arg| arg.as_ref().map(|e| self.eval(e, ctx, locals)).transpose())
-                    .collect::<Result<Vec<_>, _>>()?;
-                if values.iter().any(Option::is_none) {
-                    return Ok(vec![Item::Function(function.partial(values))]);
-                }
-                return function.invoke_checked(
-                    values.into_iter().flatten().collect(),
-                    ctx.call_depth,
-                    &self.source,
-                    expr.offset,
-                );
-            }
+            Kind::Invoke(..) => return self.stream(expr, ctx, locals)?.materialize(self, expr),
             Kind::Call(name, args) => {
                 if lazy::handles(name) {
                     return self.stream(expr, ctx, locals)?.materialize(self, expr);

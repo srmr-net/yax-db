@@ -4,19 +4,19 @@ use super::{
 };
 use crate::import::ncname;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Expr {
     pub offset: usize,
     pub kind: Kind,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Inline {
     pub params: Vec<(QName, Option<types::SequenceType>)>,
     pub result: Option<types::SequenceType>,
     pub body: Expr,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Kind {
     Literal(Atomic),
     Context,
@@ -45,7 +45,7 @@ pub(super) enum Kind {
     Binary(String, Box<Expr>, Box<Expr>),
     Unary(bool, Box<Expr>),
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) enum Start {
     Root,
     Focus,
@@ -81,7 +81,7 @@ pub(super) enum Test {
         local: Option<String>,
     },
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Step {
     pub deep: bool,
     pub axis: Axis,

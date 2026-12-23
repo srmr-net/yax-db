@@ -118,8 +118,9 @@ Duplicate parameters raise `XQST0039`. Nested inline calls and coercion wrappers
 64 levels. Closures share the compiled query and captured sequences, so
 holding a closure can keep its bindings alive.
 
-Use `?` for each argument to supply later. Fixed expressions run once when
-the partial function is created. Each placeholder accepts one sequence,
+Use `?` for each argument to supply later. Fixed expressions start when
+the partial function is created and keep its original focus. Calls share
+the items pulled so far. Each placeholder accepts one sequence,
 in left-to-right order. For example, `concat(?, '-', ?)('a', 'b')` returns
 `a-b`. The same syntax works on a variable or another dynamic call.
 
@@ -418,12 +419,28 @@ requesting the error. `Query::evaluate` still returns a vector.
 - Comma expressions, `for`, simple maps, filters and direct higher-order
   calls can produce results incrementally. Quantifiers, `exists` and
   `empty` stop as soon as the answer is known.
+- A `let` binding captures its defining focus and variables. Evaluation
+  starts on first use. Independent readers share the same producer, so
+  repeated reads preserve node identity, trace effects and terminal errors.
+  Closures can keep the binding alive after the original query returns.
+- Inline functions, partial applications and references to streaming
+  built-ins can pull arguments incrementally. Typed `*` and `+` conversions
+  run item by item. Singleton contracts check for a second converted item.
+  Unused untyped arguments can remain unevaluated.
 - Collecting a lazy stream into a vector is limited to one million items.
-  Non-range `let` values, path normalization, sorting, dynamic function
-  arguments and reversing a general stream still require buffering.
-  Expressions that may inspect `last()` need a known focus size and can
-  also force buffering. Fold accumulators and individual callback results
-  are materialized.
+  Sorting, path normalization, reversing a general stream, fold accumulators
+  and built-ins that require complete inputs still buffer values. Expressions
+  that may inspect `last()` can also require buffering. While a binding can
+  be reread, its replay cache grows with the consumed prefix. Ranges retain
+  only their endpoints and direction.
+
+This query returns `2, 6, 2`. It generates only the first three doubled
+values and reuses the first.
+
+```xpath
+let $values := (for $i in 1 to 100000000 return $i * 2)
+return (head#1($values), $values[3], head($values))
+```
 
 ### Native execution
 

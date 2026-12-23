@@ -106,9 +106,9 @@ fn insert_unique<'a>(
     Ok(true)
 }
 
-pub(super) fn deep_equal(
-    left: &[Item<'_>],
-    right: &[Item<'_>],
+pub(super) fn deep_equal<'a>(
+    left: &[Item<'a>],
+    right: &[Item<'a>],
     collation: &Collation,
     tz: i16,
 ) -> Result<bool> {

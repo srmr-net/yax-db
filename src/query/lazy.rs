@@ -6,16 +6,8 @@ use num_traits::{FromPrimitive, ToPrimitive};
 const LIMIT: usize = 1_000_000;
 type StepResult<'a> = Result<Item<'a>, Error>;
 
-#[derive(Debug, Clone)]
-pub(super) enum Stored<'a> {
-    Items(Arc<Sequence<'a>>),
-    Range(Range),
-}
-impl<'a> Stored<'a> {
-    pub(super) fn items(items: Sequence<'a>) -> Self {
-        Self::Items(Arc::new(items))
-    }
-}
+mod binding;
+pub(super) use binding::Stored;
 
 #[derive(Debug, Clone)]
 pub(super) struct Range {
@@ -24,6 +16,9 @@ pub(super) struct Range {
     descending: bool,
 }
 impl Range {
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == BigInt::ZERO
+    }
     fn advance(&mut self, n: &BigInt) {
         if self.descending {
             self.first -= n;
@@ -46,13 +41,13 @@ impl Range {
     }
 }
 
-pub(super) enum Stream<'q, 'a> {
+pub(super) enum Stream<'a> {
     Range(Range),
     Items(std::vec::IntoIter<Item<'a>>),
-    Pull(Box<dyn Iterator<Item = StepResult<'a>> + 'q>),
+    Pull(Box<dyn Iterator<Item = StepResult<'a>> + Send + 'a>),
 }
 
-impl<'a> Iterator for Stream<'_, 'a> {
+impl<'a> Iterator for Stream<'a> {
     type Item = StepResult<'a>;
     fn next(&mut self) -> Option<Self::Item> {
         match self {
@@ -77,14 +72,14 @@ impl<'a> Iterator for Stream<'_, 'a> {
     }
 }
 
-impl<'q, 'a: 'q> Stream<'q, 'a> {
-    fn items(v: Sequence<'a>) -> Self {
+impl<'a> Stream<'a> {
+    pub(super) fn items(v: Sequence<'a>) -> Self {
         Self::Items(v.into_iter())
     }
-    fn pull(it: impl Iterator<Item = StepResult<'a>> + 'q) -> Self {
+    pub(super) fn pull(it: impl Iterator<Item = StepResult<'a>> + Send + 'a) -> Self {
         Self::Pull(Box::new(it))
     }
-    fn deferred(result: Result<Self, Error>) -> Self {
+    pub(super) fn deferred(result: Result<Self, Error>) -> Self {
         result.unwrap_or_else(|e| Self::pull(std::iter::once(Err(e))))
     }
     fn len_known(&self) -> Option<BigInt> {
@@ -95,13 +90,16 @@ impl<'q, 'a: 'q> Stream<'q, 'a> {
         }
     }
     pub(super) fn materialize(self, q: &Query, e: &Expr) -> Result<Sequence<'a>, Error> {
+        self.collect_at(&q.source, e.offset)
+    }
+    pub(super) fn collect_at(self, source: &str, offset: usize) -> Result<Sequence<'a>, Error> {
         if let Self::Items(v) = self {
             return Ok(v.collect());
         }
         let limit = || {
             Error::new(
-                &q.source,
-                e.offset,
+                source,
+                offset,
                 Unsupported,
                 "materialized sequence exceeds one million items",
             )
@@ -146,12 +144,12 @@ impl<'q, 'a: 'q> Stream<'q, 'a> {
         Ok((Self::items(v), len))
     }
 
-    fn reverse(self, q: &Query, e: &Expr) -> Result<Self, Error> {
+    fn reverse(self, q: &Query, offset: usize) -> Result<Self, Error> {
         if let Self::Range(mut r) = self {
             r.reverse();
             return Ok(Self::Range(r));
         }
-        let mut v = self.materialize(q, e)?;
+        let mut v = self.collect_at(&q.source, offset)?;
         v.reverse();
         Ok(Self::items(v))
     }
@@ -252,23 +250,18 @@ impl Query {
         expr: &'q Expr,
         ctx: &DynamicContext<'a>,
         locals: &mut Locals<'q, 'a>,
-    ) -> Result<Stream<'q, 'a>, Error> {
+    ) -> Result<Stream<'a>, Error> {
         let error = |code, msg| Error::new(&self.source, expr.offset, code, msg);
         let fault = |(c, m)| error(c, m);
         match &expr.kind {
-            Kind::Variable(name) => {
-                match locals
-                    .iter()
-                    .rev()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, v)| v)
-                    .or_else(|| ctx.variables.get(name))
-                    .ok_or_else(|| error(XPST0008, "unbound variable"))?
-                {
-                    Stored::Items(v) => Ok(Stream::items(v.as_ref().clone())),
-                    Stored::Range(r) => Ok(Stream::Range(r.clone())),
-                }
-            }
+            Kind::Variable(name) => locals
+                .iter()
+                .rev()
+                .find(|(key, _)| *key == name)
+                .map(|(_, v)| v)
+                .or_else(|| ctx.variables.get(name))
+                .ok_or_else(|| error(XPST0008, "unbound variable"))?
+                .open(),
             Kind::Binary(op, l, r) if op == "to" => {
                 let a = self.eval(l, ctx, locals)?;
                 let b = self.eval(r, ctx, locals)?;
@@ -296,9 +289,9 @@ impl Query {
             }
             Kind::Sequence(v) if v.len() == 1 => self.stream(&v[0], ctx, locals),
             Kind::Sequence(v) => {
-                let (ctx, mut scope) = (ctx.clone(), locals.clone());
-                Ok(Stream::pull(v.iter().flat_map(move |e| {
-                    Stream::deferred(self.stream(e, &ctx, &mut scope))
+                let (ctx, q) = (ctx.capture(locals), self.clone());
+                Ok(Stream::pull(v.clone().into_iter().flat_map(move |e| {
+                    Stream::deferred(q.stream(&e, &ctx, &mut vec![]))
                 })))
             }
             Kind::If {
@@ -316,10 +309,7 @@ impl Query {
                 self.stream(if test { then_branch } else { else_branch }, ctx, locals)
             }
             Kind::Let(name, value, body) => {
-                let stored = match self.stream(value, ctx, locals)? {
-                    Stream::Range(r) => Stored::Range(r),
-                    other => Stored::items(other.materialize(self, value)?),
-                };
+                let stored = Stored::defer(self, value, ctx, locals);
                 locals.push((name, stored));
                 let output = self.stream(body, ctx, locals);
                 locals.pop();
@@ -327,13 +317,11 @@ impl Query {
             }
             Kind::For(name, input, body) => {
                 let input = self.stream(input, ctx, locals)?;
-                let (ctx, mut scope) = (ctx.clone(), locals.clone());
+                let (ctx, q) = (ctx.capture(locals), self.clone());
+                let (name, body) = (name.clone(), body.clone());
                 Ok(Stream::pull(input.flat_map(move |item| {
                     Stream::deferred(item.and_then(|item| {
-                        scope.push((name, Stored::items(vec![item])));
-                        let out = self.stream(body, &ctx, &mut scope);
-                        scope.pop();
-                        out
+                        q.stream(&body, &ctx, &mut vec![(&name, Stored::items(vec![item]))])
                     }))
                 })))
             }
@@ -341,12 +329,12 @@ impl Query {
                 let (items, size) = self
                     .stream(input, ctx, locals)?
                     .with_focus_size(self, input, body)?;
-                let (mut ctx, mut scope) = (ctx.clone(), locals.clone());
+                let (mut ctx, q, body) = (ctx.capture(locals), self.clone(), body.clone());
                 Ok(Stream::pull(items.enumerate().flat_map(
                     move |(i, item)| {
                         Stream::deferred(item.and_then(|item| {
                             ctx.focus = Some((item, i + 1, size));
-                            self.stream(body, &ctx, &mut scope)
+                            q.stream(&body, &ctx, &mut vec![])
                         }))
                     },
                 )))
@@ -372,20 +360,52 @@ impl Query {
                         continue;
                     }
                     let (source, size) = items.with_focus_size(self, input, pred)?;
-                    let (mut ctx, mut scope) = (ctx.clone(), locals.clone());
+                    let (mut ctx, q, pred) = (ctx.capture(locals), self.clone(), pred.clone());
                     items = Stream::pull(source.enumerate().filter_map(move |(i, item)| {
                         item.and_then(|item| {
                             ctx.focus = Some((item.clone(), i + 1, size));
-                            let result = self.eval(pred, &ctx, &mut scope)?;
-                            Ok(self.predicate(&result, pred, i)?.then_some(item))
+                            let result = q.eval(&pred, &ctx, &mut vec![])?;
+                            Ok(q.predicate(&result, &pred, i)?.then_some(item))
                         })
                         .transpose()
                     }));
                 }
                 Ok(items)
             }
+            Kind::Invoke(target, args) => {
+                let target = self.eval(target, ctx, locals)?;
+                let [Item::Function(f)] = target.as_slice() else {
+                    return Err(error(XPTY0004, "expected exactly one function item"));
+                };
+                if f.arity() != args.len() {
+                    return Err(error(XPTY0004, "wrong dynamic function arity"));
+                }
+                if args.iter().any(Option::is_none) {
+                    // Start fixed expressions in the partial application's focus.
+                    // Their tails remain demand-driven across later calls.
+                    let fixed = args
+                        .iter()
+                        .map(|arg| {
+                            arg.as_ref()
+                                .map(|e| self.stream(e, ctx, locals).map(Stored::from_stream))
+                                .transpose()
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return Ok(Stream::items(vec![Item::Function(f.partial(self, fixed))]));
+                }
+                let values = args
+                    .iter()
+                    .flatten()
+                    .map(|e| Stored::defer(self, e, ctx, locals))
+                    .collect();
+                f.invoke_stream(values, ctx.call_depth, self, expr.offset)
+            }
             Kind::Call(name, args) if handles(name) => {
-                self.stream_call(name, args, expr, ctx, locals)
+                let inputs = args
+                    .iter()
+                    .map(|a| self.stream(a, ctx, locals))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.stream_call(name, inputs, expr.offset, ctx, args.last())
             }
             _ => self.eval(expr, ctx, locals).map(Stream::items),
         }
@@ -393,28 +413,30 @@ impl Query {
 }
 
 impl Query {
-    fn stream_call<'q, 'a: 'q>(
-        &'q self,
-        name: &'q str,
-        args: &'q [Expr],
-        expr: &Expr,
+    pub(super) fn stream_call<'a>(
+        &self,
+        name: &str,
+        args: Vec<Stream<'a>>,
+        offset: usize,
         ctx: &DynamicContext<'a>,
-        locals: &mut Locals<'q, 'a>,
-    ) -> Result<Stream<'q, 'a>, Error> {
-        let mut input = self.stream(&args[0], ctx, locals)?;
-        let fault = |(code, msg)| Error::new(&self.source, expr.offset, code, msg);
+        callback: Option<&Expr>,
+    ) -> Result<Stream<'a>, Error> {
+        let arity = args.len();
+        let mut args = args.into_iter();
+        let mut input = args.next().unwrap();
+        let fault = |(code, msg)| Error::new(&self.source, offset, code, msg);
         let single = |v| Ok(Stream::items(vec![Item::Atomic(v)]));
         match name {
             "head" => return Ok(input.slice(0.into(), Some(1.into()))),
             "tail" => return Ok(input.slice(1.into(), None)),
-            "reverse" => return input.reverse(self, expr),
+            "reverse" => return input.reverse(self, offset),
             "exists" | "empty" => {
                 return single(Atomic::Boolean(
                     input.next().transpose()?.is_none() == (name == "empty"),
                 ));
             }
             "sum" | "avg" | "min" | "max" => {
-                if args.len() == 1
+                if arity == 1
                     && let Stream::Range(r) = &input
                     && r.len != BigInt::ZERO
                 {
@@ -438,9 +460,9 @@ impl Query {
                     };
                     return single(value);
                 }
-                let mut values = vec![input.materialize(self, &args[0])?];
-                for arg in &args[1..] {
-                    values.push(self.eval(arg, ctx, locals)?);
+                let mut values = vec![input.collect_at(&self.source, offset)?];
+                for arg in args {
+                    values.push(arg.collect_at(&self.source, offset)?);
                 }
                 return functions::invoke(
                     name,
@@ -449,7 +471,7 @@ impl Query {
                     &self.collation,
                     &self.namespaces,
                     &self.source,
-                    expr.offset,
+                    offset,
                 )
                 .map(Stream::items);
             }
@@ -462,9 +484,8 @@ impl Query {
                 return single(Atomic::from_integer(count));
             }
             "subsequence" => {
-                let params = args[1..]
-                    .iter()
-                    .map(|a| self.eval(a, ctx, locals))
+                let params = args
+                    .map(|a| a.collect_at(&self.source, offset))
                     .collect::<Result<Vec<_>, _>>()?;
                 let (start, end) = functions::window(&params).map_err(fault)?;
                 if start.is_nan() || end.is_nan() || end <= start.max(1.) {
@@ -477,20 +498,20 @@ impl Query {
             _ => {}
         }
         let mut second = if name == "for-each-pair" {
-            Some(self.stream(&args[1], ctx, locals)?)
+            args.next()
         } else {
             None
         };
         let fold = matches!(name, "fold-left" | "fold-right");
         let mut acc = if fold {
-            self.eval(&args[1], ctx, locals)?
+            args.next().unwrap().collect_at(&self.source, offset)?
         } else {
             vec![]
         };
-        let callback = args.last().unwrap();
-        let signature = functions::signatures::builtin(name, args.len());
+
+        let signature = functions::signatures::builtin(name, arity);
         let mut converted = types::convert(
-            self.eval(callback, ctx, locals)?,
+            args.next().unwrap().collect_at(&self.source, offset)?,
             signature.params.last(),
             &self.namespaces,
         )
@@ -498,11 +519,20 @@ impl Query {
         let Some(Item::Function(f)) = converted.pop() else {
             return Err(fault(operators::TYPE));
         };
-        let (depth, offset) = (ctx.call_depth, expr.offset);
-        let apply = move |values| f.invoke_checked(values, depth, &self.source, offset);
+        let depth = ctx.call_depth;
+        let query = self.clone();
+        let callback_fn = f.clone();
+        let apply = move |values: Vec<Sequence<'a>>| {
+            callback_fn.invoke_stream(
+                values.into_iter().map(Stored::items).collect(),
+                depth,
+                &query,
+                offset,
+            )
+        };
         match name {
             "for-each" => Ok(Stream::pull(input.flat_map(move |item| {
-                Stream::deferred(item.and_then(|v| apply(vec![vec![v]])).map(Stream::items))
+                Stream::deferred(item.and_then(|v| apply(vec![vec![v]])))
             }))),
             "for-each-pair" => {
                 let mut right = second.take().unwrap();
@@ -516,34 +546,43 @@ impl Query {
                     Some(right.next()?.map(|b| vec![vec![a], vec![b]]))
                 });
                 Ok(Stream::pull(pairs.flat_map(move |pair| {
-                    Stream::deferred(pair.and_then(&apply).map(Stream::items))
+                    Stream::deferred(pair.and_then(&apply))
                 })))
             }
-            "filter" => Ok(Stream::pull(input.filter_map(move |item| {
-                item.and_then(|v| {
-                    let result = apply(vec![vec![v.clone()]])?;
-                    Ok(
-                        matches!(result.as_slice(), [Item::Atomic(Atomic::Boolean(true))])
-                            .then_some(v),
-                    )
-                })
-                .transpose()
-            }))),
+            "filter" => {
+                let source = self.source.clone();
+                Ok(Stream::pull(input.filter_map(move |item| {
+                    item.and_then(|v| {
+                        let result =
+                            f.invoke_checked(vec![vec![v.clone()]], depth, &source, offset)?;
+                        Ok(
+                            matches!(result.as_slice(), [Item::Atomic(Atomic::Boolean(true))])
+                                .then_some(v),
+                        )
+                    })
+                    .transpose()
+                })))
+            }
             "fold-left" | "fold-right" => {
                 let right = name == "fold-right";
                 if right {
-                    input = input.reverse(self, expr)?;
+                    input = input.reverse(self, offset)?;
                 }
                 let stop = matches!(input, Stream::Range(_))
-                    .then(|| stable_guard(callback, right))
+                    .then(|| callback.and_then(|c| stable_guard(c, right)))
                     .flatten();
                 for item in input {
                     let item = vec![item?];
-                    acc = apply(if right {
-                        vec![item, acc]
-                    } else {
-                        vec![acc, item]
-                    })?;
+                    acc = f.invoke_checked(
+                        if right {
+                            vec![item, acc]
+                        } else {
+                            vec![acc, item]
+                        },
+                        depth,
+                        &self.source,
+                        offset,
+                    )?;
                     if let Some((op, bound)) = stop
                         && let [Item::Atomic(n)] = acc.as_slice()
                         && matches!(n, Atomic::Integer(_) | Atomic::BigInteger(_))

@@ -289,7 +289,8 @@ fn lexical_bindings_share_sequences_and_shadow_in_order() {
 
 #[test]
 fn fixed_arguments_are_evaluated_at_binding_time() {
-    let error = Query::xpath("let $f := concat(error(),?) return 42")
+    check("let $f := concat(error(),?) return 42", &["42"]);
+    let error = Query::xpath("let $f := concat(error(),?) return function-arity($f)")
         .unwrap()
         .evaluate(&DynamicContext::default())
         .unwrap_err();

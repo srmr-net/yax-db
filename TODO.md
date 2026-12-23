@@ -110,7 +110,8 @@ fallback for unsupported standalone XPath expressions during migration.
 
 - [ ] Add logical and physical plans, predicate pushdown and index selection. Compare optimized results with scans.
 - [x] Add [lazy sequences](docs/query-engine.md#lazy-sequences) and a pull iterator for typed results.
-- [ ] Extend streaming to non-range bindings and dynamic function arguments.
+- [x] Extend streaming to non-range bindings and dynamic function arguments.
+- [ ] Measure replay memory and avoid caching single-use bindings. Stream general comparisons and aggregates over computed sequences.
 - [ ] Introduce compiled plan caching. Add CLI commands to explain plans and profile execution.
 - [ ] Benchmark cold and reused queries, allocations and peak memory against Xee.
 - [ ] Verify public API compatibility and conformance coverage without fallback. Move Xee to test-only use once the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria) are met.

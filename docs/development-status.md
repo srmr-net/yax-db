@@ -56,8 +56,9 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
 - Integers use `i64` with automatic promotion to `BigInt`. Decimal precision
   remains bounded. General comparisons of literal integers and literal
   ranges use endpoints. [Lazy sequences](query-engine.md#lazy-sequences)
-  stream through `Query::evaluate_iter` and direct folds. Collecting a
-  lazy stream is limited to one million items.
+  stream through `Query::evaluate_iter`, closures and dynamic calls.
+  Bindings memoize consumed items while replay remains possible.
+  Collecting a lazy stream is limited to one million items.
   Calendar operations use Chrono's date range
   and default to UTC when no implicit timezone is configured.
 - Native XQuery supports sequential `let` and simple `for` bindings.
@@ -103,8 +104,9 @@ categories and suite revisions.
 2. Extend the runner to check serialization assertions. Keep schema-dependent
    environments separate from untyped tests. Review QT4 `analyzeString-041`
    against the expected whitespace rules in the pinned catalog.
-3. Extend lazy evaluation to non-range variable bindings and dynamic
-   function arguments while preserving replay and closure semantics.
+3. Measure peak memory for replayed sequences and eliminate unnecessary
+   caching for single-use bindings. Extend streaming to general comparisons
+   and aggregates over computed sequences.
 4. Build shared XML construction for XQuery and XSLT. Start with direct
    constructors and enclosed expressions, then add FLWOR and establish
    an independent XSLT 3.0 baseline.

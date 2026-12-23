@@ -151,3 +151,118 @@ fn range_aggregates_and_focus_sensitive_pipelines() {
         &["7", "5", "10"],
     );
 }
+
+#[test]
+fn bindings_defer_replay_and_retain_focus() {
+    check(
+        "let $unused := error(), $s := (for $n in 1 to 100000000 return $n * 2)
+        return (head($s),$s[3],$s[2],head($s))",
+        &["2", "6", "4", "2"],
+    );
+    check(
+        "let $s := (parse-xml('<a/>'),error()) return head($s) is head($s)",
+        &["true"],
+    );
+    check(
+        "let $x := 7, $s := ($x, error()), $x := 3 return (head($s),$x)",
+        &["7", "3"],
+    );
+    check(
+        "let $fs := (2,3) ! (let $x := (.,position(),last(),error()) return function(){subsequence($x,1,3)}) return ($fs[2](),$fs[1]())",
+        &["3", "2", "2", "2", "1", "2"],
+    );
+}
+
+#[test]
+fn dynamic_calls_pull_only_consumed_arguments_and_results() {
+    check(
+        "function($unused){42}(error()), head#1((1,error())),
+        function($s){(head($s),head($s))}((2,error())),
+        function($s as item()*) as item()* {head($s)}((3,error())),
+        head(function($s){$s}(1 to 100000000)),
+        count#1(1 to 100000000), head(tail#1(1 to 100000000)),
+        function-lookup(xs:QName('fn:head'),1)((4,error()))",
+        &["42", "1", "2", "2", "3", "1", "100000000", "2", "4"],
+    );
+    check(
+        "let $p := subsequence((1,2,error()),?,1) return ($p(2),$p(1)),
+        head(for-each(1,function($n){$n to 100000000})),
+        head(for-each-pair(1,2,function($x,$y){($x+$y,error())}))",
+        &["2", "1", "1", "3"],
+    );
+}
+
+#[test]
+fn typed_streams_convert_incrementally_and_preserve_cardinality() {
+    check(
+        "function($v as xs:integer*){count($v)}(1 to 100000000),
+        function($v as xs:double+){head($v) instance of xs:double}((1,error())),
+        head(function() as xs:double* {(2,error())}()),
+        function($f as function(item()*) as item()*){$f((3,error()))}(head#1)",
+        &["100000000", "true", "2", "3"],
+    );
+    for source in [
+        "function($s as xs:integer+){1}(())",
+        "function($s as xs:integer){1}(1 to 100000000)",
+        "function($s as xs:integer*){$s}((1,'bad'))",
+        "function() as xs:integer+ {()}()",
+    ] {
+        assert_eq!(
+            Query::xpath(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            ErrorCode::XPTY0004
+        );
+    }
+}
+
+#[test]
+fn escaped_readers_share_values_and_terminal_errors() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let mut ctx = DynamicContext::default();
+    ctx.set_trace_handler(|_, _| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+    });
+    let items=Query::xpath("let $s := (trace(1,'first'),trace(2,'second'),error()) return function($i){subsequence($s,$i,1)}").unwrap().evaluate(&ctx).unwrap();
+    drop(ctx);
+    let Item::Function(f) = &items[0] else {
+        panic!()
+    };
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    let read = |n| f.invoke(vec![vec![Item::Atomic(yax_db::query::Atomic::Integer(n))]]);
+    for i in [2, 1, 2] {
+        assert_eq!(read(i).unwrap()[0].string_value(), i.to_string());
+    }
+    for _ in 0..2 {
+        assert_eq!(read(3).unwrap_err(), ErrorCode::FOER0000);
+    }
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn partial_function_replays_a_fixed_stream_after_the_query_is_dropped() {
+    use yax_db::query::Atomic;
+    let result = Query::xpath("subsequence((1, 2, error()), ?, 1)")
+        .unwrap()
+        .evaluate(&DynamicContext::default())
+        .unwrap();
+    let Item::Function(f) = &result[0] else {
+        panic!()
+    };
+    std::thread::scope(|scope| {
+        for n in [2, 1, 2, 1] {
+            scope.spawn(move || {
+                let position = Item::Atomic(Atomic::Integer(n));
+                assert_eq!(f.invoke(vec![vec![position.clone()]]).unwrap(), [position]);
+            });
+        }
+    });
+    assert_eq!(
+        f.invoke(vec![vec![Item::Atomic(Atomic::Integer(3))]])
+            .unwrap_err(),
+        ErrorCode::FOER0000
+    );
+}

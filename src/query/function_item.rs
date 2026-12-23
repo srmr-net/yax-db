@@ -1,5 +1,6 @@
 //! Callable XDM values own their lexical environment independently of the caller.
 use super::*;
+use lazy::Stream;
 use types::{SequenceType, Signature};
 
 #[derive(Clone)]
@@ -37,7 +38,8 @@ enum Binding<'a> {
     },
     Partial {
         target: FunctionItem<'a>,
-        arguments: Vec<Option<Sequence<'a>>>,
+        arguments: Vec<Option<Stored<'a>>>,
+        caller: Query,
         arity: usize,
     },
 }
@@ -119,10 +121,7 @@ impl<'a> FunctionItem<'a> {
     ) -> Self {
         // Inline functions have absent focus. Copy-on-write variable bindings
         // preserve lexical shadowing even after the enclosing scope exits.
-        let mut variables = ctx.variables.clone();
-        for (name, value) in locals {
-            Arc::make_mut(&mut variables).insert((*name).clone(), value.clone());
-        }
+        let variables = ctx.capture(locals).variables;
         Self(Arc::new(Binding::Closure {
             definition: definition.clone(),
             query: query.clone(),
@@ -135,7 +134,7 @@ impl<'a> FunctionItem<'a> {
         }))
     }
 
-    pub(super) fn partial(&self, arguments: Vec<Option<Sequence<'a>>>) -> Self {
+    pub(super) fn partial(&self, caller: &Query, arguments: Vec<Option<Stored<'a>>>) -> Self {
         let arity = arguments.iter().filter(|a| a.is_none()).count();
         // Compose successive applications without building a chain of calls.
         let (target, arguments) = match self.0.as_ref() {
@@ -158,6 +157,7 @@ impl<'a> FunctionItem<'a> {
         Self(Arc::new(Binding::Partial {
             target,
             arguments,
+            caller: caller.clone(),
             arity,
         }))
     }
@@ -248,6 +248,134 @@ impl<'a> FunctionItem<'a> {
         self.invoke_checked(args, 0, "", 0).map_err(|e| e.code)
     }
 
+    pub(super) fn invoke_stream(
+        &self,
+        args: Vec<Stored<'a>>,
+        depth: usize,
+        caller: &Query,
+        offset: usize,
+    ) -> Result<Stream<'a>, Error> {
+        let error = |code, msg| Error::new(&caller.source, offset, code, msg);
+        match self.0.as_ref() {
+            Binding::Partial {
+                target, arguments, ..
+            } => {
+                let mut supplied = args.into_iter();
+                let values = arguments
+                    .iter()
+                    .map(|v| v.clone().unwrap_or_else(|| supplied.next().unwrap()))
+                    .collect();
+                target.invoke_stream(values, depth, caller, offset)
+            }
+            Binding::Named {
+                name,
+                collation,
+                namespaces,
+                timezone,
+                base_uri,
+                resources,
+                clock,
+                focus,
+                ..
+            } if name.uri != XS && lazy::handles(&functions::signatures::key(name)) => {
+                let ctx = DynamicContext {
+                    focus: focus.clone(),
+                    implicit_timezone: *timezone,
+                    base_uri: base_uri.clone(),
+                    resources: resources.clone(),
+                    clock: clock.clone(),
+                    call_depth: depth,
+                    ..DynamicContext::default()
+                };
+                let mut q = caller.clone();
+                q.collation = collation.clone();
+                q.namespaces = namespaces.clone();
+                let inputs = args
+                    .into_iter()
+                    .map(|v| v.open())
+                    .collect::<Result<Vec<_>, _>>()?;
+                q.stream_call(
+                    &functions::signatures::key(name),
+                    inputs,
+                    offset,
+                    &ctx,
+                    None,
+                )
+            }
+            Binding::Coerced {
+                target,
+                signature,
+                namespaces,
+            } => {
+                if depth >= 64 {
+                    return Err(error(Unsupported, "function call nesting limit exceeded"));
+                }
+                let values = args
+                    .into_iter()
+                    .zip(&signature.params)
+                    .map(|(arg, ty)| convert_argument(arg, Some(ty), namespaces, caller, offset))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                    target.invoke_stream(values, depth + 1, caller, offset)
+                })?;
+                convert_stream(out, Some(&signature.result), namespaces, caller, offset)
+            }
+            Binding::Closure {
+                definition,
+                query,
+                variables,
+                timezone,
+                base_uri,
+                resources,
+                clock,
+                scan_only,
+            } => {
+                if depth >= 64 {
+                    return Err(error(Unsupported, "function call nesting limit exceeded"));
+                }
+                let ctx = DynamicContext {
+                    variables: variables.clone(),
+                    implicit_timezone: *timezone,
+                    base_uri: base_uri.clone(),
+                    resources: resources.clone(),
+                    clock: clock.clone(),
+                    scan_only: *scan_only,
+                    call_depth: depth + 1,
+                    ..DynamicContext::default()
+                };
+                let mut locals = Vec::with_capacity(args.len());
+                for ((name, annotation), arg) in definition.params.iter().zip(args) {
+                    let value = convert_argument(
+                        arg,
+                        annotation.as_ref(),
+                        &query.namespaces,
+                        caller,
+                        offset,
+                    )?;
+                    locals.push((name, value));
+                }
+                let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                    query.stream(&definition.body, &ctx, &mut locals)
+                })?;
+                convert_stream(
+                    out,
+                    definition.result.as_ref(),
+                    &query.namespaces,
+                    caller,
+                    offset,
+                )
+            }
+            _ => {
+                let values = args
+                    .into_iter()
+                    .map(|arg| arg.open()?.collect_at(&caller.source, offset))
+                    .collect::<Result<Vec<_>, Error>>()?;
+                self.invoke_checked(values, depth, &caller.source, offset)
+                    .map(Stream::items)
+            }
+        }
+    }
+
     pub(super) fn invoke_checked(
         &self,
         mut args: Vec<Sequence<'a>>,
@@ -322,16 +450,14 @@ impl<'a> FunctionItem<'a> {
                 types::convert(result, Some(&signature.result), namespaces)
                     .map_err(|code| error(code, "invalid coerced result"))
             }
-            Binding::Partial {
-                target, arguments, ..
-            } => {
-                let mut supplied = args.into_iter();
-                let values = arguments
-                    .iter()
-                    .map(|v| v.clone().unwrap_or_else(|| supplied.next().unwrap()))
-                    .collect();
-                target.invoke_checked(values, depth, source, offset)
-            }
+            Binding::Partial { caller, .. } => self
+                .invoke_stream(
+                    args.into_iter().map(Stored::items).collect(),
+                    depth,
+                    caller,
+                    offset,
+                )?
+                .collect_at(source, offset),
             Binding::Closure {
                 definition,
                 query,
@@ -369,4 +495,87 @@ impl<'a> FunctionItem<'a> {
             }
         }
     }
+}
+
+fn unrestricted(ty: Option<&SequenceType>) -> bool {
+    matches!(
+        ty,
+        None | Some(SequenceType::Items(
+            types::ItemType::Any,
+            types::Occurrence::Many
+        ))
+    )
+}
+
+fn convert_argument<'a>(
+    arg: Stored<'a>,
+    ty: Option<&SequenceType>,
+    ns: &Arc<HashMap<String, String>>,
+    q: &Query,
+    offset: usize,
+) -> Result<Stored<'a>, Error> {
+    if unrestricted(ty) {
+        return Ok(arg);
+    }
+    Ok(Stored::from_stream(convert_stream(
+        arg.open()?,
+        ty,
+        ns,
+        q,
+        offset,
+    )?))
+}
+
+// Convert repeated types one source item at a time. Atomization can
+// produce zero or many values per item, so check '+' after conversion.
+fn convert_stream<'a>(
+    input: Stream<'a>,
+    ty: Option<&SequenceType>,
+    ns: &Arc<HashMap<String, String>>,
+    q: &Query,
+    offset: usize,
+) -> Result<Stream<'a>, Error> {
+    use types::{ItemType, Occurrence};
+    if unrestricted(ty) {
+        return Ok(input);
+    }
+    let error = |code| Error::new(&q.source, offset, code, "function conversion failed");
+    let Some(SequenceType::Items(item, occ)) = ty else {
+        if let Some(first) = input.take(1).next() {
+            first?;
+            return Err(error(XPTY0004));
+        }
+        return Ok(Stream::items(vec![]));
+    };
+    if let Stream::Range(r) = &input
+        && matches!(occ, Occurrence::Many | Occurrence::NonEmpty)
+        && (matches!(item, ItemType::Any)
+            || matches!(item,ItemType::Atomic(n) if types::subtype("integer",n)))
+    {
+        if matches!(occ, Occurrence::NonEmpty) && r.is_empty() {
+            return Err(error(XPTY0004));
+        }
+        return Ok(input);
+    }
+    let target = SequenceType::Items(item.clone(), Occurrence::Many);
+    let (source, ns) = (q.source.clone(), ns.clone());
+    let mut values = input.flat_map(move |item| {
+        Stream::deferred(item.and_then(|v| {
+            types::convert(vec![v], Some(&target), &ns)
+                .map(Stream::items)
+                .map_err(|code| Error::new(&source, offset, code, "function conversion failed"))
+        }))
+    });
+    if matches!(occ, Occurrence::One | Occurrence::Optional) {
+        let values = values.take(2).collect::<Result<Vec<_>, _>>()?;
+        if values.len() > 1 || values.is_empty() && matches!(occ, Occurrence::One) {
+            return Err(error(XPTY0004));
+        }
+        return Ok(Stream::items(values));
+    }
+    if matches!(occ, Occurrence::NonEmpty) {
+        let first = values.next().transpose()?.ok_or_else(|| error(XPTY0004))?;
+        return Ok(Stream::pull(std::iter::once(Ok(first)).chain(values)));
+    }
+    Ok(Stream::pull(values))
 }
