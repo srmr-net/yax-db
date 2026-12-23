@@ -350,10 +350,23 @@ pub(super) fn sorted<'a>(
         };
         keyed.push((item, key));
     }
+    let order = stable_order(keyed.len(), |l, r| {
+        compare_keys(&keyed[l].1, &keyed[r].1, ctx.implicit_timezone, &col).map_err(error)
+    })?;
+    Ok(order
+        .into_iter()
+        .map(|i| std::mem::take(&mut keyed[i].0))
+        .collect())
+}
+
+pub(in crate::query) fn stable_order(
+    len: usize,
+    mut compare: impl FnMut(usize, usize) -> std::result::Result<Ordering, Error>,
+) -> std::result::Result<Vec<usize>, Error> {
     // Pairwise XPath numeric promotion can make equality non-transitive.
     // Merge bounded runs of indices instead of passing a partial order to
     // slice::sort_by. Keep the left item on ties and propagate comparison errors.
-    let mut order: Vec<_> = (0..keyed.len()).collect();
+    let mut order: Vec<_> = (0..len).collect();
     let mut scratch = order.clone();
     let mut width = 1;
     while width < order.len() {
@@ -361,11 +374,7 @@ pub(super) fn sorted<'a>(
             let (mut left, mut right) = run.split_at(width.min(run.len()));
             for dest in merged {
                 let take_left = match (left.first(), right.first()) {
-                    (Some(&l), Some(&r)) => {
-                        compare_keys(&keyed[l].1, &keyed[r].1, ctx.implicit_timezone, &col)
-                            .map_err(error)?
-                            != Ordering::Greater
-                    }
+                    (Some(&l), Some(&r)) => compare(l, r)? != Ordering::Greater,
                     _ => right.is_empty(),
                 };
                 let side = if take_left { &mut left } else { &mut right };
@@ -376,8 +385,5 @@ pub(super) fn sorted<'a>(
         std::mem::swap(&mut order, &mut scratch);
         width *= 2;
     }
-    Ok(order
-        .into_iter()
-        .map(|i| std::mem::take(&mut keyed[i].0))
-        .collect())
+    Ok(order)
 }

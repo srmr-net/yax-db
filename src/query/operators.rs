@@ -83,6 +83,8 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
                 .map(Atomic::Integer)
                 .unwrap_or_else(|| Atomic::from_integer(-BigInt::from(i))),
             Atomic::BigInteger(i) => Atomic::from_integer(-i),
+            // xs:decimal has a single zero, including when later cast to float.
+            Atomic::Decimal(n) if n.is_zero() => Atomic::Decimal(Decimal::ZERO),
             Atomic::Decimal(n) => Atomic::Decimal(-n),
             Atomic::Double(f) => Atomic::Double(-f),
             _ => unreachable!(),

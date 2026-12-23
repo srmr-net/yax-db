@@ -6,6 +6,7 @@ mod data;
 mod equality;
 mod higher_order;
 mod library;
+pub(super) use library::stable_order;
 pub(super) mod nodes;
 mod numbers;
 pub(super) use numbers::Aggregate;

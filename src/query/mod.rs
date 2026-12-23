@@ -47,6 +47,7 @@ pub enum Language {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     XQST0070,
+    XQST0032,
     XQST0033,
     XQST0049,
     XQST0055,
@@ -72,6 +73,8 @@ pub enum ErrorCode {
     XQST0039,
     XQST0038,
     XQST0068,
+    XQST0069,
+    XQST0076,
     XQST0052,
     XPST0051,
     XPST0080,
@@ -162,11 +165,10 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022
-            | XQST0085 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0038 | XQST0068
-            | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => {
-                ErrorPhase::Static
-            }
+            XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071
+            | XQST0022 | XQST0085 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069
+            | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003
+            | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -233,6 +235,8 @@ impl Default for CopyNamespaces {
 
 #[derive(Clone)]
 pub struct StaticContext {
+    constructor_prefixes: std::collections::BTreeSet<String>,
+    empty_greatest: bool,
     copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
     collation: Collation,
@@ -241,6 +245,8 @@ pub struct StaticContext {
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            constructor_prefixes: Default::default(),
+            empty_greatest: false,
             base_uri: None,
             collation: Collation::Codepoint,
             copy_namespaces: CopyNamespaces::default(),
@@ -284,7 +290,7 @@ impl StaticContext {
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
         let (expr, compiled, externals) = parser::parse(source, self, language)?;
         Ok(Query {
-            base_uri: self.base_uri.clone(),
+            base_uri: compiled.base_uri,
             expr: Arc::new(expr),
             externals: Arc::new(externals),
             collation: compiled.collation,
@@ -527,6 +533,7 @@ impl Query {
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
             Kind::Variable(_)
             | Kind::If { .. }
+            | Kind::Ordered(..)
             | Kind::For(..)
             | Kind::Let(..)
             | Kind::Sequence(_)

@@ -95,3 +95,121 @@ fn only_xquery_flwor_accepts_chains() {
     let too_deep = "let $x := 1 ".repeat(65) + "return $x";
     assert!(Query::xquery(&too_deep).is_err());
 }
+
+#[test]
+fn order_by_sorts_tuples_before_evaluating_the_return_expression() {
+    check(
+        "for $x in (2,1) let $ys := (1,3,2) for $y in $ys
+        where $x != $y order by $y descending, $x ascending
+        return ($x,$y)",
+        &["1", "3", "2", "3", "1", "2", "2", "1"],
+    );
+    check(
+        "for $x in (3,1,2) order by $x let $y := -$x
+        stable order by $x mod 2 return $y",
+        &["-2", "-1", "-3"],
+    );
+    check(
+        "for $x in (2,1) let $n := <n>{$x}</n> order by $n
+        return ($n is $n, $n)",
+        &["true", "1", "true", "2"],
+    );
+    check(
+        "for $x in (3,1,2) order by $x where $x != 2 return $x",
+        &["1", "3"],
+    );
+    check("for $x in () order by error() return error()", &[]);
+}
+
+#[test]
+fn order_by_handles_stability_collations_and_relative_uris() {
+    check(
+        r#"declare base-uri "http://www.w3.org/2005/xpath-functions/";
+        for $x in ('b','a','A','B')
+        stable order by $x collation "collation/html-ascii-case-insensitive"
+        return $x"#,
+        &["a", "A", "b", "B"],
+    );
+    check(
+        r#"declare default collation "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive";
+        for $x in ('b','a','A','B') order by $x, $x collation "http://www.w3.org/2005/xpath-functions/collation/codepoint"
+        return $x"#,
+        &["A", "a", "B", "b"],
+    );
+    check(
+        "for $x in ('c','b','a') stable order by () return $x",
+        &["c", "b", "a"],
+    );
+}
+
+#[test]
+fn order_by_empty_nan_and_numeric_promotion() {
+    check("declare default order empty greatest;
+        for $x in (3,1,2,0) order by (if ($x=0) then () else if ($x=2) then xs:double('NaN') else $x)
+        return $x", &["1","3","2","0"]);
+    check(
+        "declare default order empty greatest;
+        for $x in (3,1,2,0) order by (if ($x=0) then () else if ($x=2) then xs:float('NaN') else $x)
+        descending empty least return $x",
+        &["3", "1", "2", "0"],
+    );
+    check(
+        "for $x in (16777217,16777216,xs:float(0)) stable order by $x return $x",
+        &["0", "16777217", "16777216"],
+    );
+    check(
+        "for $x in (-0.0,1.0) order by $x return xs:double($x)",
+        &["0", "1"],
+    );
+    check(
+        "for $x in (<a>2</a>,<a>10</a>) order by $x return $x",
+        &["10", "2"],
+    );
+}
+
+#[test]
+fn order_by_rejects_bad_modifiers_collations_and_keys() {
+    use ErrorCode::*;
+    for (source, code) in [
+        ("for $x in 1 order by $x empty invalid return $x", XPST0003),
+        (
+            "for $x in () order by $x collation 'urn:missing' return $x",
+            XQST0076,
+        ),
+        (
+            "declare default order empty least; declare default order empty greatest; 1",
+            XQST0069,
+        ),
+        ("for $x in (1,2) order by ($x,1) return $x", XPTY0004),
+        ("for $x in (1,'a') order by $x return $x", XPTY0004),
+        (
+            "for $x in (1,2) order by $x, (if ($x=1) then 1 else 'b') return $x",
+            XPTY0004,
+        ),
+        ("for $x in 1 order by map{} return $x", FOTY0013),
+        (
+            "for $x in 1 to 1000000000 order by $x return $x",
+            Unsupported,
+        ),
+    ] {
+        let err = Query::xquery(source)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{source}: {err}");
+    }
+    assert!(Query::xpath("for $x in 1 order by $x return $x").is_err());
+}
+
+#[test]
+fn order_by_streams_the_sorted_return_and_keeps_focus() {
+    let query =
+        Query::xquery("for $i in (2,1) order by $i return if ($i=1) then . else error()").unwrap();
+    let doc = Document::from_xml("<root>ok</root>").unwrap();
+    let mut stream = query.evaluate_iter(&DynamicContext::document(&doc));
+    assert_eq!(stream.next().unwrap().unwrap().string_value(), "ok");
+    assert_eq!(
+        stream.next().unwrap().unwrap_err().code,
+        ErrorCode::FOER0000
+    );
+    assert!(stream.next().is_none());
+}

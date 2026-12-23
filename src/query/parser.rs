@@ -19,7 +19,7 @@ pub(super) struct Inline {
 
 #[derive(Debug, Clone)]
 pub(super) enum Computed {
-    Element(Expr, Expr),
+    Element(Expr, Expr, Vec<(String, String)>),
     Attribute(Expr, Expr),
     Pi(Expr, Expr),
     Namespace(Expr, Expr),
@@ -48,6 +48,7 @@ pub(super) enum Kind {
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     For(QName, Box<Expr>, Box<Expr>),
+    Ordered(Arc<[OrderStage]>, Arc<Expr>),
     Reference(QName, usize),
     Inline(Arc<Inline>),
     Invoke(Box<Expr>, Vec<Option<Expr>>),
@@ -135,6 +136,25 @@ fn precedence(s: &str) -> u8 {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct OrderStage {
+    pub bindings: Vec<Binding>,
+    pub keys: Vec<OrderKey>,
+}
+#[derive(Debug, Clone)]
+pub(super) enum Binding {
+    Where(Expr),
+    Let(QName, Expr),
+    For(QName, Expr),
+}
+#[derive(Debug, Clone)]
+pub(super) struct OrderKey {
+    pub expr: Expr,
+    pub descending: bool,
+    pub empty_greatest: bool,
+    pub collation: Collation,
+}
+
 pub(super) type Externals = Vec<(QName, usize)>;
 
 pub(super) fn parse(
@@ -158,11 +178,45 @@ pub(super) fn parse(
             .entry("local".into())
             .or_insert_with(|| "http://www.w3.org/2005/xquery-local-functions".into());
     }
+    let mut seen_base = false;
+    let mut seen_empty = false;
     let mut seen_copy = false;
     let mut declared = std::collections::HashSet::new();
     let mut seen_space = false;
     let mut seen_collation = false;
     while language == Language::XQuery && p.peek() == "declare" {
+        if p.next_is("default") && p.tokens.get(p.pos + 2).is_some_and(|t| t.text == "order") {
+            if seen_empty {
+                return Err(p.coded(XQST0069, "duplicate default empty order"));
+            }
+            seen_empty = true;
+            p.pos += 3;
+            if !p.take("empty") {
+                return Err(p.coded(XPST0003, "expected empty"));
+            }
+            compiled.empty_greatest = p.empty_order()?;
+            p.expect(";")?;
+            continue;
+        }
+        if p.next_is("base-uri") {
+            if seen_base {
+                return Err(p.coded(XQST0032, "duplicate base URI"));
+            }
+            seen_base = true;
+            p.pos += 2;
+            let literal = p.peek();
+            if !literal.starts_with(['\'', '"']) {
+                return Err(p.coded(XPST0003, "expected base URI"));
+            }
+            let uri = p.string_literal(literal)?;
+            let resolved = functions::resolve_uri(&uri, context.base_uri.as_deref())
+                .map_err(|(code, msg)| p.coded(code, msg))?;
+            compiled
+                .set_base_uri(&resolved)
+                .map_err(|code| p.coded(code, "invalid base URI"))?;
+            p.expect(";")?;
+            continue;
+        }
         if p.next_is("boundary-space") {
             if seen_space {
                 return Err(p.coded(XQST0068, "duplicate boundary-space declaration"));
@@ -222,7 +276,7 @@ pub(super) fn parse(
         }
         let offset = p.tokens[p.pos].start;
         let uri = p.string_literal(literal)?;
-        compiled.collation = Collation::resolve_at(&uri, context.base_uri.as_deref())
+        compiled.collation = Collation::resolve_at(&uri, compiled.base_uri.as_deref())
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
         p.expect(";")?;
     }
@@ -855,7 +909,15 @@ impl<'a, 'c> Parser<'a, 'c> {
             };
             let body = self.enclosed()?;
             match keyword {
-                "element" => Computed::Element(name, body),
+                "element" => Computed::Element(
+                    name,
+                    body,
+                    self.context
+                        .constructor_prefixes
+                        .iter()
+                        .map(|p| (p.clone(), self.context.namespaces[p].clone()))
+                        .collect(),
+                ),
                 "attribute" => Computed::Attribute(name, body),
                 "namespace" => Computed::Namespace(name, body),
                 _ => Computed::Pi(name, body),
@@ -871,26 +933,118 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(Some(Kind::Computed(Arc::new(constructor))))
     }
 
+    fn empty_order(&mut self) -> Result<bool, Error> {
+        if self.take("greatest") {
+            Ok(true)
+        } else if self.take("least") {
+            Ok(false)
+        } else {
+            Err(self.coded(XPST0003, "expected least or greatest"))
+        }
+    }
+
+    fn order_keys(&mut self) -> Result<Vec<OrderKey>, Error> {
+        // Both forms use a stable sort, which is also valid for plain order by.
+        self.take("stable");
+        if !self.take("order") || !self.take("by") {
+            return Err(self.coded(XPST0003, "expected order by"));
+        }
+        let mut keys = Vec::new();
+        loop {
+            let expr = self.single()?;
+            let descending = self.take("descending");
+            if !descending {
+                self.take("ascending");
+            }
+            let empty_greatest = if self.take("empty") {
+                self.empty_order()?
+            } else {
+                self.context.empty_greatest
+            };
+            let collation = if self.take("collation") {
+                let literal = self.peek();
+                if !literal.starts_with(['\'', '"']) {
+                    return Err(self.coded(XPST0003, "expected collation URI"));
+                }
+                let offset = self.tokens[self.pos].start;
+                let uri = self.string_literal(literal)?;
+                Collation::resolve_at(&uri, self.context.base_uri.as_deref()).map_err(|_| {
+                    Error::new(self.source, offset, XQST0076, "unknown order by collation")
+                })?
+            } else {
+                self.context.collation.clone()
+            };
+            if matches!(
+                self.peek(),
+                "ascending" | "descending" | "empty" | "collation"
+            ) {
+                return Err(self.coded(XPST0003, "unexpected order modifier"));
+            }
+            keys.push(OrderKey {
+                expr,
+                descending,
+                empty_greatest,
+                collation,
+            });
+            if !self.take(",") {
+                break;
+            }
+        }
+        Ok(keys)
+    }
+
     fn binding_expression(&mut self, first: &str) -> Result<Kind, Error> {
         let quantified = matches!(first, "every" | "some");
         let chain = self.language == Language::XQuery && !quantified;
         let outer = self.scope.len();
         let mut bindings = Vec::new();
+        let mut stages = Vec::new();
         let mut clause = first;
+        let mut depth = self.depth;
         self.pos += 1;
         loop {
-            if self.depth + bindings.len() >= 64 {
+            if depth >= 64 {
                 return Err(self.error("expression nesting limit exceeded"));
             }
+            depth += 1;
             self.expect("$")?;
             let name = self.name("")?;
+            let required = if chain && clause == "let" && self.take("as") {
+                Some(self.sequence_type()?)
+            } else {
+                None
+            };
             self.expect(if clause == "let" { ":=" } else { "in" })?;
-            // The initializer can still see an earlier binding of the same name.
-            let value = self.single()?;
+            // Initializers can see earlier bindings of the same name.
+            let mut value = self.single()?;
+            if let Some(target) = required {
+                value = Expr {
+                    offset: value.offset,
+                    kind: Kind::Type(types::Operator::Declared(target), Box::new(value)),
+                };
+            }
             self.scope.push(name.clone());
-            bindings.push((clause, name, value));
+            bindings.push(if clause == "let" {
+                Binding::Let(name, value)
+            } else {
+                Binding::For(name, value)
+            });
             if self.take(",") {
                 continue;
+            }
+            while chain && matches!(self.peek(), "where" | "stable" | "order") {
+                if self.take("where") {
+                    if depth >= 64 {
+                        return Err(self.error("expression nesting limit exceeded"));
+                    }
+                    depth += 1;
+                    bindings.push(Binding::Where(self.single()?));
+                } else {
+                    stages.push(OrderStage {
+                        bindings: std::mem::take(&mut bindings),
+                        keys: self.order_keys()?,
+                    });
+                }
             }
             if chain && matches!(self.peek(), "let" | "for") && self.next_is("$") {
                 clause = self.peek();
@@ -902,18 +1056,43 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.expect(if quantified { "satisfies" } else { "return" })?;
         let mut body = self.single()?;
         self.scope.truncate(outer);
-        // Nest in reverse so each later clause runs in the preceding tuple's scope.
-        for (clause, name, source) in bindings.into_iter().rev() {
-            let offset = source.offset;
-            let (source, body_expr) = (Box::new(source), Box::new(body));
-            let kind = match clause {
-                "let" => Kind::Let(name, source, body_expr),
-                "for" => Kind::For(name, source, body_expr),
-                _ => Kind::Quantified(clause == "every", name, source, body_expr),
+        // Keep clauses after the final sort (or the entire unsorted query) lazy.
+        for binding in bindings.into_iter().rev() {
+            let tail = Box::new(body);
+            body = match binding {
+                Binding::Let(name, source) => Expr {
+                    offset: source.offset,
+                    kind: Kind::Let(name, Box::new(source), tail),
+                },
+                Binding::For(name, source) => Expr {
+                    offset: source.offset,
+                    kind: if quantified {
+                        Kind::Quantified(first == "every", name, Box::new(source), tail)
+                    } else {
+                        Kind::For(name, Box::new(source), tail)
+                    },
+                },
+                Binding::Where(condition) => {
+                    let offset = condition.offset;
+                    Expr {
+                        offset,
+                        kind: Kind::If {
+                            condition: Box::new(condition),
+                            then_branch: tail,
+                            else_branch: Box::new(Expr {
+                                offset,
+                                kind: Kind::Sequence(vec![]),
+                            }),
+                        },
+                    }
+                }
             };
-            body = Expr { offset, kind };
         }
-        Ok(body.kind)
+        if stages.is_empty() {
+            Ok(body.kind)
+        } else {
+            Ok(Kind::Ordered(stages.into(), Arc::new(body)))
+        }
     }
 
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
@@ -1112,6 +1291,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 break;
             }
             if matches!(self.peek(), "$" | "?")
+                || self.language == Language::XQuery && self.peek() == "("
                 || self.function_call()
                     && self
                         .peek()

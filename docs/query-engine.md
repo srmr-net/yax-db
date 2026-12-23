@@ -523,8 +523,39 @@ return 10 * $g + $m
 Comma-separated bindings and repeated clauses can be mixed. Each variable
 enters scope after its initializer, so a new binding can use the previous
 value of the same name. The parser nests the existing lazy operations.
-The 64-level expression limit applies across the chain. Positional
-variables, `where`, `order by` and `group by` remain pending.
+The 64-level expression limit applies across the chain. A `where` clause
+retains tuples whose condition has a true effective boolean value.
+Positional variables and `group by` remain pending.
+
+### Ordering XQuery results
+
+`order by` sorts the variable bindings produced by preceding clauses.
+The following query filters books, orders them by numeric price, then
+breaks ties by title. Missing prices come last.
+
+```xquery
+for $book in /catalog/book
+let $price := xs:decimal($book/@price)
+where $book/@available = "yes"
+stable order by $price descending empty least, $book/title ascending
+return $book
+```
+
+Both `order by` and `stable order by` keep input order on ties. Each key
+defaults to ascending order and the query's default collation. Supply
+`collation "URI"` after a key's direction and empty modifier to override it.
+Relative URIs use the static base URI. An unknown collation raises `XQST0076`.
+
+Keys must atomize to at most one value. Untyped values sort as strings.
+Multiple or incomparable values raise `XPTY0004`. With the default
+`empty least`, ascending order puts empty keys first, then NaN, then
+ordinary values. Use `declare default order empty greatest;` or an
+individual `empty greatest` modifier to move both to the other end.
+Descending order reverses the comparisons.
+
+Each sort holds up to one million tuples and their keys in memory.
+Later clauses see the sorted bindings. The final `return` expression
+streams its results in tuple order.
 
 ### Lazy sequences
 

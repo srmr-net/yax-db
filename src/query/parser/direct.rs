@@ -348,7 +348,26 @@ impl<'a> Parser<'a, '_> {
         raw: Raw<'a>,
         context: &StaticContext,
     ) -> Result<Constructor, Error> {
-        self.compile_part(raw.kind, context, raw.offset)
+        let mut node = self.compile_part(raw.kind, context, raw.offset)?;
+        // An enclosed direct constructor starts a separate tree. Namespace
+        // declarations from enclosing tags are in scope before copying.
+        if let Part::Element { attrs, .. } = &mut node {
+            for prefix in &context.constructor_prefixes {
+                if attrs
+                    .iter()
+                    .any(|(n, _)| declaration(n) == Some(prefix.as_str()))
+                {
+                    continue;
+                }
+                let name = if prefix.is_empty() {
+                    "xmlns".into()
+                } else {
+                    format!("xmlns:{prefix}")
+                };
+                attrs.push((name, vec![Part::Text(context.namespaces[prefix].clone())]));
+            }
+        }
+        Ok(node)
     }
     fn compile_part(
         &mut self,
@@ -426,6 +445,7 @@ impl<'a> Parser<'a, '_> {
                             return Err(fail(XQST0070, "reserved namespace binding"));
                         }
                         ctx.namespace(prefix, uri);
+                        ctx.constructor_prefixes.insert(prefix.into());
                     }
                 }
                 let check = |s: &str, attr| {

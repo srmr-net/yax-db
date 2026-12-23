@@ -95,7 +95,8 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Represent namespace nodes in XDM and implement computed namespace constructors.
 - [x] Implement `declare copy-namespaces` preservation and inheritance modes.
 - [x] Chain XQuery `let` and `for` clauses with lexical scope and lazy evaluation.
-- [ ] Extend FLWOR with positional variables, filtering, ordering and grouping.
+- [x] Filter FLWOR tuples with `where` and support stable, multi-key `order by`.
+- [ ] Extend FLWOR with positional variables, `allowing empty` and grouping.
 - [ ] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
 - [ ] Add user-defined functions, modules, imports and aggregation.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.

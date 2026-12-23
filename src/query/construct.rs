@@ -501,7 +501,7 @@ impl Query {
         let mut b = DocumentBuilder::fragment();
         let mut content = Content::default();
         let pre = match c {
-            Element(expr, body) | Attribute(expr, body) => {
+            Element(expr, body, _) | Attribute(expr, body) => {
                 let attr = matches!(c, Attribute(..));
                 let (prefix, q) = self.constructor_name(expr, ctx, attr, false)?;
                 let name = Name {
@@ -522,6 +522,15 @@ impl Query {
                     content.prefixes.insert(prefix, q.uri);
                     self.insert_content(body, ctx, &mut b, &mut content, false)?;
                     content.flush(&mut b).map_err(build)?;
+                    // Enclosing direct tags contribute bindings unless this
+                    // element already uses or explicitly declares the prefix.
+                    if let Element(_, _, bindings) = c {
+                        for (prefix, uri) in bindings {
+                            if !content.prefixes.contains_key(prefix) {
+                                b.declare(pre, prefix, uri).map_err(build)?;
+                            }
+                        }
+                    }
                     pre
                 };
                 b.end_element().map_err(build)?;
