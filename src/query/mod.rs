@@ -49,6 +49,7 @@ pub enum ErrorCode {
     XQST0070,
     XQST0033,
     XQST0049,
+    XQST0055,
     XQST0066,
     XQST0040,
     XQST0071,
@@ -161,9 +162,11 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0033 | XQST0049 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
-            | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0038 | XQST0068 | XQST0052
-            | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022
+            | XQST0085 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0038 | XQST0068
+            | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => {
+                ErrorPhase::Static
+            }
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -214,8 +217,23 @@ impl Error {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CopyNamespaces {
+    preserve: bool,
+    inherit: bool,
+}
+impl Default for CopyNamespaces {
+    fn default() -> Self {
+        Self {
+            preserve: true,
+            inherit: true,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct StaticContext {
+    copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
     collation: Collation,
     namespaces: HashMap<String, String>,
@@ -225,6 +243,7 @@ impl Default for StaticContext {
         Self {
             base_uri: None,
             collation: Collation::Codepoint,
+            copy_namespaces: CopyNamespaces::default(),
             namespaces: HashMap::from([
                 ("fn".into(), FN.into()),
                 ("math".into(), MATH_NS.into()),
@@ -269,6 +288,7 @@ impl StaticContext {
             expr: Arc::new(expr),
             externals: Arc::new(externals),
             collation: compiled.collation,
+            copy_namespaces: compiled.copy_namespaces,
             source: source.into(),
             namespaces: Arc::new(compiled.namespaces),
         })
@@ -449,6 +469,7 @@ impl<'a> DynamicContext<'a> {
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
     collation: Collation,
     source: Arc<str>,

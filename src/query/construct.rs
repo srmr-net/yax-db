@@ -62,7 +62,7 @@ impl Query {
                             "attribute or namespace in document content",
                         ));
                     }
-                    content.copy(b, &n).map_err(|code| {
+                    content.copy(b, &n, self.copy_namespaces).map_err(|code| {
                         Error::new(
                             &self.source,
                             expr.offset,
@@ -291,7 +291,12 @@ impl Content {
         .map_err(|_| Unsupported)
     }
 
-    fn copy(&mut self, b: &mut DocumentBuilder, n: &Node<'_>) -> Result<(), ErrorCode> {
+    fn copy(
+        &mut self,
+        b: &mut DocumentBuilder,
+        n: &Node<'_>,
+        mode: CopyNamespaces,
+    ) -> Result<(), ErrorCode> {
         let d = n.document();
         let p = n.pre();
         let build = |_: BuildError| Unsupported;
@@ -304,7 +309,7 @@ impl Content {
                     if d.table().records()[child].kind() == NodeKind::Value(ValueKind::Text) {
                         self.text.push_str(d.value(child).unwrap());
                     } else {
-                        self.copy(b, &n.at(child))?;
+                        self.copy(b, &n.at(child), mode)?;
                     }
                 }
             }
@@ -318,7 +323,7 @@ impl Content {
             _ => {
                 self.flush(b).map_err(build)?;
                 self.has_child = true;
-                copy_subtree(b, d, p).map_err(build)?;
+                copy_subtree(b, d, p, mode).map_err(build)?;
             }
         }
         Ok(())
@@ -326,8 +331,13 @@ impl Content {
 }
 
 // Stored input depth is independent of the query nesting limit. Copy its
-// preorder interval iteratively, preserving inherited bindings at the root.
-fn copy_subtree(b: &mut DocumentBuilder, d: &Document, root: usize) -> Result<(), BuildError> {
+// preorder interval iteratively. Names always retain their required bindings.
+fn copy_subtree(
+    b: &mut DocumentBuilder,
+    d: &Document,
+    root: usize,
+    mode: CopyNamespaces,
+) -> Result<(), BuildError> {
     let records = d.table().records();
     let mut ends = vec![];
     for (i, record) in records
@@ -339,13 +349,23 @@ fn copy_subtree(b: &mut DocumentBuilder, d: &Document, root: usize) -> Result<()
         match record.kind() {
             NodeKind::Element(_) => {
                 let pre = b.start_element(d.name(i).unwrap())?;
-                if i == root {
+                // Preserve boundaries inside a previously copied subtree. At
+                // its new root only the receiving query controls inheritance.
+                let inherit = if i == root || !mode.preserve {
+                    mode.inherit
+                } else {
+                    d.inherits_namespaces(i)
+                };
+                if !inherit {
+                    b.isolate_namespaces(pre);
+                }
+                if mode.preserve && i == root {
                     for (prefix, uri) in functions::nodes::bindings(d, i) {
                         if prefix != "xml" {
                             b.declare(pre, prefix, uri)?;
                         }
                     }
-                } else {
+                } else if mode.preserve {
                     for (prefix, uri) in d.declarations(i) {
                         b.declare(pre, prefix, uri)?;
                     }

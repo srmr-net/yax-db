@@ -112,6 +112,8 @@ impl BlobStore {
 
 #[derive(Debug, Default)]
 struct Storage {
+    // Transient XDM copies can have a parent without inheriting its namespaces.
+    namespace_boundaries: std::collections::HashSet<usize>,
     declarations: std::collections::BTreeMap<usize, std::collections::BTreeMap<String, String>>,
     names: NameDictionary,
     prefixes: HashMap<usize, Arc<str>>,
@@ -129,6 +131,29 @@ pub struct Document {
 impl Document {
     pub fn table(&self) -> &NodeTable {
         &self.table
+    }
+    pub(crate) fn inherits_namespaces(&self, pre: usize) -> bool {
+        !self.storage.namespace_boundaries.contains(&pre)
+    }
+    fn namespace_ancestors(&self, pre: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(pre), move |&i| {
+            self.inherits_namespaces(i)
+                .then(|| self.table().parent(i))
+                .flatten()
+        })
+    }
+    // Closest binding first, including bindings required by expanded names
+    // even when a copy discarded the original XML declarations.
+    pub(crate) fn namespace_scope(&self, pre: usize) -> impl Iterator<Item = (&str, &str)> {
+        self.namespace_ancestors(pre)
+            .filter(move |&i| matches!(self.table().records()[i].kind(), NodeKind::Element(_)))
+            .flat_map(move |el| {
+                let names = (el..self.table().attributes(el).unwrap().end).filter_map(move |i| {
+                    let name = self.name(i)?;
+                    (i == el || !name.prefix.is_empty()).then_some((name.prefix, name.uri))
+                });
+                self.declarations(el).chain(names)
+            })
     }
     pub(crate) fn declarations(&self, pre: usize) -> impl Iterator<Item = (&str, &str)> {
         self.storage
@@ -220,6 +245,10 @@ impl DocumentBuilder {
         if self.storage.prefixes.get(&pre).map_or("", AsRef::as_ref) == old {
             self.remember_prefix(pre, new);
         }
+    }
+
+    pub(crate) fn isolate_namespaces(&mut self, pre: usize) {
+        self.storage.namespace_boundaries.insert(pre);
     }
 
     pub(crate) fn declare(

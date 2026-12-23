@@ -152,27 +152,36 @@ impl Document {
 
                     let mut bindings = HashMap::new();
                     // A detached subtree inherits the namespaces in scope at its root.
-                    let owners = std::iter::successors(Some(pre), |&i| {
-                        (pre == root).then(|| self.table().parent(i)).flatten()
-                    });
-                    for owner in owners {
-                        for (prefix, uri) in self.declarations(owner) {
-                            if prefix == "xml" || bindings.contains_key(prefix) {
+                    let scope = (pre == root)
+                        .then(|| self.namespace_scope(pre))
+                        .into_iter()
+                        .flatten();
+                    for (prefix, uri) in self.declarations(pre).chain(scope) {
+                        if prefix == "xml" || bindings.contains_key(prefix) {
+                            continue;
+                        }
+                        bindings.insert(prefix, uri);
+                        if prefix.is_empty() {
+                            default = uri;
+                            if uri == inherited {
                                 continue;
                             }
-                            bindings.insert(prefix, uri);
-                            if prefix.is_empty() {
-                                default = uri;
-                                if uri == inherited {
-                                    continue;
-                                }
-                                write!(out, " xmlns=\"")?;
-                            } else {
-                                write!(out, " xmlns:{prefix}=\"")?;
-                            }
-                            escaped(&mut out, uri, true)?;
-                            write!(out, "\"")?;
+                            write!(out, " xmlns=\"")?;
+                        } else {
+                            write!(out, " xmlns:{prefix}=\"")?;
                         }
+                        escaped(&mut out, uri, true)?;
+                        write!(out, "\"")?;
+                    }
+                    // A prefixed copy with no inherited default needs an explicit
+                    // reset when serialized under an XML default namespace.
+                    if !self.inherits_namespaces(pre)
+                        && !n.prefix.is_empty()
+                        && !inherited.is_empty()
+                        && !bindings.contains_key("")
+                    {
+                        default = "";
+                        write!(out, " xmlns=\"\"")?;
                     }
                     for pos in pre..attrs.end {
                         let q = name(pos)?;

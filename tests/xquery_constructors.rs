@@ -334,3 +334,118 @@ fn namespace_errors_and_scope() {
         assert_eq!(err.code, code, "{s}: {err}");
     }
 }
+
+#[test]
+fn copy_namespace_modes_control_lookup_and_detached_serialization() {
+    for (mode, source, parent) in [
+        ("preserve, inherit", true, true),
+        ("preserve, no-inherit", true, false),
+        ("no-preserve, inherit", false, true),
+        ("no-preserve, no-inherit", false, false),
+    ] {
+        let query = format!(
+            r#"declare copy-namespaces {mode};
+            let $old := <old xmlns:s="urn:source"><inner xmlns:i="urn:inner"/></old>,
+                $new := <new xmlns:p="urn:parent">{{$old}}</new>,
+                $child := $new/old/inner
+            return (exists(namespace-uri-for-prefix('s',$child)),
+                    exists(namespace-uri-for-prefix('i',$child)),
+                    exists(namespace-uri-for-prefix('p',$child)),
+                    exists(namespace-uri-for-prefix('s',$old/inner)),
+                    $child/.. is $new/old, serialize($child))"#
+        );
+        let values = Query::xquery(&query)
+            .unwrap()
+            .evaluate(&DynamicContext::default())
+            .unwrap();
+        let xml = values[5].string_value();
+        assert_eq!(
+            values[..5]
+                .iter()
+                .map(Item::string_value)
+                .collect::<Vec<_>>(),
+            [source, source, parent, true, true].map(|b| b.to_string()),
+            "{mode}"
+        );
+        for (prefix, expected) in [("s", source), ("i", source), ("p", parent)] {
+            assert_eq!(
+                xml.contains(&format!("xmlns:{prefix}=")),
+                expected,
+                "{mode}: {xml}"
+            );
+        }
+    }
+}
+
+#[test]
+fn namespace_copy_keeps_required_names_and_literal_declarations() {
+    let doc=Document::from_xml(r#"<r xmlns:q="urn:elem" xmlns:a="urn:attr" xmlns:unused="urn:unused"><q:book a:id="7"><page/></q:book></r>"#).unwrap();
+    let query=Query::xquery(r#"declare copy-namespaces no-preserve, no-inherit;
+        let $tree := <outer xmlns="urn:parent" xmlns:x="urn:x">{/*/*}</outer>,
+            $book := $tree/*
+        return (namespace-uri-for-prefix('q',$book),namespace-uri-for-prefix('a',$book),
+                empty(namespace-uri-for-prefix('unused',$book)),empty(namespace-uri-for-prefix('x',$book)),
+                empty(namespace-uri-for-prefix('',$book)),serialize($tree))"#).unwrap();
+    let items = query.evaluate(&DynamicContext::document(&doc)).unwrap();
+    assert_eq!(
+        items[..5]
+            .iter()
+            .map(Item::string_value)
+            .collect::<Vec<_>>(),
+        ["urn:elem", "urn:attr", "true", "true", "true"]
+    );
+    let xml = items[5].string_value();
+    assert!(!xml.contains("urn:unused"));
+    assert!(xml.contains(r#"xmlns="""#), "{xml}");
+    let roundtrip = Document::from_xml(&xml).unwrap();
+    assert_eq!(
+        roundtrip
+            .query_typed("/*/Q{urn:elem}book/@Q{urn:attr}id")
+            .unwrap()[0]
+            .string_value(),
+        "7"
+    );
+    check(
+        r#"declare copy-namespaces no-preserve, inherit;
+        serialize(<doc><a>{<b xmlns:p="urn:p"/>}</a><a><b xmlns:p="urn:p"/></a></doc>)"#,
+        &[r#"<doc><a><b/></a><a><b xmlns:p="urn:p"/></a></doc>"#],
+    );
+}
+
+#[test]
+fn copy_namespaces_respects_shadowing_and_static_context() {
+    check(
+        r#"declare namespace s="urn:static";
+        declare copy-namespaces preserve, no-inherit;
+        declare boundary-space strip;
+        let $x := <s:root xmlns:p="urn:parent">{<child xmlns:p="urn:child"/>}</s:root>
+        return (namespace-uri($x),namespace-uri-for-prefix("p",$x/*),empty(namespace-uri-for-prefix("s",$x/*)))"#,
+        &["urn:static", "urn:child", "true"],
+    );
+    check(
+        r#"declare copy-namespaces no-preserve, inherit;
+        let $x := <root xmlns:p="urn:new">{<a xmlns:p="urn:old"/>}</root>
+        return namespace-uri-for-prefix("p",$x/a)"#,
+        &["urn:new"],
+    );
+    check(
+        r#"let $x := <root xmlns:p="urn:new">{<a xmlns:s="urn:old"/>}</root>
+        return (namespace-uri-for-prefix("p",$x/a),namespace-uri-for-prefix("s",$x/a))"#,
+        &["urn:new", "urn:old"],
+    );
+}
+
+#[test]
+fn copy_namespace_prolog_errors_are_static() {
+    for mode in [
+        "inherit, preserve",
+        "preserve no-inherit",
+        "preserve, other",
+        "no-preserve,",
+    ] {
+        let source = format!("declare copy-namespaces {mode}; <e/>");
+        assert_eq!(Query::xquery(&source).unwrap_err().code, XPST0003);
+    }
+    assert_eq!(Query::xquery("declare copy-namespaces preserve, inherit; declare namespace p='u'; declare copy-namespaces no-preserve, inherit; 1").unwrap_err().code,XQST0055);
+    assert!(Query::xpath("declare copy-namespaces preserve, inherit; 1").is_err());
+}

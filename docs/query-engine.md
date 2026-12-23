@@ -469,12 +469,41 @@ Computed bindings affect the resulting tree. Use `resolve-QName()` to read
 them at runtime. To resolve literal names during compilation, use
 `declare namespace b = "urn:books";` or `declare default element namespace
 "urn:books";`. Initialized prolog variables can reference earlier declarations
-and specify a sequence type. Forward references, external declarations and
-`declare copy-namespaces` remain unsupported.
+and specify a sequence type. Forward references and external declarations
+remain unsupported.
 
 The in-memory builder uses tag 6 only for standalone namespace nodes.
 Elements store bindings as declarations. Persistent snapshots still reject
 tag 6 and require no migration.
+
+### Copying namespaces
+
+The XQuery prolog controls which optional bindings survive a copy. For
+example, this query returns the prefixes `p` and `xml`.
+
+```xquery
+declare copy-namespaces no-preserve, inherit;
+let $source := <book xmlns:s="urn:source"/>,
+    $tree := <catalog xmlns:p="urn:parent">{$source}</catalog>
+return in-scope-prefixes($tree/book)
+```
+
+| Mode | Keep source bindings | Inherit new parent bindings |
+| --- | --- | --- |
+| `preserve, inherit` (default) | Yes | Yes |
+| `preserve, no-inherit` | Yes | No |
+| `no-preserve, inherit` | No | Yes |
+| `no-preserve, no-inherit` | No | No |
+
+Bindings required by element and attribute names always survive. A local
+binding shadows the same prefix on the parent. Literal child elements
+retain their own declarations. The policy applies when expressions insert
+copies, including children of document nodes. Duplicate declarations raise
+`XQST0055`.
+
+Namespace lookup and detached subtree serialization respect these settings.
+When serializing a whole tree, XML 1.0 cannot undeclare a non-default
+prefix on a child. Reimporting that output can restore inherited prefixes.
 
 ### Lazy sequences
 

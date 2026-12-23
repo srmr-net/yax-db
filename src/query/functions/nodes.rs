@@ -17,20 +17,8 @@ fn attribute<'d>(d: &'d Document, p: usize, local: &str) -> Option<&'d str> {
 }
 pub(in crate::query) fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str> {
     let mut map = BTreeMap::from([("xml", XML)]);
-    for el in ancestors(d, p) {
-        if !matches!(d.table().records()[el].kind(), NodeKind::Element(_)) {
-            continue;
-        }
-        for (prefix, uri) in d.declarations(el) {
-            map.entry(prefix).or_insert(uri);
-        }
-        for i in el..d.table().attributes(el).unwrap().end {
-            if let Some(q) = d.name(i)
-                && (i == el || !q.prefix.is_empty())
-            {
-                map.entry(q.prefix).or_insert(q.uri);
-            }
-        }
+    for (prefix, uri) in d.namespace_scope(p) {
+        map.entry(prefix).or_insert(uri);
     }
     map.retain(|_, v| !v.is_empty());
     map

@@ -152,6 +152,14 @@ pub(super) fn parse(
         p.expect(";")?;
     }
     let mut compiled = context.clone();
+    if language == Language::XQuery {
+        compiled
+            .namespaces
+            .entry("local".into())
+            .or_insert_with(|| "http://www.w3.org/2005/xquery-local-functions".into());
+    }
+    let mut seen_copy = false;
+    let mut declared = std::collections::HashSet::new();
     let mut seen_space = false;
     let mut seen_collation = false;
     while language == Language::XQuery && p.peek() == "declare" {
@@ -168,6 +176,36 @@ pub(super) fn parse(
             };
             p.pos += 1;
             p.expect(";")?;
+            continue;
+        }
+        if p.next_is("copy-namespaces") {
+            if seen_copy {
+                return Err(p.coded(XQST0055, "duplicate copy-namespaces declaration"));
+            }
+            seen_copy = true;
+            p.pos += 2;
+            let preserve = match p.peek() {
+                "preserve" => true,
+                "no-preserve" => false,
+                _ => return Err(p.coded(XPST0003, "expected preserve or no-preserve")),
+            };
+            p.pos += 1;
+            if !p.take(",") {
+                return Err(p.coded(XPST0003, "expected comma after preservation mode"));
+            }
+            let inherit = match p.peek() {
+                "inherit" => true,
+                "no-inherit" => false,
+                _ => return Err(p.coded(XPST0003, "expected inherit or no-inherit")),
+            };
+            p.pos += 1;
+            if !p.take(";") {
+                return Err(p.coded(XPST0003, "expected semicolon after copy-namespaces"));
+            }
+            compiled.copy_namespaces = CopyNamespaces { preserve, inherit };
+            continue;
+        }
+        if p.namespace_declaration(&mut compiled, &mut declared)? {
             continue;
         }
         if !p.declares_collation() {
@@ -190,11 +228,6 @@ pub(super) fn parse(
     }
     let mut bindings = Vec::new();
     if language == Language::XQuery {
-        compiled
-            .namespaces
-            .entry("local".into())
-            .or_insert_with(|| "http://www.w3.org/2005/xquery-local-functions".into());
-        p.namespace_declarations(&mut compiled)?;
         p.context = &compiled;
         // Initialized prolog variables share the lexical binding machinery used by let.
         while p.peek() == "declare" && p.next_is("variable") {
@@ -568,55 +601,56 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.pos += 1;
         Ok(value)
     }
-    fn namespace_declarations(&mut self, context: &mut StaticContext) -> Result<(), Error> {
-        let mut declared = std::collections::HashSet::new();
-        while self.peek() == "declare" {
-            let prefix = if self.next_is("namespace") {
-                self.pos += 2;
-                let prefix = self.peek();
-                if !ncname(prefix) {
-                    return Err(self.coded(XPST0003, "expected namespace prefix"));
-                }
-                self.pos += 1;
-                self.expect("=")?;
-                prefix
-            } else if self.next_is("default")
-                && self
-                    .tokens
-                    .get(self.pos + 2)
-                    .is_some_and(|t| t.text == "element")
-            {
-                self.pos += 3;
-                self.expect("namespace")?;
-                ""
-            } else {
-                break;
-            };
-            if !declared.insert(prefix) {
-                return Err(self.coded(
-                    if prefix.is_empty() {
-                        XQST0066
-                    } else {
-                        XQST0033
-                    },
-                    "duplicate namespace declaration",
-                ));
+    fn namespace_declaration(
+        &mut self,
+        context: &mut StaticContext,
+        declared: &mut std::collections::HashSet<&'a str>,
+    ) -> Result<bool, Error> {
+        let prefix = if self.next_is("namespace") {
+            self.pos += 2;
+            let prefix = self.peek();
+            if !ncname(prefix) {
+                return Err(self.coded(XPST0003, "expected namespace prefix"));
             }
-            let literal = self.peek();
-            if !literal.starts_with(['\'', '"']) {
-                return Err(self.coded(XPST0003, "expected namespace URI"));
-            }
-            let uri = self.string_literal(literal)?;
-            if !prefix.is_empty() && uri.is_empty() {
-                return Err(self.coded(XQST0085, "empty prefixed namespace"));
-            }
-            if !crate::storage::valid_declaration(prefix, &uri) {
-                return Err(self.coded(XQST0070, "reserved namespace binding"));
-            }
-            context.namespace(prefix, &uri);
-            self.expect(";")?;
+            self.pos += 1;
+            self.expect("=")?;
+            prefix
+        } else if self.next_is("default")
+            && self
+                .tokens
+                .get(self.pos + 2)
+                .is_some_and(|t| t.text == "element")
+        {
+            self.pos += 3;
+            self.expect("namespace")?;
+            ""
+        } else {
+            return Ok(false);
+        };
+        if !declared.insert(prefix) {
+            return Err(self.coded(
+                if prefix.is_empty() {
+                    XQST0066
+                } else {
+                    XQST0033
+                },
+                "duplicate namespace declaration",
+            ));
         }
-        Ok(())
+        let literal = self.peek();
+        if !literal.starts_with(['\'', '"']) {
+            return Err(self.coded(XPST0003, "expected namespace URI"));
+        }
+        let uri = self.string_literal(literal)?;
+        if !prefix.is_empty() && uri.is_empty() {
+            return Err(self.coded(XQST0085, "empty prefixed namespace"));
+        }
+        if !crate::storage::valid_declaration(prefix, &uri) {
+            return Err(self.coded(XQST0070, "reserved namespace binding"));
+        }
+        context.namespace(prefix, &uri);
+        self.expect(";")?;
+        Ok(true)
     }
 
     fn declares_collation(&self) -> bool {
