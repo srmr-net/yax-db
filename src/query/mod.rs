@@ -56,6 +56,7 @@ pub enum ErrorCode {
     XQST0071,
     XQST0022,
     XQST0085,
+    XQST0089,
     XQST0090,
     XQST0118,
     XQDY0025,
@@ -166,9 +167,9 @@ impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
             XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071
-            | XQST0022 | XQST0085 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069
-            | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003
-            | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            | XQST0022 | XQST0085 | XQST0089 | XQST0090 | XQST0118 | XQST0070 | XQST0039
+            | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080
+            | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -532,6 +533,7 @@ impl Query {
             Kind::Direct(node) => return self.construct(node, ctx, locals),
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
             Kind::Variable(_)
+            | Kind::ExternalDefault(..)
             | Kind::If { .. }
             | Kind::Ordered(..)
             | Kind::For(..)

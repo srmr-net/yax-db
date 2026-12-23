@@ -68,12 +68,12 @@ impl Query {
     ) -> Result<(), Error> {
         if let Some((binding, rest)) = bindings.split_first() {
             let remaining = LIMIT - rows.len();
-            let mut bind = |name: &'q QName, value, locals: &mut Locals<'q, 'a>| {
-                locals.push((name, value));
+            let outer = locals.len();
+            let mut next = |locals: &mut Locals<'q, 'a>| {
                 let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
                     self.collect_rows(rest, specs, ctx, locals, rows)
                 });
-                locals.pop();
+                locals.truncate(outer);
                 result
             };
             match binding {
@@ -86,13 +86,14 @@ impl Query {
                             "undefined effective boolean value in where",
                         )
                     })? {
-                        self.collect_rows(rest, specs, ctx, locals, rows)?;
+                        next(locals)?;
                     }
                 }
                 Binding::Let(name, expr) => {
-                    bind(name, Stored::defer(self, expr, ctx, locals), locals)?
+                    locals.push((name, Stored::defer(self, expr, ctx, locals)));
+                    next(locals)?
                 }
-                Binding::For(name, expr) => {
+                Binding::For(binding, expr) => {
                     let input = self.stream(expr, ctx, locals)?;
                     if rest.iter().all(|b| matches!(b, Binding::Let(..)))
                         && input
@@ -106,8 +107,9 @@ impl Query {
                             "order by exceeds one million tuples",
                         ));
                     }
-                    for item in input {
-                        bind(name, Stored::items(vec![item?]), locals)?;
+                    for tuple in input.for_items(binding.allowing_empty) {
+                        binding.bind(tuple?, locals, &self.source, expr.offset)?;
+                        next(locals)?;
                     }
                 }
             }

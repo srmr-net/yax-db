@@ -469,8 +469,10 @@ Computed bindings affect the resulting tree. Use `resolve-QName()` to read
 them at runtime. To resolve literal names during compilation, use
 `declare namespace b = "urn:books";` or `declare default element namespace
 "urn:books";`. Initialized prolog variables can reference earlier declarations
-and specify a sequence type. Forward references and external declarations
-remain unsupported.
+and specify a sequence type. For declarations such as
+`declare variable $n as xs:integer external := 10;`, a value supplied by
+`DynamicContext::bind` overrides the default. Forward references and
+external declarations without defaults remain unsupported.
 
 The in-memory builder uses tag 6 only for standalone namespace nodes.
 Elements store bindings as declarations. Persistent snapshots still reject
@@ -509,8 +511,8 @@ prefix on a child. Reimporting that output can restore inherited prefixes.
 
 In `Query::xquery`, combine `let` and `for` clauses before a single `return`.
 Each `let` binds the whole sequence, including an empty sequence. Each
-`for` iterates its input in order and skips the remaining clauses for
-empty input. This query returns `11, 12, 21`.
+`for` iterates its input in order and normally skips the remaining clauses
+for empty input. This query returns `11, 12, 21`.
 
 ```xquery
 let $groups := (1, 2)
@@ -525,7 +527,24 @@ enters scope after its initializer, so a new binding can use the previous
 value of the same name. The parser nests the existing lazy operations.
 The 64-level expression limit applies across the chain. A `where` clause
 retains tuples whose condition has a true effective boolean value.
-Positional variables and `group by` remain pending.
+
+### Positional variables and empty inputs
+
+Use `at $p` to capture the one-based input position. Each new input
+sequence restarts the counter. Filtering and sorting retain the original
+positions. A `for` binding leaves the context item, `position()` and
+`last()` unchanged.
+
+```xquery
+for $group in /catalog/group
+for $book as element(book)? allowing empty at $p in $group/book
+return <entry group="{$group/@id}" position="{$p}">{$book/title}</entry>
+```
+
+A group without books produces one entry with position zero and an empty
+`$book` binding. The declared type must accept that empty sequence or
+evaluation raises `XPTY0004`. The item and position names must differ
+(`XQST0089`). Both enter scope after the input expression.
 
 ### Ordering XQuery results
 

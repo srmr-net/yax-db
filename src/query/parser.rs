@@ -35,6 +35,7 @@ pub(super) enum Kind {
     Computed(Arc<Computed>),
     Context,
     Variable(QName),
+    ExternalDefault(QName, Box<Expr>),
     Sequence(Vec<Expr>),
     Map(Vec<(Expr, Expr)>),
     Array(Vec<Expr>, bool),
@@ -47,7 +48,7 @@ pub(super) enum Kind {
     },
     Quantified(bool, QName, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
-    For(QName, Box<Expr>, Box<Expr>),
+    For(Arc<ForBinding>, Box<Expr>, Box<Expr>),
     Ordered(Arc<[OrderStage]>, Arc<Expr>),
     Reference(QName, usize),
     Inline(Arc<Inline>),
@@ -145,7 +146,14 @@ pub(super) struct OrderStage {
 pub(super) enum Binding {
     Where(Expr),
     Let(QName, Expr),
-    For(QName, Expr),
+    For(Arc<ForBinding>, Expr),
+}
+#[derive(Debug, Clone)]
+pub(super) struct ForBinding {
+    pub name: QName,
+    pub position: Option<QName>,
+    pub allowing_empty: bool,
+    pub required: Option<types::SequenceType>,
 }
 #[derive(Debug, Clone)]
 pub(super) struct OrderKey {
@@ -299,10 +307,17 @@ pub(super) fn parse(
             } else {
                 None
             };
+            let external = p.take("external");
             if !p.take(":=") {
                 return Err(p.error("expected initialized variable declaration"));
             }
             let mut value = p.single()?;
+            if external {
+                value = Expr {
+                    offset: value.offset,
+                    kind: Kind::ExternalDefault(name.clone(), Box::new(value)),
+                };
+            }
             if let Some(target) = required {
                 value = Expr {
                     offset: value.offset,
@@ -1009,25 +1024,66 @@ impl<'a, 'c> Parser<'a, 'c> {
             depth += 1;
             self.expect("$")?;
             let name = self.name("")?;
-            let required = if chain && clause == "let" && self.take("as") {
+            let required = if chain && self.take("as") {
+                if self.peek() == "in" {
+                    return Err(self.coded(XPST0003, "expected binding type"));
+                }
                 Some(self.sequence_type()?)
             } else {
                 None
             };
+            let xquery_for = chain && clause == "for";
+            let allowing_empty = xquery_for && self.take("allowing");
+            if allowing_empty && !self.take("empty") {
+                return Err(self.coded(XPST0003, "expected empty after allowing"));
+            }
+            let position = if xquery_for && self.take("at") {
+                if !self.take("$") {
+                    return Err(self.coded(XPST0003, "expected positional variable"));
+                }
+                let offset = self.tokens[self.pos].start;
+                let pos = self.name("")?;
+                if pos == name {
+                    return Err(Error::new(
+                        self.source,
+                        offset,
+                        XQST0089,
+                        "positional and item variables must differ",
+                    ));
+                }
+                Some(pos)
+            } else {
+                None
+            };
+            if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
+                return Err(self.coded(XPST0003, "misplaced for binding modifier"));
+            }
             self.expect(if clause == "let" { ":=" } else { "in" })?;
             // Initializers can see earlier bindings of the same name.
             let mut value = self.single()?;
-            if let Some(target) = required {
-                value = Expr {
-                    offset: value.offset,
-                    kind: Kind::Type(types::Operator::Declared(target), Box::new(value)),
-                };
+            if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
+                return Err(self.coded(XPST0003, "for modifiers must precede in"));
             }
             self.scope.push(name.clone());
             bindings.push(if clause == "let" {
+                if let Some(target) = required {
+                    value = Expr {
+                        offset: value.offset,
+                        kind: Kind::Type(types::Operator::Declared(target), Box::new(value)),
+                    };
+                }
                 Binding::Let(name, value)
             } else {
-                Binding::For(name, value)
+                self.scope.extend(position.iter().cloned());
+                Binding::For(
+                    Arc::new(ForBinding {
+                        name,
+                        position,
+                        allowing_empty,
+                        required,
+                    }),
+                    value,
+                )
             });
             if self.take(",") {
                 continue;
@@ -1064,12 +1120,17 @@ impl<'a, 'c> Parser<'a, 'c> {
                     offset: source.offset,
                     kind: Kind::Let(name, Box::new(source), tail),
                 },
-                Binding::For(name, source) => Expr {
+                Binding::For(binding, source) => Expr {
                     offset: source.offset,
                     kind: if quantified {
-                        Kind::Quantified(first == "every", name, Box::new(source), tail)
+                        Kind::Quantified(
+                            first == "every",
+                            binding.name.clone(),
+                            Box::new(source),
+                            tail,
+                        )
                     } else {
-                        Kind::For(name, Box::new(source), tail)
+                        Kind::For(binding, Box::new(source), tail)
                     },
                 },
                 Binding::Where(condition) => {

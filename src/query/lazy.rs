@@ -112,6 +112,26 @@ impl<'a> Stream<'a> {
             }
         })
     }
+    // Empty input contributes exactly one tuple at position zero only when
+    // requested. An error from the first pull is never treated as empty.
+    fn for_items(
+        mut self,
+        allowing_empty: bool,
+    ) -> impl Iterator<Item = Result<(usize, Sequence<'a>), Error>> + use<'a> {
+        let mut pos = 0;
+        std::iter::from_fn(move || match self.next() {
+            Some(item) => {
+                pos += 1;
+                Some(item.map(|v| (pos, vec![v])))
+            }
+            None if allowing_empty && pos == 0 => {
+                pos = 1;
+                Some(Ok((0, vec![])))
+            }
+            None => None,
+        })
+    }
+
     fn len_known(&self) -> Option<BigInt> {
         match self {
             Self::Range(r) => Some(r.len.clone()),
@@ -284,6 +304,10 @@ impl Query {
         let error = |code, msg| Error::new(&self.source, expr.offset, code, msg);
         let fault = |(c, m)| error(c, m);
         match &expr.kind {
+            Kind::ExternalDefault(name, default) => match ctx.variables.get(name) {
+                Some(value) => value.open(),
+                None => self.stream(default, ctx, locals),
+            },
             Kind::Variable(name) => locals
                 .iter()
                 .rev()
@@ -346,13 +370,17 @@ impl Query {
                 locals.pop();
                 output
             }
-            Kind::For(name, input, body) => {
-                let input = self.stream(input, ctx, locals)?;
+            Kind::For(binding, input, body) => {
+                let items = self
+                    .stream(input, ctx, locals)?
+                    .for_items(binding.allowing_empty);
                 let (ctx, q) = (ctx.capture(locals), self.clone());
-                let (name, body) = (name.clone(), body.clone());
-                Ok(Stream::pull(input.flat_map(move |item| {
-                    Stream::deferred(item.and_then(|item| {
-                        q.stream(&body, &ctx, &mut vec![(&name, Stored::items(vec![item]))])
+                let (binding, body, offset) = (binding.clone(), body.clone(), input.offset);
+                Ok(Stream::pull(items.flat_map(move |item| {
+                    Stream::deferred(item.and_then(|tuple| {
+                        let mut locals = vec![];
+                        binding.bind(tuple, &mut locals, &q.source, offset)?;
+                        q.stream(&body, &ctx, &mut locals)
                     }))
                 })))
             }

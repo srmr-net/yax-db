@@ -213,3 +213,127 @@ fn order_by_streams_the_sorted_return_and_keeps_focus() {
     );
     assert!(stream.next().is_none());
 }
+
+#[test]
+fn positions_restart_for_each_input_and_survive_filtering_and_sorting() {
+    check(
+        "for $x at $i in (2,0,3), $y allowing empty at $j in 1 to $x
+         where $j != 1 order by $j descending, $i
+         return ($i, $j, count($y))",
+        &["3", "3", "1", "1", "2", "1", "3", "2", "1", "2", "0", "0"],
+    );
+    check(
+        "let $p := (8,9) for $v at $p in $p
+         let $f := function() { ($v,$p) }
+         for $w at $p in (7,6) return ($f(),$p)",
+        &["8", "1", "1", "8", "1", "2", "9", "2", "1", "9", "2", "2"],
+    );
+}
+
+#[test]
+fn allowing_empty_keeps_one_tuple_and_checks_each_binding_type() {
+    check(
+        "for $x allowing empty at $i in ()
+           for $y as xs:integer? allowing empty at $j in $x
+           return (empty($x),$i,empty($y),$j)",
+        &["true", "0", "true", "0"],
+    );
+    check("for $x at $i in () return $i", &[]);
+    check(
+        "for $x as xs:integer allowing empty at $i in (5,6) return ($x,$i)",
+        &["5", "1", "6", "2"],
+    );
+    for source in [
+        "for $x as xs:integer allowing empty in () return 1",
+        "for $x as xs:integer allowing empty at $p in () order by $p return 1",
+        "for $x as xs:integer in (1,'two') return $x",
+    ] {
+        let error = Query::xquery(source)
+            .unwrap()
+            .evaluate(&DynamicContext::default())
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::XPTY0004);
+    }
+}
+
+#[test]
+fn positional_bindings_are_lazy_and_do_not_change_the_focus() {
+    let query =
+        Query::xquery("for $x allowing empty at $p in (7,error()) return ($p,position(),last(),.)")
+            .unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.set_focus(Item::Atomic(yax_db::query::Atomic::Integer(8)), 3, 5)
+        .unwrap();
+    let mut stream = query.evaluate_iter(&ctx);
+    for value in ["1", "3", "5", "8"] {
+        assert_eq!(stream.next().unwrap().unwrap().string_value(), value);
+    }
+    assert_eq!(
+        stream.next().unwrap().unwrap_err().code,
+        ErrorCode::FOER0000
+    );
+    assert!(stream.next().is_none());
+    check(
+        "head(for $x allowing empty at $p in 1 to 1000000000 return $p)",
+        &["1"],
+    );
+    let err = Query::xquery("for $x allowing empty at $p in error() return $p")
+        .unwrap()
+        .evaluate(&ctx)
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::FOER0000);
+}
+
+#[test]
+fn positional_binding_errors_are_scoped_to_xquery() {
+    for (source, code) in [
+        ("for $x at $x in 1 return $x", ErrorCode::XQST0089),
+        (
+            "declare namespace a='u'; declare namespace b='u'; for $a:x at $b:x in 1 return 1",
+            ErrorCode::XQST0089,
+        ),
+        (
+            "for $x at $p allowing empty in () return $p",
+            ErrorCode::XPST0003,
+        ),
+        ("for $x at p in 1 return $x", ErrorCode::XPST0003),
+        ("for $x at $p in $p return $x", ErrorCode::XPST0008),
+        ("(for $x at $p in 1 return $x), $p", ErrorCode::XPST0008),
+    ] {
+        let err = Query::xquery(source)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{source}: {err}");
+    }
+    assert!(Query::xpath("for $x at $p in 1 return $p").is_err());
+    assert!(Query::xpath("for $x allowing empty in () return $x").is_err());
+}
+
+#[test]
+fn host_values_override_external_defaults_in_for_inputs() {
+    use yax_db::query::{Atomic, QName};
+    let q = Query::xquery(
+        "declare variable $n as xs:integer external := 0;
+        for $x allowing empty at $p in 1 to $n return $p",
+    )
+    .unwrap();
+    let mut ctx = DynamicContext::default();
+    assert_eq!(
+        q.evaluate(&ctx).unwrap(),
+        [Item::Atomic(Atomic::Integer(0))]
+    );
+    ctx.bind(
+        QName {
+            uri: String::new(),
+            local: "n".into(),
+        },
+        vec![Item::Atomic(Atomic::Integer(2))],
+    );
+    assert_eq!(
+        q.evaluate(&ctx).unwrap(),
+        [
+            Item::Atomic(Atomic::Integer(1)),
+            Item::Atomic(Atomic::Integer(2))
+        ]
+    );
+}

@@ -73,6 +73,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
 - Native XQuery supports [chained bindings](query-engine.md#chained-xquery-bindings),
+  [positional variables and `allowing empty`](query-engine.md#positional-variables-and-empty-inputs),
   `where`, [multi-key ordering](query-engine.md#ordering-xquery-results), static
   namespace declarations, initialized prolog variables and all four
   [namespace copy modes](query-engine.md#copying-namespaces).
@@ -109,8 +110,11 @@ All four modes passed both `nscons-031` through `nscons-034` and
 
 The QT3 `prod-OrderByClause` set had 139 passes and 66 skips, with no
 rejections or mismatches. The runner skipped 62 cases using a strictly
-validated source and four requiring schema imports. `prod-ForClause` had
-85 passes out of 189 in scope and `prod-LetClause` had 71 out of 88.
+validated source and four requiring schema imports.
+
+All 34 `prod-PositionalVar` and 19 `prod-AllowingEmpty` cases passed.
+`prod-ForClause` had 137 passes, 26 rejections and 26 skips across 189
+in-scope cases. `prod-LetClause` had 71 passes out of 88.
 A full XQuery baseline remains pending.
 
 Both catalogs ran under the native XPath 3.1 profile. Indexed and scan-only
@@ -141,10 +145,9 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Implement positional `for` bindings and `allowing empty`, then revisit
-   `prod-ForClause`.
-2. Extend FLWOR with `group by`. Track XQuery conformance separately
-   from the XPath 3.1 checkpoint.
+1. Extend FLWOR with `group by` and test grouped variable bindings.
+2. Add user-defined functions and revisit the rejected `prod-ForClause`
+   cases. Track XQuery conformance separately from the XPath checkpoint.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large
@@ -152,7 +155,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **243 tests with two ignored**.
+The latest serial workspace run passed **248 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

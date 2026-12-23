@@ -20,6 +20,31 @@ pub(in crate::query) enum State<'a> {
     Failed(Error),
 }
 
+impl parser::ForBinding {
+    pub(super) fn bind<'q, 'a>(
+        &'q self,
+        (pos, value): (usize, Sequence<'a>),
+        locals: &mut Locals<'q, 'a>,
+        source: &str,
+        offset: usize,
+    ) -> Result<(), Error> {
+        if self.required.as_ref().is_some_and(|ty| !ty.matches(&value)) {
+            return Err(Error::new(
+                source,
+                offset,
+                XPTY0004,
+                "value does not match for variable type",
+            ));
+        }
+        locals.push((&self.name, Stored::items(value)));
+        if let Some(name) = &self.position {
+            let position = Atomic::from_integer(pos.into());
+            locals.push((name, Stored::items(vec![Item::Atomic(position)])));
+        }
+        Ok(())
+    }
+}
+
 impl<'a> DynamicContext<'a> {
     pub(in crate::query) fn capture(&self, locals: &Locals<'_, 'a>) -> Self {
         let mut ctx = self.clone();
@@ -160,6 +185,7 @@ fn reads(e: &Expr, name: &QName) -> usize {
     match &e.kind {
         Kind::Literal(_) | Kind::Context | Kind::Reference(..) => 0,
         Kind::Variable(n) => usize::from(n == name),
+        Kind::ExternalDefault(_, value) => reads(value, name),
         Kind::Unary(_, a) | Kind::Type(_, a) | Kind::Constructor(_, a) => reads(a, name),
         Kind::Sequence(v) | Kind::Array(v, _) | Kind::Call(_, v) => {
             v.iter().map(|e| reads(e, name)).sum()
@@ -172,7 +198,11 @@ fn reads(e: &Expr, name: &QName) -> usize {
             then_branch,
             else_branch,
         } => reads(condition, name) + reads(then_branch, name).max(reads(else_branch, name)),
-        Kind::For(n, input, body) | Kind::Quantified(_, n, input, body) => {
+        Kind::For(binding, input, body) => {
+            let shadows = &binding.name == name || binding.position.as_ref() == Some(name);
+            reads(input, name) + if shadows { 0 } else { repeated(body) }
+        }
+        Kind::Quantified(_, n, input, body) => {
             reads(input, name) + if n == name { 0 } else { repeated(body) }
         }
         Kind::Let(n, value, body) => {

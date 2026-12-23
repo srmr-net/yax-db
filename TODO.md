@@ -96,7 +96,8 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Implement `declare copy-namespaces` preservation and inheritance modes.
 - [x] Chain XQuery `let` and `for` clauses with lexical scope and lazy evaluation.
 - [x] Filter FLWOR tuples with `where` and support stable, multi-key `order by`.
-- [ ] Extend FLWOR with positional variables, `allowing empty` and grouping.
+- [x] Support positional `for` variables, per-item type checks and `allowing empty`.
+- [ ] Implement FLWOR `group by` and grouped variable bindings.
 - [ ] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
 - [ ] Add user-defined functions, modules, imports and aggregation.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
