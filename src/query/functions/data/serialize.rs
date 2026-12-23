@@ -291,6 +291,21 @@ impl Params {
         Ok(p)
     }
     fn node(&self, n: &Node<'_>, adaptive: bool) -> Result<String> {
+        if matches!(n.kind(), NodeKind::Value(ValueKind::Namespace(_))) {
+            if !adaptive {
+                return Err(WRITE);
+            }
+            let prefix = n.document().name(n.pre()).map_or("", |q| q.local);
+            return Ok(format!(
+                "xmlns{}=\"{}\"",
+                if prefix.is_empty() {
+                    String::new()
+                } else {
+                    format!(":{prefix}")
+                },
+                quick_xml::escape::escape(n.string_value())
+            ));
+        }
         if matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))) {
             if !adaptive {
                 return Err(WRITE);
@@ -478,7 +493,12 @@ pub(super) fn serialize(input: &[Item<'_>], options: Option<&Sequence<'_>>) -> R
         atomic = matches!(x, Item::Atomic(_));
         match x {
             Item::Function(_) => return Err(WRITE),
-            Item::Node(n) if matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))) => {
+            Item::Node(n)
+                if matches!(
+                    n.kind(),
+                    NodeKind::Value(ValueKind::Namespace(_) | ValueKind::Attribute(_))
+                ) =>
+            {
                 return Err(WRITE);
             }
             Item::Node(n) if method != "text" => {

@@ -22,6 +22,7 @@ pub(super) enum Computed {
     Element(Expr, Expr),
     Attribute(Expr, Expr),
     Pi(Expr, Expr),
+    Namespace(Expr, Expr),
     Document(Expr),
     Text(Expr),
     Comment(Expr),
@@ -82,6 +83,7 @@ pub(super) enum Axis {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Test {
     Any,
+    Namespace,
     Text,
     Comment,
     Pi(Option<String>),
@@ -139,7 +141,7 @@ pub(super) fn parse(
     source: &str,
     context: &StaticContext,
     language: Language,
-) -> Result<(Expr, Collation, Externals), Error> {
+) -> Result<(Expr, StaticContext, Externals), Error> {
     let mut p = Parser::new(source, context, language)?;
     if language == Language::XQuery && p.peek() == "xquery" && p.next_is("version") {
         p.pos += 2;
@@ -149,7 +151,7 @@ pub(super) fn parse(
         p.pos += 1;
         p.expect(";")?;
     }
-    let mut collation = context.collation.clone();
+    let mut compiled = context.clone();
     let mut seen_space = false;
     let mut seen_collation = false;
     while language == Language::XQuery && p.peek() == "declare" {
@@ -182,11 +184,50 @@ pub(super) fn parse(
         }
         let offset = p.tokens[p.pos].start;
         let uri = p.string_literal(literal)?;
-        collation = Collation::resolve_at(&uri, context.base_uri.as_deref())
+        compiled.collation = Collation::resolve_at(&uri, context.base_uri.as_deref())
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
         p.expect(";")?;
     }
-    let expr = p.sequence()?;
+    let mut bindings = Vec::new();
+    if language == Language::XQuery {
+        compiled
+            .namespaces
+            .entry("local".into())
+            .or_insert_with(|| "http://www.w3.org/2005/xquery-local-functions".into());
+        p.namespace_declarations(&mut compiled)?;
+        p.context = &compiled;
+        // Initialized prolog variables share the lexical binding machinery used by let.
+        while p.peek() == "declare" && p.next_is("variable") {
+            if bindings.len() >= 64 {
+                return Err(p.error("variable declaration limit exceeded"));
+            }
+            p.pos += 2;
+            p.expect("$")?;
+            let name = p.name("")?;
+            if p.scope.contains(&name) {
+                return Err(p.coded(XQST0049, "duplicate variable declaration"));
+            }
+            let required = if p.take("as") {
+                Some(p.sequence_type()?)
+            } else {
+                None
+            };
+            if !p.take(":=") {
+                return Err(p.error("expected initialized variable declaration"));
+            }
+            let mut value = p.single()?;
+            if let Some(target) = required {
+                value = Expr {
+                    offset: value.offset,
+                    kind: Kind::Type(types::Operator::Declared(target), Box::new(value)),
+                };
+            }
+            p.expect(";")?;
+            p.scope.push(name.clone());
+            bindings.push((name, value));
+        }
+    }
+    let mut expr = p.sequence()?;
     if p.peek() != "" {
         if matches!(expr.kind, Kind::Type(..))
             && (p.peek() == "?" || p.tokens[p.pos - 1].text == "?")
@@ -198,7 +239,14 @@ pub(super) fn parse(
         }
         return Err(p.error("unexpected trailing input"));
     }
-    Ok((expr, collation, p.externals))
+    for (name, value) in bindings.into_iter().rev() {
+        expr = Expr {
+            offset: value.offset,
+            kind: Kind::Let(name, Box::new(value), Box::new(expr)),
+        };
+    }
+    let externals = p.externals;
+    Ok((expr, compiled, externals))
 }
 
 struct Parser<'a, 'c> {
@@ -520,6 +568,57 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.pos += 1;
         Ok(value)
     }
+    fn namespace_declarations(&mut self, context: &mut StaticContext) -> Result<(), Error> {
+        let mut declared = std::collections::HashSet::new();
+        while self.peek() == "declare" {
+            let prefix = if self.next_is("namespace") {
+                self.pos += 2;
+                let prefix = self.peek();
+                if !ncname(prefix) {
+                    return Err(self.coded(XPST0003, "expected namespace prefix"));
+                }
+                self.pos += 1;
+                self.expect("=")?;
+                prefix
+            } else if self.next_is("default")
+                && self
+                    .tokens
+                    .get(self.pos + 2)
+                    .is_some_and(|t| t.text == "element")
+            {
+                self.pos += 3;
+                self.expect("namespace")?;
+                ""
+            } else {
+                break;
+            };
+            if !declared.insert(prefix) {
+                return Err(self.coded(
+                    if prefix.is_empty() {
+                        XQST0066
+                    } else {
+                        XQST0033
+                    },
+                    "duplicate namespace declaration",
+                ));
+            }
+            let literal = self.peek();
+            if !literal.starts_with(['\'', '"']) {
+                return Err(self.coded(XPST0003, "expected namespace URI"));
+            }
+            let uri = self.string_literal(literal)?;
+            if !prefix.is_empty() && uri.is_empty() {
+                return Err(self.coded(XQST0085, "empty prefixed namespace"));
+            }
+            if !crate::storage::valid_declaration(prefix, &uri) {
+                return Err(self.coded(XQST0070, "reserved namespace binding"));
+            }
+            context.namespace(prefix, &uri);
+            self.expect(";")?;
+        }
+        Ok(())
+    }
+
     fn declares_collation(&self) -> bool {
         self.peek() == "declare"
             && self.next_is("default")
@@ -666,7 +765,10 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn computed_constructor(&mut self, keyword: &str) -> Result<Option<Kind>, Error> {
-        let named = matches!(keyword, "element" | "attribute" | "processing-instruction");
+        let named = matches!(
+            keyword,
+            "element" | "attribute" | "processing-instruction" | "namespace"
+        );
         if !named && !matches!(keyword, "text" | "comment" | "document") {
             return Ok(None);
         }
@@ -685,7 +787,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             } else {
                 let offset = self.tokens[self.pos].start;
                 let lexical = self.peek();
-                let atom = if keyword == "processing-instruction" {
+                let atom = if matches!(keyword, "processing-instruction" | "namespace") {
                     if !ncname(lexical) {
                         return Err(self.coded(XPST0003, "expected NCName"));
                     }
@@ -721,6 +823,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             match keyword {
                 "element" => Computed::Element(name, body),
                 "attribute" => Computed::Attribute(name, body),
+                "namespace" => Computed::Namespace(name, body),
                 _ => Computed::Pi(name, body),
             }
         } else {
@@ -949,6 +1052,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     | "element"
                     | "attribute"
                     | "document-node"
+                    | "namespace-node"
             )
     }
     fn path(&mut self, start: Start) -> Result<Kind, Error> {
@@ -1218,8 +1322,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 | "node"
                 | "text"
                 | "comment"
+                | "namespace-node"
                 | "processing-instruction" => ItemType::Node(Box::new(self.test(false)?)),
-                "schema-element" | "schema-attribute" | "namespace-node" => {
+                "schema-element" | "schema-attribute" => {
                     return Err(self.error("unsupported node type"));
                 }
                 _ => return Err(self.coded(XPST0003, "invalid item type")),
@@ -1236,6 +1341,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             self.pos += 2;
             let test = match token {
                 "node" => Test::Any,
+                "namespace-node" => Test::Namespace,
                 "text" => Test::Text,
                 "comment" => Test::Comment,
                 "element" | "attribute" => {

@@ -239,9 +239,11 @@ impl Item<'_> {
             Self::Function(_) => return Err(super::FOTY0013),
             Self::Atomic(a) => a.clone(),
             Self::Node(n) => match n.kind() {
-                NodeKind::Value(ValueKind::Comment | ValueKind::ProcessingInstruction(_)) => {
-                    Atomic::String(n.string_value())
-                }
+                NodeKind::Value(
+                    ValueKind::Namespace(_)
+                    | ValueKind::Comment
+                    | ValueKind::ProcessingInstruction(_),
+                ) => Atomic::String(n.string_value()),
                 _ => Atomic::UntypedAtomic(n.string_value()),
             },
         })

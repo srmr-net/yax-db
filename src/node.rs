@@ -6,6 +6,8 @@ pub enum ValueKind {
     Comment,
     /// Name ID of the target. The value holds the instruction data.
     ProcessingInstruction(u32),
+    /// Transient XDM namespace node. Name ID zero denotes the default prefix.
+    Namespace(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +44,7 @@ impl Node32 {
     /// Returns None if an inline value exceeds 15 UTF-8 bytes.
     pub fn new(id: u64, dist: u32, kind: ValueKind, value: Value<'_>) -> Option<Self> {
         let (mut meta, name_id) = match kind {
+            ValueKind::Namespace(id) => (6, id),
             ValueKind::Text => (2, 0),
             ValueKind::Attribute(name) => (3, name),
             ValueKind::Comment => (4, 0),
@@ -128,6 +131,7 @@ impl Node32 {
             2 => ValueKind::Text,
             3 => ValueKind::Attribute(u32::from_le_bytes(self.name_id)),
             4 => ValueKind::Comment,
+            6 => ValueKind::Namespace(u32::from_le_bytes(self.name_id)),
             5 => ValueKind::ProcessingInstruction(u32::from_le_bytes(self.name_id)),
             _ => unreachable!("private node tag"),
         })

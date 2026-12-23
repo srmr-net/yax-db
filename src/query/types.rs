@@ -6,6 +6,7 @@ use parser::Test;
 pub(super) enum Operator {
     Instance(SequenceType),
     Treat(SequenceType),
+    Declared(SequenceType),
     Cast {
         target: String,
         optional: bool,
@@ -243,7 +244,8 @@ impl Operator {
         let boolean = |b| Ok(vec![Item::Atomic(Atomic::Boolean(b))]);
         match self {
             Self::Instance(target) => boolean(target.matches(&items)),
-            Self::Treat(target) if target.matches(&items) => Ok(items),
+            Self::Treat(target) | Self::Declared(target) if target.matches(&items) => Ok(items),
+            Self::Declared(_) => Err((XPTY0004, "value does not match declared variable type")),
             Self::Treat(_) => Err((XPDY0050, "value does not match required sequence type")),
             Self::Cast {
                 target,

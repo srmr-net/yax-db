@@ -85,7 +85,9 @@ impl<'a> Item<'a> {
         let name = || doc.name(p).ok_or(Error::InvalidTarget);
         let value = || doc.value(p).ok_or(Error::InvalidTarget);
         Ok(match doc.table().records()[p].kind() {
-            NodeKind::Document => return Err(Error::InvalidTarget),
+            NodeKind::Document | NodeKind::Value(ValueKind::Namespace(_)) => {
+                return Err(Error::InvalidTarget);
+            }
             NodeKind::Element(_) => Self::Element(name()?),
             NodeKind::Value(ValueKind::Attribute(_)) => Self::Attribute(name()?, value()?),
             NodeKind::Value(ValueKind::Text) => Self::Text(value()?),

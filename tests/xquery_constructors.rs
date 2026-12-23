@@ -247,3 +247,90 @@ fn computed_constructors_report_standard_errors() {
         assert_eq!(err.code, code, "{s}: {err}");
     }
 }
+
+#[test]
+fn namespace_nodes_have_identity_and_string_typed_values() {
+    check(
+        r#"let $n := namespace p {"urn:p"}, $d := namespace {()} {"urn:d"}
+        return ($n instance of namespace-node(), $n instance of node(),
+                $n is $n, $n is namespace p {"urn:p"}, root($n) is $n,
+                empty($n/..), empty($n/node()), count($n/self::namespace-node()),
+                name($n), local-name($n), namespace-uri($n), string($n), data($n) instance of xs:string,
+                empty(node-name($d)), name($d), string($d),
+                deep-equal($n,namespace p {"urn:p"}), deep-equal($n,namespace q {"urn:p"}))"#,
+        &[
+            "true", "true", "true", "false", "true", "true", "true", "1", "p", "p", "", "urn:p",
+            "true", "true", "", "urn:d", "true", "false",
+        ],
+    );
+    assert!(Query::xpath("namespace p {'urn:p'}").is_err());
+}
+
+#[test]
+fn namespace_bindings_are_dynamic_and_survive_copy() {
+    check(
+        r#"declare namespace b = "urn:b";
+        declare variable $prefix := <prefix>p</prefix>;
+        declare variable $binding as namespace-node() := namespace {$prefix} {"urn:p"};
+        let $e := element b:book { $binding, attribute id {7}, $binding, namespace {""} {"urn:d"}, <leaf/> }
+        return let $copy := <outer>{$e}</outer>
+        return (namespace-uri-for-prefix("p",$copy/*),namespace-uri-for-prefix("",$copy/*),
+            namespace-uri($copy/*/*), name(element {resolve-QName("p:title",$e)} {}),count($e/@*))"#,
+        &["urn:p", "urn:d", "", "p:title", "1"],
+    );
+    check(
+        r#"serialize(<e>{namespace p {"urn:p"}, namespace p {"urn:p"}}</e>)"#,
+        &[r#"<e xmlns:p="urn:p"/>"#],
+    );
+    check(
+        r#"declare default element namespace "urn:books"; namespace-uri(element book {})"#,
+        &["urn:books"],
+    );
+}
+
+#[test]
+fn explicit_namespace_bindings_preserve_expanded_names() {
+    check(
+        r#"let $e := element {QName("urn:old","p:book")} {
+        attribute {QName("urn:old","p:id")} {7}, namespace p {"urn:new"} }
+        return (namespace-uri($e),namespace-uri($e/@*),namespace-uri-for-prefix("p",$e),
+            name($e) != "p:book", name($e/@*) != "p:id", exists(parse-xml(serialize($e))/*/@Q{urn:old}id))"#,
+        &["urn:old", "urn:old", "urn:new", "true", "true", "true"],
+    );
+}
+
+#[test]
+fn namespace_errors_and_scope() {
+    for (s, code) in [
+        ("namespace {'x:y'} {'u'}", XQDY0074),
+        ("namespace {1} {'u'}", XPTY0004),
+        ("namespace {('a','b')} {'u'}", XPTY0004),
+        ("namespace xmlns {'u'}", XQDY0101),
+        ("namespace xml {'u'}", XQDY0101),
+        ("namespace p {()}", XQDY0101),
+        ("<e>{namespace p {'one'},namespace p {'two'}}</e>", XQDY0102),
+        ("<e xmlns:p='one'>{namespace p {'two'}}</e>", XQDY0102),
+        ("element e {namespace {''} {'u'}}", XQDY0102),
+        ("<e>{1,namespace p {'u'}}</e>", XQTY0024),
+        ("document {namespace p {'u'}}", XPTY0004),
+        ("serialize(namespace p {'u'})", SENR0001),
+        ("<e>{namespace p {'u'}, element p:child {}}</e>", XPST0081),
+        (
+            "declare namespace p='u'; declare namespace p='v'; <e/>",
+            XQST0033,
+        ),
+        (
+            "declare variable $p := 1; declare variable $p := 2; $p",
+            XQST0049,
+        ),
+        (
+            "declare variable $p as namespace-node() := 'u'; $p",
+            XPTY0004,
+        ),
+    ] {
+        let err = Query::xquery(s)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{s}: {err}");
+    }
+}

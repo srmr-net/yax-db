@@ -150,6 +150,9 @@ impl TableBuilder {
         let node = Node32::new(pre as u64, (pre - parent) as u32, kind, value)
             .ok_or(BuildError::InlineTooLong)?;
         match kind {
+            ValueKind::Namespace(_) if !self.fragment || parent != 0 => {
+                return Err(BuildError::InvalidName);
+            }
             ValueKind::Attribute(_) => {
                 let count = self.nodes[parent].attribute_count();
                 if parent == 0 || pre - parent != 1 + count as usize {

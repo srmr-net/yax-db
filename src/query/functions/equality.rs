@@ -217,7 +217,8 @@ fn trees(left: &Node<'_>, right: &Node<'_>, collation: &Collation) -> bool {
                     return false;
                 }
             }
-            (Value(Text), Value(Text))
+            (Value(ValueKind::Namespace(_)), Value(ValueKind::Namespace(_)))
+            | (Value(Text), Value(Text))
             | (Value(Comment), Value(Comment))
             | (Value(Attribute(_)), Value(Attribute(_)))
             | (Value(ProcessingInstruction(_)), Value(ProcessingInstruction(_))) => {

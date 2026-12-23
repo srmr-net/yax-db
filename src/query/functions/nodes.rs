@@ -61,7 +61,7 @@ fn path(d: &Document, p: usize, root: usize) -> String {
             }
             Value(Comment) => "comment()".into(),
             Value(Text) => "text()".into(),
-            Document => break,
+            Document | Value(Namespace(_)) => break,
         };
         if !matches!(kind, Value(Attribute(_))) {
             let parent = table.parent(i).unwrap();
@@ -194,6 +194,9 @@ pub(super) fn call<'a>(
                 return Ok(vec![]);
             };
             text_type("anyURI", uri.clone())
+        }
+        "base-uri" if matches!(n.kind(), NodeKind::Value(ValueKind::Namespace(_))) => {
+            return Ok(vec![]);
         }
         "base-uri" => {
             let mut base = ctx

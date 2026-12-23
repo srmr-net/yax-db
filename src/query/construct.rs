@@ -49,12 +49,17 @@ impl Query {
                 }
                 Item::Node(n) => {
                     atomic = false;
-                    if document && matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))) {
+                    if document
+                        && matches!(
+                            n.kind(),
+                            NodeKind::Value(ValueKind::Attribute(_) | ValueKind::Namespace(_))
+                        )
+                    {
                         return Err(Error::new(
                             &self.source,
                             expr.offset,
                             XPTY0004,
-                            "attribute in document content",
+                            "attribute or namespace in document content",
                         ));
                     }
                     content.copy(b, &n).map_err(|code| {
@@ -133,7 +138,10 @@ impl Query {
         q.namespaces = namespaces.clone();
         let element = resolve(name, false, namespaces).unwrap();
         let pre = b.start_element(element).map_err(build)?;
-        let mut content = Content::default();
+        let mut content = Content {
+            owner: pre,
+            ..Default::default()
+        };
         content
             .prefixes
             .insert(element.prefix.into(), element.uri.into());
@@ -152,6 +160,7 @@ impl Query {
             }
             if let Some(prefix) = declaration(name) {
                 b.declare(pre, prefix, &text).map_err(build)?;
+                content.declared.insert(prefix.into());
                 content.prefixes.insert(prefix.into(), text);
             } else {
                 let attr = resolve(name, true, namespaces).unwrap();
@@ -180,6 +189,8 @@ impl Query {
 
 #[derive(Default)]
 struct Content {
+    owner: usize,
+    declared: HashSet<String>,
     text: String,
     has_child: bool,
     attributes: HashSet<(String, String)>,
@@ -192,6 +203,50 @@ impl Content {
             self.text.clear();
             self.has_child = true;
         }
+        Ok(())
+    }
+
+    fn namespace(
+        &mut self,
+        b: &mut DocumentBuilder,
+        prefix: &str,
+        uri: &str,
+    ) -> Result<(), ErrorCode> {
+        if self.has_child || !self.text.is_empty() {
+            return Err(XQTY0024);
+        }
+        if self.declared.contains(prefix) {
+            return if self.prefixes[prefix] == uri {
+                Ok(())
+            } else {
+                Err(XQDY0102)
+            };
+        }
+        if let Some(old) = self.prefixes.get(prefix)
+            && old != uri
+        {
+            // Explicit namespace nodes win over inferred QName prefixes. An
+            // unqualified element cannot acquire a prefix for the empty URI.
+            if old.is_empty() {
+                return Err(XQDY0102);
+            }
+            let fresh = (1..)
+                .map(|i| format!("ns{i}"))
+                .find(|p| !self.prefixes.contains_key(p))
+                .unwrap();
+            let last = if prefix.is_empty() {
+                self.owner
+            } else {
+                self.owner + self.attributes.len()
+            };
+            for pre in self.owner..=last {
+                b.replace_prefix(pre, prefix, &fresh);
+            }
+            self.prefixes.insert(fresh, old.clone());
+        }
+        b.declare(self.owner, prefix, uri).map_err(|_| XQDY0101)?;
+        self.prefixes.insert(prefix.into(), uri.into());
+        self.declared.insert(prefix.into());
         Ok(())
     }
 
@@ -253,6 +308,9 @@ impl Content {
                     }
                 }
             }
+            NodeKind::Value(ValueKind::Namespace(_)) => {
+                self.namespace(b, d.name(p).map_or("", |q| q.local), d.value(p).unwrap())?;
+            }
             NodeKind::Value(ValueKind::Attribute(_)) => {
                 self.attribute(b, d.name(p).unwrap(), d.value(p).unwrap())?;
             }
@@ -297,6 +355,7 @@ fn copy_subtree(b: &mut DocumentBuilder, d: &Document, root: usize) -> Result<()
             NodeKind::Value(kind) => {
                 let text = d.value(i).unwrap();
                 match kind {
+                    ValueKind::Namespace(_) => return Err(BuildError::InvalidName),
                     ValueKind::Attribute(_) => b.attribute(d.name(i).unwrap(), text)?,
                     ValueKind::Text => b.text(text)?,
                     ValueKind::Comment => b.comment(text)?,
@@ -439,6 +498,7 @@ impl Query {
                         .map_err(|code| fail(code, "invalid attribute"))?
                 } else {
                     let pre = b.start_element(name).map_err(build)?;
+                    content.owner = pre;
                     content.prefixes.insert(prefix, q.uri);
                     self.insert_content(body, ctx, &mut b, &mut content, false)?;
                     content.flush(&mut b).map_err(build)?;
@@ -446,6 +506,34 @@ impl Query {
                 };
                 b.end_element().map_err(build)?;
                 root
+            }
+            Namespace(expr, body) => {
+                let mut items = self.stream(expr, ctx, &mut vec![])?.expanded();
+                let prefix = if let Some(item) = items.next().transpose()? {
+                    let a = item
+                        .atomize()
+                        .map_err(|code| fail(code, "cannot atomize namespace prefix"))?;
+                    if items.next().transpose()?.is_some()
+                        || !(types::subtype(a.type_name(), "string")
+                            || matches!(a, Atomic::UntypedAtomic(_)))
+                    {
+                        return Err(fail(
+                            XPTY0004,
+                            "expected zero or one namespace prefix string",
+                        ));
+                    }
+                    a.string_value()
+                } else {
+                    String::new()
+                };
+                if !prefix.is_empty() && !crate::import::ncname(&prefix) {
+                    return Err(fail(XQDY0074, "invalid namespace prefix"));
+                }
+                let uri = self.simple_content(body, ctx)?.unwrap_or_default();
+                if uri.is_empty() || !crate::storage::valid_declaration(&prefix, &uri) {
+                    return Err(fail(XQDY0101, "invalid namespace binding"));
+                }
+                b.namespace_node(&prefix, &uri).map_err(build)?
             }
             Document(body) => {
                 self.insert_content(body, ctx, &mut b, &mut content, true)?;

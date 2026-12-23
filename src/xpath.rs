@@ -71,6 +71,7 @@ impl Document {
                 NodeKind::Value(kind) => {
                     let value = self.value(pre).ok_or(QueryError::MissingRecord(pre))?;
                     match kind {
+                        ValueKind::Namespace(_) => return Err(QueryError::MissingRecord(pre)),
                         ValueKind::Text => xot.append_text(parent, value)?,
                         ValueKind::Comment => xot.append_comment(parent, value)?,
                         ValueKind::Attribute(_) => {

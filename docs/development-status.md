@@ -2,7 +2,8 @@
 
 The native XQuery engine supports [direct XML constructors](query-engine.md#direct-xml-constructors)
 and [computed constructors](query-engine.md#computed-constructors) for elements,
-attributes, documents, text, comments and processing instructions.
+attributes, documents, text, comments, processing instructions and
+[namespace nodes](query-engine.md#computed-namespace-constructors).
 See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#experimental-typed-queries).
 
 ## Implementation decisions
@@ -71,8 +72,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   to the shorter input.
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
-- Native XQuery supports sequential `let` and simple `for` bindings.
-  Computed namespace constructors, full FLWOR, module compilation and XQuery
+- Native XQuery supports sequential `let` and simple `for` bindings, static
+  namespace declarations and initialized prolog variables.
+  Namespace copy policies, full FLWOR, module compilation and XQuery
   Update remain pending. Native XSLT 3.0 and version 4.0 language support
   are on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
@@ -90,14 +92,16 @@ binding twice used 114.21 MiB. These are local medians over three runs.
 
 Six focused QT3 XQuery 3.1 sets (`prod-DirAttributeList`, `prod-DirectConstructor`,
 `prod-DirElemConstructor`, `prod-DirElemContent` and its `.namespace` and
-`.whitespace` variants) had 556 passes, 41 rejections, 45 skips and zero
-mismatches across 642 in-scope cases.
+`.whitespace` variants) had 578 passes, 20 rejections, 43 skips and zero
+mismatches across 642 in-scope cases. One case, `Constr-cont-document-3`,
+hit the one-million-item materialization limit during type checking.
 
-The six QT3 computed constructor sets (`prod-CompElemConstructor` and its
-`Attr`, `Doc`, `Text`, `Comment` and `PI` counterparts) had 353 passes,
-16 rejections, 41 skips and zero mismatches across 410 in-scope cases.
-All 16 rejections use unsupported prolog declarations. A full XQuery
-baseline remains pending.
+The seven QT3 computed constructor sets (`prod-CompElemConstructor` and its
+`Attr`, `Doc`, `Text`, `Comment`, `PI` and `Namespace` counterparts) had
+396 passes, 22 rejections, 36 skips and zero mismatches across 454 in-scope
+cases. The namespace set alone had 30 passes, 12 rejections and two skips.
+Remaining cases need copy policies, declared functions, modules or schemas.
+A full XQuery baseline remains pending.
 
 Both catalogs ran under the native XPath 3.1 profile. Indexed and scan-only
 reports matched case by case. The catalogs overlap, so report them separately.
@@ -127,8 +131,8 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Extend XQuery prolog support for namespace declarations and revisit
-   the rejected constructor tests.
+1. Implement `declare copy-namespaces` and test the four preservation and
+   inheritance combinations against `nscons-031` through `nscons-034`.
 2. Extend FLWOR with positional variables,
    filtering, ordering and grouping. Track XQuery conformance separately
    from the XPath 3.1 checkpoint.
@@ -139,7 +143,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **225 tests with two ignored**.
+The latest serial workspace run passed **229 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

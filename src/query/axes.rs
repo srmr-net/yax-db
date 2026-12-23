@@ -26,6 +26,7 @@ pub(super) fn matches_kind(doc: &Document, p: usize, test: &Test, attribute: boo
     };
     match test {
         Test::Any => true,
+        Test::Namespace => matches!(kind, NodeKind::Value(ValueKind::Namespace(_))),
         Test::Element(name, annotation, _) => {
             matches!(kind, NodeKind::Element(_))
                 && named(name)

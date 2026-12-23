@@ -62,7 +62,7 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   General comparisons of integer ranges and singleton integers can use
   endpoints directly, including reversed ranges. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
-  Computed namespace constructors, full FLWOR and function declarations
+  Full FLWOR and function declarations
   remain outside this subset.
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
@@ -445,8 +445,36 @@ and joined with spaces. `text { () }` returns an empty sequence, while
 `text { "" }` creates a zero-length text node.
 
 Document constructors allow multiple children and reject attributes.
-Standalone attributes have no XDM parent. Computed namespace nodes
-remain unsupported.
+Standalone attributes have no XDM parent.
+
+### Computed namespace constructors
+
+Use `namespace p { "urn:books" }` for a literal prefix or supply the prefix
+as an expression. An empty sequence or empty string selects the default
+namespace. The following query creates `<book xmlns:b="urn:books"/>`.
+
+```xquery
+declare variable $prefix := "b";
+let $binding := namespace { $prefix } { "urn:books" }
+return element book { $binding }
+```
+
+A standalone `namespace-node()` has its own identity, no parent and an
+`xs:string` typed value. XML serialization requires an enclosing element.
+Insert bindings before child content. Identical bindings coalesce. Conflicting
+explicit bindings raise `XQDY0102`. The builder can change inferred prefixes
+to preserve the expanded names of elements and attributes.
+
+Computed bindings affect the resulting tree. Use `resolve-QName()` to read
+them at runtime. To resolve literal names during compilation, use
+`declare namespace b = "urn:books";` or `declare default element namespace
+"urn:books";`. Initialized prolog variables can reference earlier declarations
+and specify a sequence type. Forward references, external declarations and
+`declare copy-namespaces` remain unsupported.
+
+The in-memory builder uses tag 6 only for standalone namespace nodes.
+Elements store bindings as declarations. Persistent snapshots still reject
+tag 6 and require no migration.
 
 ### Lazy sequences
 
@@ -648,7 +676,7 @@ context, such as namespace bindings, in cache keys.
    unsupported standalone XPath expression to Xee as a whole. Avoid
    passing stringified intermediate results between engines. Report
    unsupported XQuery features explicitly.
-3. Add computed namespace constructors, FLWOR clauses, functions and modules. Keep
+3. Add FLWOR clauses, functions and modules. Keep
    updates separate from read evaluation. Translate supported updates
    into [atomic edit batches](transaction-design.md) after validation.
 4. Compare native and Xee behavior on their shared subset. Use conformance

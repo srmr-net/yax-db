@@ -118,6 +118,7 @@ fn list_nodes(doc: &Document, out: &mut impl Write) -> io::Result<()> {
             NodeKind::Document => "document",
             NodeKind::Element(_) => "element",
             NodeKind::Value(ValueKind::Attribute(_)) => "attribute",
+            NodeKind::Value(ValueKind::Namespace(_)) => "namespace",
             NodeKind::Value(ValueKind::Text) => "text",
             NodeKind::Value(ValueKind::Comment) => "comment",
             NodeKind::Value(ValueKind::ProcessingInstruction(_)) => "pi",

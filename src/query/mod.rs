@@ -47,6 +47,9 @@ pub enum Language {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     XQST0070,
+    XQST0033,
+    XQST0049,
+    XQST0066,
     XQST0040,
     XQST0071,
     XQST0022,
@@ -61,6 +64,8 @@ pub enum ErrorCode {
     XQDY0072,
     XQDY0074,
     XQDY0096,
+    XQDY0101,
+    XQDY0102,
     XQTY0024,
     XQTY0105,
     XQST0039,
@@ -156,9 +161,9 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0090 | XQST0118 | XQST0070
-            | XQST0039 | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003
-            | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XQST0033 | XQST0049 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
+            | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0038 | XQST0068 | XQST0052
+            | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -258,14 +263,14 @@ impl StaticContext {
     }
 
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
-        let (expr, collation, externals) = parser::parse(source, self, language)?;
+        let (expr, compiled, externals) = parser::parse(source, self, language)?;
         Ok(Query {
             base_uri: self.base_uri.clone(),
             expr: Arc::new(expr),
             externals: Arc::new(externals),
-            collation,
+            collation: compiled.collation,
             source: source.into(),
-            namespaces: Arc::new(self.namespaces.clone()),
+            namespaces: Arc::new(compiled.namespaces),
         })
     }
 }

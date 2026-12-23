@@ -145,9 +145,11 @@ impl Document {
     pub fn name(&self, pre: usize) -> Option<Name<'_>> {
         let id = match self.table.records().get(pre)?.kind() {
             NodeKind::Element(id)
-            | NodeKind::Value(ValueKind::Attribute(id) | ValueKind::ProcessingInstruction(id)) => {
-                id
-            }
+            | NodeKind::Value(
+                ValueKind::Namespace(id)
+                | ValueKind::Attribute(id)
+                | ValueKind::ProcessingInstruction(id),
+            ) => id,
             _ => return None,
         };
         let (uri, local) = self.names().resolve(id)?;
@@ -213,6 +215,13 @@ impl DocumentBuilder {
         }
     }
 
+    // Namespace fixup may change a QName's prefix without changing its expanded name.
+    pub(crate) fn replace_prefix(&mut self, pre: usize, old: &str, new: &str) {
+        if self.storage.prefixes.get(&pre).map_or("", AsRef::as_ref) == old {
+            self.remember_prefix(pre, new);
+        }
+    }
+
     pub(crate) fn declare(
         &mut self,
         pre: usize,
@@ -253,6 +262,15 @@ impl DocumentBuilder {
     ) -> Result<usize, BuildError> {
         let (id, _) = self.intern(Name::unqualified(target))?;
         self.push(ValueKind::ProcessingInstruction(id), data)
+    }
+
+    pub(crate) fn namespace_node(&mut self, prefix: &str, uri: &str) -> Result<usize, BuildError> {
+        let id = if prefix.is_empty() {
+            0
+        } else {
+            self.intern(Name::unqualified(prefix))?.0
+        };
+        self.push(ValueKind::Namespace(id), uri)
     }
 
     pub fn text(&mut self, text: &str) -> Result<usize, BuildError> {
