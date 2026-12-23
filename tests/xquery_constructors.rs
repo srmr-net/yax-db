@@ -173,3 +173,77 @@ fn boundary_space_respects_prolog_and_literal_content() {
         assert_eq!(Query::xquery(source).unwrap_err().code, code);
     }
 }
+
+#[test]
+fn computed_nodes_mix_with_direct_xml_and_preserve_scope() {
+    check(
+        r#"let $title := "A &amp; B" return serialize(element book {
+        attribute id { 1, 2 }, element title { $title },
+        comment { "note" }, processing-instruction { "go" } { "  yes" }
+    })"#,
+        &[r#"<book id="1 2"><title>A &amp; B</title><!--note--><?go yes?></book>"#],
+    );
+    check(
+        r#"let $make := function($tag) {element {$tag} {text {"ok"}}}
+        return serialize(<r>{for $n in ("a","b") return $make($n)}</r>)"#,
+        &["<r><a>ok</a><b>ok</b></r>"],
+    );
+    check(
+        "empty(text {()}), count(text {''}), string(element x {1,2,text {'!'},3,4})",
+        &["true", "1", "1 2!3 4"],
+    );
+    assert!(Query::xpath("element book {'title'}").is_err());
+}
+
+#[test]
+fn computed_names_resolve_prefixes_and_uri_qualified_names() {
+    check(
+        r#"let $r := <r xmlns:p="urn:p" xmlns="urn:d">{element p:x {
+        attribute {"p:id"} { 4 }, element book { }
+    }}</r> return (namespace-uri($r/*), namespace-uri($r/*/@*), namespace-uri($r/*/*))"#,
+        &["urn:p", "urn:p", "urn:d"],
+    );
+    check(
+        r#"namespace-uri(element Q{z&#x20;z}x {}),namespace-uri(attribute {" Q{ a  b }x "} {}),
+        name(element {QName("urn:n", "p:item")} {}),name(attribute {QName("http://www.w3.org/XML/1998/namespace","space")} {})"#,
+        &["z z", "a b", "p:item", "xml:space"],
+    );
+}
+
+#[test]
+fn computed_document_and_attribute_have_distinct_root_behavior() {
+    check(
+        r#"let $a := attribute id {42}, $doc := document { element r { $a }, <b/> }
+       return (empty($a/..),root($a) is $a, empty($a/ancestor::node()),
+               count($doc/*),$doc/r/.. is $doc,root($doc/r/@id) is $doc,
+               $doc/r/@id is $a, $doc/r/@id)"#,
+        &["true", "true", "true", "2", "true", "true", "false", "42"],
+    );
+    check(
+        "serialize(document {text {'a'},document {<e/>},'b'})",
+        &["a<e/>b"],
+    );
+}
+
+#[test]
+fn computed_constructors_report_standard_errors() {
+    for (s, code) in [
+        ("element {42} {}", XPTY0004),
+        ("element {('a','b')} {}", XPTY0004),
+        ("element p:x {}", XPST0081),
+        ("element {'p:x'} {}", XQDY0074),
+        ("attribute xmlns {}", XQDY0044),
+        ("comment {'bad--comment'}", XQDY0072),
+        ("processing-instruction xml {}", XQDY0064),
+        ("processing-instruction {'a:b'} {}", XQDY0041),
+        ("processing-instruction go {'?>'}", XQDY0026),
+        ("document {attribute x {}}", XPTY0004),
+        ("element e {1,attribute x {}}", XQTY0024),
+        ("element e {attribute a {},attribute a {}}", XQDY0025),
+    ] {
+        let err = Query::xquery(s)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{s}: {err}");
+    }
+}

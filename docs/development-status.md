@@ -1,7 +1,8 @@
 # YAX-DB development status
 
-The native XQuery engine now supports [direct XML constructors](query-engine.md#direct-xml-constructors)
-with enclosed expressions. The next milestone is computed node constructors.
+The native XQuery engine supports [direct XML constructors](query-engine.md#direct-xml-constructors)
+and [computed constructors](query-engine.md#computed-constructors) for elements,
+attributes, documents, text, comments and processing instructions.
 See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#experimental-typed-queries).
 
 ## Implementation decisions
@@ -71,7 +72,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
 - Native XQuery supports sequential `let` and simple `for` bindings.
-  Computed constructors, full FLWOR, module compilation and XQuery
+  Computed namespace constructors, full FLWOR, module compilation and XQuery
   Update remain pending. Native XSLT 3.0 and version 4.0 language support
   are on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
@@ -89,8 +90,14 @@ binding twice used 114.21 MiB. These are local medians over three runs.
 
 Six focused QT3 XQuery 3.1 sets (`prod-DirAttributeList`, `prod-DirectConstructor`,
 `prod-DirElemConstructor`, `prod-DirElemContent` and its `.namespace` and
-`.whitespace` variants) had 534 passes, 63 rejections, 45 skips and zero
-mismatches across 642 in-scope cases. A full XQuery baseline remains pending.
+`.whitespace` variants) had 556 passes, 41 rejections, 45 skips and zero
+mismatches across 642 in-scope cases.
+
+The six QT3 computed constructor sets (`prod-CompElemConstructor` and its
+`Attr`, `Doc`, `Text`, `Comment` and `PI` counterparts) had 353 passes,
+16 rejections, 41 skips and zero mismatches across 410 in-scope cases.
+All 16 rejections use unsupported prolog declarations. A full XQuery
+baseline remains pending.
 
 Both catalogs ran under the native XPath 3.1 profile. Indexed and scan-only
 reports matched case by case. The catalogs overlap, so report them separately.
@@ -121,8 +128,8 @@ categories and suite revisions.
 ## Immediate next steps
 
 1. Extend XQuery prolog support for namespace declarations and revisit
-   the rejected direct constructor tests.
-2. Add computed constructors and extend FLWOR with positional variables,
+   the rejected constructor tests.
+2. Extend FLWOR with positional variables,
    filtering, ordering and grouping. Track XQuery conformance separately
    from the XPath 3.1 checkpoint.
 3. Triage the shared mismatches above and extend serialization assertion
@@ -132,7 +139,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **221 tests with two ignored**.
+The latest serial workspace run passed **225 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

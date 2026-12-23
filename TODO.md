@@ -91,7 +91,8 @@ fallback for unsupported standalone XPath expressions during migration.
 ### XQuery
 
 - [x] Support direct XML constructors with enclosed expressions.
-- [ ] Add computed node constructors and extend QT3 XQuery coverage.
+- [x] Add computed element, attribute, document, text, comment and processing instruction constructors and run their QT3 sets.
+- [ ] Represent namespace nodes in XDM and implement computed namespace constructors.
 - [ ] Implement nested FLWOR expressions with positional variables, filtering, ordering and grouping.
 - [ ] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
 - [ ] Add user-defined functions, modules, imports and aggregation.

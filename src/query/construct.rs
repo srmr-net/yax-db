@@ -29,6 +29,81 @@ impl Query {
         )])
     }
 
+    fn insert_content(
+        &self,
+        expr: &Expr,
+        ctx: &DynamicContext<'_>,
+        b: &mut DocumentBuilder,
+        content: &mut Content,
+        document: bool,
+    ) -> Result<(), Error> {
+        let mut atomic = false;
+        for item in self.stream(expr, ctx, &mut vec![])?.expanded() {
+            match item? {
+                Item::Atomic(a) => {
+                    if atomic {
+                        content.text.push(' ');
+                    }
+                    content.text.push_str(&a.string_value());
+                    atomic = true;
+                }
+                Item::Node(n) => {
+                    atomic = false;
+                    if document && matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))) {
+                        return Err(Error::new(
+                            &self.source,
+                            expr.offset,
+                            XPTY0004,
+                            "attribute in document content",
+                        ));
+                    }
+                    content.copy(b, &n).map_err(|code| {
+                        Error::new(
+                            &self.source,
+                            expr.offset,
+                            code,
+                            "cannot insert node into constructor",
+                        )
+                    })?;
+                }
+                Item::Function(_) => {
+                    return Err(Error::new(
+                        &self.source,
+                        expr.offset,
+                        XQTY0105,
+                        "function in constructor content",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Keep an empty sequence distinct from a single empty string for text {}.
+    fn simple_content(
+        &self,
+        expr: &Expr,
+        ctx: &DynamicContext<'_>,
+    ) -> Result<Option<String>, Error> {
+        let mut text = None;
+        for item in self.stream(expr, ctx, &mut vec![])?.expanded() {
+            let value = item?.atomize().map_err(|code| {
+                Error::new(
+                    &self.source,
+                    expr.offset,
+                    code,
+                    "cannot atomize constructor content",
+                )
+            })?;
+            if let Some(s) = &mut text {
+                String::push(s, ' ');
+            }
+            text.get_or_insert_with(String::new)
+                .push_str(&value.string_value());
+        }
+        Ok(text)
+    }
+
     fn emit(
         &self,
         part: &Constructor,
@@ -68,21 +143,8 @@ impl Query {
                 match p {
                     Part::Text(s) => text.push_str(s),
                     Part::Hole(expr) => {
-                        let mut first = true;
-                        for item in q.stream(expr, ctx, &mut vec![])?.expanded() {
-                            if !first {
-                                text.push(' ');
-                            }
-                            first = false;
-                            let a = item?.atomize().map_err(|code| {
-                                Error::new(
-                                    &self.source,
-                                    expr.offset,
-                                    code,
-                                    "cannot atomize attribute content",
-                                )
-                            })?;
-                            text.push_str(&a.string_value());
+                        if let Some(value) = q.simple_content(expr, ctx)? {
+                            text.push_str(&value);
                         }
                     }
                     _ => unreachable!(),
@@ -102,37 +164,7 @@ impl Query {
             match part {
                 Part::Text(s) => content.text.push_str(s),
                 Part::Hole(expr) => {
-                    let mut atomic = false;
-                    for item in q.stream(expr, ctx, &mut vec![])?.expanded() {
-                        match item? {
-                            Item::Atomic(a) => {
-                                if atomic {
-                                    content.text.push(' ');
-                                }
-                                content.text.push_str(&a.string_value());
-                                atomic = true;
-                            }
-                            Item::Node(n) => {
-                                atomic = false;
-                                content.copy(b, &n).map_err(|code| {
-                                    Error::new(
-                                        &self.source,
-                                        expr.offset,
-                                        code,
-                                        "cannot insert node into element",
-                                    )
-                                })?;
-                            }
-                            Item::Function(_) => {
-                                return Err(Error::new(
-                                    &self.source,
-                                    expr.offset,
-                                    XQTY0105,
-                                    "function in element content",
-                                ));
-                            }
-                        }
-                    }
+                    q.insert_content(expr, ctx, b, &mut content, false)?;
                 }
                 _ => {
                     content.flush(b).map_err(build)?;
@@ -168,7 +200,7 @@ impl Content {
         b: &mut DocumentBuilder,
         name: Name<'_>,
         value: &str,
-    ) -> Result<(), ErrorCode> {
+    ) -> Result<usize, ErrorCode> {
         if self.has_child || !self.text.is_empty() {
             return Err(XQTY0024);
         }
@@ -201,8 +233,7 @@ impl Content {
             },
             &value,
         )
-        .map_err(|_| Unsupported)?;
-        Ok(())
+        .map_err(|_| Unsupported)
     }
 
     fn copy(&mut self, b: &mut DocumentBuilder, n: &Node<'_>) -> Result<(), ErrorCode> {
@@ -223,7 +254,7 @@ impl Content {
                 }
             }
             NodeKind::Value(ValueKind::Attribute(_)) => {
-                self.attribute(b, d.name(p).unwrap(), d.value(p).unwrap())?
+                self.attribute(b, d.name(p).unwrap(), d.value(p).unwrap())?;
             }
             NodeKind::Value(ValueKind::Text) => self.text.push_str(&n.string_value()),
             _ => {
@@ -282,4 +313,173 @@ fn copy_subtree(b: &mut DocumentBuilder, d: &Document, root: usize) -> Result<()
         }
     }
     Ok(())
+}
+
+impl Query {
+    fn constructor_name(
+        &self,
+        expr: &Expr,
+        ctx: &DynamicContext<'_>,
+        attr: bool,
+        pi: bool,
+    ) -> Result<(String, QName), Error> {
+        let fail = |code, msg| Error::new(&self.source, expr.offset, code, msg);
+        let mut items = self.stream(expr, ctx, &mut vec![])?.expanded();
+        let Some(item) = items.next().transpose()? else {
+            return Err(fail(XPTY0004, "empty constructor name"));
+        };
+        if items.next().transpose()?.is_some() {
+            return Err(fail(XPTY0004, "multiple constructor names"));
+        }
+        let a = item
+            .atomize()
+            .map_err(|code| fail(code, "cannot atomize name"))?;
+        let lexical = a.string_value();
+        let (mut prefix, q) = if let Atomic::QName(q) = a.primitive()
+            && !pi
+        {
+            (
+                lexical.split_once(':').map_or("", |p| p.0).to_owned(),
+                q.clone(),
+            )
+        } else {
+            if !types::subtype(a.type_name(), "string") && !matches!(a, Atomic::UntypedAtomic(_)) {
+                return Err(fail(XPTY0004, "expected string or QName"));
+            }
+            let name = lexical.trim_matches([' ', '\t', '\n', '\r']);
+            if pi {
+                if !crate::import::ncname(name) {
+                    return Err(fail(XQDY0041, "invalid processing instruction target"));
+                }
+                if name.eq_ignore_ascii_case("xml") {
+                    return Err(fail(XQDY0064, "reserved processing instruction target"));
+                }
+                return Ok((
+                    String::new(),
+                    QName {
+                        local: name.into(),
+                        uri: String::new(),
+                    },
+                ));
+            }
+            if let Some((uri, local)) = name.strip_prefix("Q{").and_then(|s| s.split_once('}')) {
+                if uri.contains('{') || !crate::import::ncname(local) {
+                    return Err(fail(XQDY0074, "invalid URI-qualified name"));
+                }
+                (
+                    String::new(),
+                    QName {
+                        uri: uri.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+                        local: local.into(),
+                    },
+                )
+            } else {
+                if let Some((p, _)) = name.split_once(':')
+                    && !crate::import::ncname(p)
+                {
+                    return Err(fail(XQDY0074, "invalid QName prefix"));
+                }
+                let n = resolve(name, attr, &self.namespaces)
+                    .ok_or_else(|| fail(XQDY0074, "unknown name prefix"))?;
+                if !crate::import::ncname(n.local) {
+                    return Err(fail(XQDY0074, "invalid local name"));
+                }
+                (
+                    n.prefix.to_owned(),
+                    QName {
+                        uri: n.uri.into(),
+                        local: n.local.into(),
+                    },
+                )
+            }
+        };
+        if attr && prefix.is_empty() && q.uri == "http://www.w3.org/XML/1998/namespace" {
+            prefix = "xml".into();
+        }
+        if !crate::storage::valid_declaration(&prefix, &q.uri)
+            || (attr && q.uri.is_empty() && q.local == "xmlns")
+        {
+            return Err(fail(
+                if attr { XQDY0044 } else { XQDY0096 },
+                "reserved constructor name",
+            ));
+        }
+        if attr && !q.uri.is_empty() && prefix.is_empty() {
+            prefix = "ns1".into();
+        }
+        Ok((prefix, q))
+    }
+
+    pub(super) fn computed<'a>(
+        &self,
+        c: &parser::Computed,
+        offset: usize,
+        ctx: &DynamicContext<'a>,
+    ) -> Result<Sequence<'a>, Error> {
+        use parser::Computed::*;
+        let fail = |code, msg| Error::new(&self.source, offset, code, msg);
+        let build = |_: BuildError| fail(Unsupported, "cannot build computed node");
+        let mut b = DocumentBuilder::fragment();
+        let mut content = Content::default();
+        let pre = match c {
+            Element(expr, body) | Attribute(expr, body) => {
+                let attr = matches!(c, Attribute(..));
+                let (prefix, q) = self.constructor_name(expr, ctx, attr, false)?;
+                let name = Name {
+                    prefix: &prefix,
+                    local: &q.local,
+                    uri: &q.uri,
+                };
+                let root = if attr {
+                    // The table stores attributes under elements. Expose only the attribute.
+                    b.start_element(Name::unqualified("owner")).map_err(build)?;
+                    let text = self.simple_content(body, ctx)?.unwrap_or_default();
+                    content
+                        .attribute(&mut b, name, &text)
+                        .map_err(|code| fail(code, "invalid attribute"))?
+                } else {
+                    let pre = b.start_element(name).map_err(build)?;
+                    content.prefixes.insert(prefix, q.uri);
+                    self.insert_content(body, ctx, &mut b, &mut content, false)?;
+                    content.flush(&mut b).map_err(build)?;
+                    pre
+                };
+                b.end_element().map_err(build)?;
+                root
+            }
+            Document(body) => {
+                self.insert_content(body, ctx, &mut b, &mut content, true)?;
+                content.flush(&mut b).map_err(build)?;
+                0
+            }
+            Text(body) => {
+                let Some(text) = self.simple_content(body, ctx)? else {
+                    return Ok(vec![]);
+                };
+                b.text(&text).map_err(build)?
+            }
+            Comment(body) => {
+                let text = self.simple_content(body, ctx)?.unwrap_or_default();
+                if text.contains("--") || text.ends_with('-') {
+                    return Err(fail(XQDY0072, "invalid comment content"));
+                }
+                b.comment(&text).map_err(build)?
+            }
+            Pi(expr, body) => {
+                let (_, name) = self.constructor_name(expr, ctx, false, true)?;
+                let text = self.simple_content(body, ctx)?.unwrap_or_default();
+                if text.contains("?>") {
+                    return Err(fail(XQDY0026, "invalid processing instruction content"));
+                }
+                b.processing_instruction(
+                    &name.local,
+                    text.trim_start_matches([' ', '\t', '\n', '\r']),
+                )
+                .map_err(build)?
+            }
+        };
+        Ok(vec![Item::Node(
+            Node::generated(b.finish().map_err(build)?, pre).with_base(ctx.base_uri.clone()),
+        )])
+    }
 }

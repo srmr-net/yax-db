@@ -54,6 +54,13 @@ pub enum ErrorCode {
     XQST0090,
     XQST0118,
     XQDY0025,
+    XQDY0026,
+    XQDY0041,
+    XQDY0044,
+    XQDY0064,
+    XQDY0072,
+    XQDY0074,
+    XQDY0096,
     XQTY0024,
     XQTY0105,
     XQST0039,
@@ -489,6 +496,7 @@ impl Query {
         };
         let atomic = match &expr.kind {
             Kind::Literal(a) => a.clone(),
+            Kind::Computed(c) => return self.computed(c, expr.offset, &ctx.capture(locals)),
             Kind::Direct(node) => return self.construct(node, ctx, locals),
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
             Kind::Variable(_)
@@ -564,7 +572,7 @@ impl Query {
                         let Item::Node(n) = &focus()?.0 else {
                             return Err(error(XPTY0020, "path requires a node"));
                         };
-                        if n.borrowed().is_none() {
+                        if n.root_pre() != 0 {
                             return Err(error(XPDY0050, "root is not a document node"));
                         }
                         vec![Item::Node(n.at(0))]

@@ -317,8 +317,8 @@ impl Query {
                 let mut visit = |p| {
                     let candidates = axis(doc, p, step)
                         .into_iter()
-                        // Generated elements have no XDM document parent.
-                        .filter(|&i| i != 0 || n.borrowed().is_some())
+                        // Hide backing records above a detached node.
+                        .filter(|&i| i >= n.root_pre())
                         .map(|i| Item::Node(n.at(i)))
                         .collect();
                     output.extend(self.filter(candidates, &step.predicates, ctx, locals)?);

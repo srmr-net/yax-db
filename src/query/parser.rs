@@ -18,9 +18,20 @@ pub(super) struct Inline {
 }
 
 #[derive(Debug, Clone)]
+pub(super) enum Computed {
+    Element(Expr, Expr),
+    Attribute(Expr, Expr),
+    Pi(Expr, Expr),
+    Document(Expr),
+    Text(Expr),
+    Comment(Expr),
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum Kind {
     Literal(Atomic),
     Direct(Arc<direct::Constructor>),
+    Computed(Arc<Computed>),
     Context,
     Variable(QName),
     Sequence(Vec<Expr>),
@@ -273,6 +284,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Err(self.coded(XPST0003, "missing axis name"));
         }
         if let Some((uri, local)) = name.strip_prefix("Q{").and_then(|n| n.split_once('}')) {
+            let decoded;
+            let uri = if self.language == Language::XQuery && uri.contains('&') {
+                decoded = quick_xml::escape::unescape(uri)
+                    .map_err(|_| self.coded(XPST0003, "invalid URI reference"))?;
+                decoded.as_ref()
+            } else {
+                uri
+            };
             let uri = uri.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
             if uri == "http://www.w3.org/2000/xmlns/" {
                 return Err(self.coded(XQST0070, "reserved namespace URI"));
@@ -632,7 +651,95 @@ impl<'a, 'c> Parser<'a, 'c> {
         ))
     }
 
+    fn enclosed(&mut self) -> Result<Expr, Error> {
+        let offset = self.tokens[self.pos].start;
+        self.expect("{")?;
+        if self.take("}") {
+            return Ok(Expr {
+                offset,
+                kind: Kind::Sequence(vec![]),
+            });
+        }
+        let expr = self.sequence()?;
+        self.expect("}")?;
+        Ok(expr)
+    }
+
+    fn computed_constructor(&mut self, keyword: &str) -> Result<Option<Kind>, Error> {
+        let named = matches!(keyword, "element" | "attribute" | "processing-instruction");
+        if !named && !matches!(keyword, "text" | "comment" | "document") {
+            return Ok(None);
+        }
+        // Leave kind tests and ordinary path steps to the XPath parser.
+        if !self.next_is("{")
+            && !(named
+                && self.tokens.get(self.pos + 2).is_some_and(|t| t.text == "{")
+                && !self.next_is("("))
+        {
+            return Ok(None);
+        }
+        self.pos += 1;
+        let constructor = if named {
+            let name = if self.peek() == "{" {
+                self.enclosed()?
+            } else {
+                let offset = self.tokens[self.pos].start;
+                let lexical = self.peek();
+                let atom = if keyword == "processing-instruction" {
+                    if !ncname(lexical) {
+                        return Err(self.coded(XPST0003, "expected NCName"));
+                    }
+                    self.pos += 1;
+                    Atomic::String(lexical.into())
+                } else {
+                    let default = if keyword == "element" {
+                        self.context.namespaces.get("").map_or("", String::as_str)
+                    } else {
+                        ""
+                    };
+                    let q = self.name(default)?;
+                    if !ncname(&q.local) {
+                        return Err(Error::new(
+                            self.source,
+                            offset,
+                            XPST0003,
+                            "invalid constructor name",
+                        ));
+                    }
+                    if lexical.starts_with("Q{") {
+                        Atomic::QName(q)
+                    } else {
+                        schema::derived("QName", lexical.into(), Some(Atomic::QName(q)))
+                    }
+                };
+                Expr {
+                    offset,
+                    kind: Kind::Literal(atom),
+                }
+            };
+            let body = self.enclosed()?;
+            match keyword {
+                "element" => Computed::Element(name, body),
+                "attribute" => Computed::Attribute(name, body),
+                _ => Computed::Pi(name, body),
+            }
+        } else {
+            let body = self.enclosed()?;
+            match keyword {
+                "text" => Computed::Text(body),
+                "comment" => Computed::Comment(body),
+                _ => Computed::Document(body),
+            }
+        };
+        Ok(Some(Kind::Computed(Arc::new(constructor))))
+    }
+
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if self.language == Language::XQuery
+            && let Some(kind) = self.computed_constructor(s)?
+        {
+            return Ok(kind);
+        }
         if self.language == Language::XQuery
             && s.starts_with('<')
             && let Some(raw) = self.constructors.remove(&self.tokens[self.pos].start)

@@ -307,6 +307,14 @@ assert_eq!(items[0].string_value(), r#"<book id="7">1 2</book>"#);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+[Computed constructors](docs/query-engine.md#computed-constructors) accept literal
+or dynamic names. For example, this query produces `<book id="7">Dune</book>`.
+
+```xquery
+let $title := "Dune"
+return element book { attribute id { 7 }, $title }
+```
+
 Use `evaluate_iter` to pull items on demand. Each item can return a dynamic
 error. Dropping the iterator stops evaluation of the remaining stream.
 
