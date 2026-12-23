@@ -3,6 +3,7 @@ use super::{
     *,
 };
 use crate::import::ncname;
+pub(super) mod direct;
 
 #[derive(Debug, Clone)]
 pub(super) struct Expr {
@@ -19,6 +20,7 @@ pub(super) struct Inline {
 #[derive(Debug, Clone)]
 pub(super) enum Kind {
     Literal(Atomic),
+    Direct(Arc<direct::Constructor>),
     Context,
     Variable(QName),
     Sequence(Vec<Expr>),
@@ -137,7 +139,31 @@ pub(super) fn parse(
         p.expect(";")?;
     }
     let mut collation = context.collation.clone();
-    if language == Language::XQuery && p.declares_collation() {
+    let mut seen_space = false;
+    let mut seen_collation = false;
+    while language == Language::XQuery && p.peek() == "declare" {
+        if p.next_is("boundary-space") {
+            if seen_space {
+                return Err(p.coded(XQST0068, "duplicate boundary-space declaration"));
+            }
+            seen_space = true;
+            p.pos += 2;
+            p.preserve_space = match p.peek() {
+                "preserve" => true,
+                "strip" => false,
+                _ => return Err(p.coded(XPST0003, "expected preserve or strip")),
+            };
+            p.pos += 1;
+            p.expect(";")?;
+            continue;
+        }
+        if !p.declares_collation() {
+            break;
+        }
+        if seen_collation {
+            return Err(p.coded(XQST0038, "duplicate default collation"));
+        }
+        seen_collation = true;
         p.pos += 3;
         let literal = p.peek();
         if !literal.starts_with(['\'', '"']) {
@@ -148,9 +174,6 @@ pub(super) fn parse(
         collation = Collation::resolve_at(&uri, context.base_uri.as_deref())
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
         p.expect(";")?;
-        if p.declares_collation() {
-            return Err(p.coded(XQST0038, "duplicate default collation"));
-        }
     }
     let expr = p.sequence()?;
     if p.peek() != "" {
@@ -167,13 +190,15 @@ pub(super) fn parse(
     Ok((expr, collation, p.externals))
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'c> {
+    preserve_space: bool,
+    constructors: direct::Constructors<'a>,
     scope: Vec<QName>,
     externals: Externals,
     source: &'a str,
     tokens: Vec<Token<'a>>,
     pos: usize,
-    context: &'a StaticContext,
+    context: &'c StaticContext,
     depth: usize,
     language: Language,
 }
@@ -189,11 +214,20 @@ pub(super) fn parse_type(
     Ok(ty)
 }
 
-impl<'a> Parser<'a> {
-    fn new(source: &'a str, context: &'a StaticContext, language: Language) -> Result<Self, Error> {
+impl<'a, 'c> Parser<'a, 'c> {
+    fn new(source: &'a str, context: &'c StaticContext, language: Language) -> Result<Self, Error> {
+        let mut constructors = HashMap::new();
         Ok(Self {
+            preserve_space: false,
             source,
-            tokens: lex(source)?,
+            tokens: lex(
+                source,
+                0,
+                language == Language::XQuery,
+                0,
+                &mut constructors,
+            )?,
+            constructors,
             pos: 0,
             context,
             depth: 0,
@@ -599,6 +633,13 @@ impl<'a> Parser<'a> {
     }
 
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if self.language == Language::XQuery
+            && s.starts_with('<')
+            && let Some(raw) = self.constructors.remove(&self.tokens[self.pos].start)
+        {
+            self.pos += 1;
+            return Ok(Kind::Direct(Arc::new(self.compile_xml(raw, self.context)?)));
+        }
         if self.take("?") {
             return self.lookup(Expr {
                 offset: self.tokens[self.pos - 1].start,

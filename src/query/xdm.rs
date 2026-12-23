@@ -108,6 +108,7 @@ pub struct Node<'a> {
     tree: Tree<'a>,
     pre: usize,
     stored: bool,
+    root: usize,
 }
 impl PartialEq for Node<'_> {
     fn eq(&self, other: &Self) -> bool {
@@ -124,12 +125,14 @@ impl<'a> Node<'a> {
             tree: Tree::Borrowed(doc),
             pre,
             stored: true,
+            root: 0,
         })
     }
     pub(super) fn generated(doc: Document, pre: usize) -> Self {
         Self {
             tree: Tree::Generated(std::sync::Arc::new(doc), None),
             pre,
+            root: pre,
             stored: false,
         }
     }
@@ -147,6 +150,9 @@ impl<'a> Node<'a> {
     }
     pub(super) fn order_key(&self) -> (*const Document, usize) {
         (self.document(), self.pre)
+    }
+    pub(super) fn root_pre(&self) -> usize {
+        self.root
     }
     pub fn pre(&self) -> usize {
         self.pre

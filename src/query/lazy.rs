@@ -85,7 +85,7 @@ impl<'a> Stream<'a> {
     }
     // Walk array members in order without copying a flattened sequence.
     // Each open array needs just its handle and two cursor positions.
-    fn expanded(mut self) -> impl Iterator<Item = StepResult<'a>> {
+    pub(super) fn expanded(mut self) -> impl Iterator<Item = StepResult<'a>> {
         let mut stack: Vec<(FunctionItem<'a>, usize, usize)> = Vec::new();
         std::iter::from_fn(move || {
             loop {

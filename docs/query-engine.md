@@ -62,7 +62,7 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   General comparisons of integer ranges and singleton integers can use
   endpoints directly, including reversed ranges. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
-  XML constructors, full FLWOR and function declarations
+  Computed node constructors, full FLWOR and function declarations
   remain outside this subset.
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
@@ -402,8 +402,24 @@ dynamic type and `Atomic::string_value()` for its lexical representation.
   timezone absence. Fractional precision is bounded by `rust_decimal`.
   Only matching duration subtypes support ordering and arithmetic.
   Equality compares months and elapsed seconds across duration types.
-- XML Schema constructors create atomic values. XQuery element constructors
-  remain separate work.
+- XML Schema constructors create atomic values.
+
+### Direct XML constructors
+
+`Query::xquery` accepts elements, quoted attribute templates, comments and
+processing instructions. In `<book id="{$id}">{$title}</book>`, both expressions
+use the surrounding variable scope. Namespace declarations apply to the
+whole start tag and its content. Use `{{` and `}}` for literal braces.
+CDATA and character references preserve whitespace. The default boundary
+policy strips whitespace between markup and expressions. Use
+`declare boundary-space preserve;` to keep it.
+
+Each constructor builds a detached tree. Enclosed sequences stream into
+the builder, but the finished tree occupies memory. Within one expression,
+adjacent atomic values are separated by spaces. Adjacent text nodes merge.
+Copied attributes must precede child content. Copied nodes have fresh
+identities and no persistent references. Computed constructors such as
+`element book { $title }` remain pending.
 
 ### Lazy sequences
 
@@ -605,7 +621,7 @@ context, such as namespace bindings, in cache keys.
    unsupported standalone XPath expression to Xee as a whole. Avoid
    passing stringified intermediate results between engines. Report
    unsupported XQuery features explicitly.
-3. Add XQuery constructors, FLWOR clauses, functions and modules. Keep
+3. Add computed XQuery constructors, FLWOR clauses, functions and modules. Keep
    updates separate from read evaluation. Translate supported updates
    into [atomic edit batches](transaction-design.md) after validation.
 4. Compare native and Xee behavior on their shared subset. Use conformance

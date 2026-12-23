@@ -188,6 +188,6 @@ fn reads(e: &Expr, name: &QName) -> usize {
         Kind::Invoke(f, args) => {
             reads(f, name) + args.iter().flatten().map(repeated).sum::<usize>()
         }
-        Kind::Path(..) => 2,
+        Kind::Path(..) | Kind::Direct(_) => 2,
     }
 }

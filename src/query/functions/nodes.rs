@@ -15,7 +15,7 @@ fn attribute<'d>(d: &'d Document, p: usize, local: &str) -> Option<&'d str> {
         .find(|&i| d.name(i).is_some_and(|q| q.uri == XML && q.local == local))?;
     d.value(a)
 }
-pub(super) fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str> {
+pub(in crate::query) fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str> {
     let mut map = BTreeMap::from([("xml", XML)]);
     for el in ancestors(d, p) {
         if !matches!(d.table().records()[el].kind(), NodeKind::Element(_)) {
@@ -35,12 +35,12 @@ pub(super) fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str> {
     map.retain(|_, v| !v.is_empty());
     map
 }
-fn path(d: &Document, p: usize) -> String {
+fn path(d: &Document, p: usize, root: usize) -> String {
     use NodeKind::*;
     use ValueKind::*;
     let table = d.table();
     let mut parts = vec![];
-    for i in ancestors(d, p).take_while(|i| *i != 0) {
+    for i in ancestors(d, p).take_while(|i| *i != root) {
         let kind = table.records()[i].kind();
         let name = d.name(i);
         let mut step = match kind {
@@ -75,7 +75,12 @@ fn path(d: &Document, p: usize) -> String {
         parts.push(step);
     }
     parts.reverse();
-    format!("/{}", parts.join("/"))
+    if root == 0 {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.insert(0, format!("Q{{{FN}}}root()"));
+        parts.join("/")
+    }
 }
 fn extremes<'a>(items: Sequence<'a>, outer: bool) -> Sequence<'a> {
     let mut nodes: Vec<_> = items
@@ -173,7 +178,7 @@ pub(super) fn call<'a>(
         "local-name" => Str(q.map_or("", |q| q.local).into()),
         "name" => Str(lexical()),
         "namespace-uri" => text_type("anyURI", q.map_or("", |q| q.uri).into()),
-        "root" => return Ok(vec![Item::Node(n.at(0))]),
+        "root" => return Ok(vec![Item::Node(n.at(n.root_pre()))]),
         "has-children" => Boolean(d.table().first_child(p).is_some()),
         "nilled" if matches!(n.kind(), NodeKind::Element(_)) => Boolean(false),
         "nilled" => return Ok(vec![]),
@@ -216,7 +221,7 @@ pub(super) fn call<'a>(
             n.order_key().hash(&mut h);
             Str(format!("n{:x}", h.finish()))
         }
-        "path" => Str(path(d, p)),
+        "path" => Str(path(d, p, n.root_pre())),
         "in-scope-prefixes" => {
             return Ok(bindings(d, p)
                 .into_keys()

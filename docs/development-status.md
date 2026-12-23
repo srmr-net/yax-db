@@ -1,8 +1,7 @@
 # YAX-DB development status
 
-**Checkpoint `8818976`.** The native XPath 3.1 and XQuery engine now
-streams computed aggregates and general comparisons. The recommended
-next milestone is **XQuery direct XML constructors with enclosed expressions**.
+The native XQuery engine now supports [direct XML constructors](query-engine.md#direct-xml-constructors)
+with enclosed expressions. The next milestone is computed node constructors.
 See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#experimental-typed-queries).
 
 ## Implementation decisions
@@ -72,7 +71,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
 - Native XQuery supports sequential `let` and simple `for` bindings.
-  Direct XML constructors, full FLWOR, module compilation and XQuery
+  Computed constructors, full FLWOR, module compilation and XQuery
   Update remain pending. Native XSLT 3.0 and version 4.0 language support
   are on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
@@ -88,6 +87,11 @@ binding twice used 114.21 MiB. These are local medians over three runs.
 
 ## Conformance checkpoint
 
+Six focused QT3 XQuery 3.1 sets (`prod-DirAttributeList`, `prod-DirectConstructor`,
+`prod-DirElemConstructor`, `prod-DirElemContent` and its `.namespace` and
+`.whitespace` variants) had 534 passes, 63 rejections, 45 skips and zero
+mismatches across 642 in-scope cases. A full XQuery baseline remains pending.
+
 Both catalogs ran under the native XPath 3.1 profile. Indexed and scan-only
 reports matched case by case. The catalogs overlap, so report them separately.
 
@@ -96,7 +100,7 @@ reports matched case by case. The catalogs overlap, so report them separately.
 | QT3 | 22,480 | 20,427 (90.87%) | 106 | 1,927 | 14 | 6 |
 | QT4 | 23,232 | 20,939 (90.13%) | 110 | 2,162 | 14 | 7 |
 
-The latest change gained four QT4 passes with no lost passes in either
+Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
 of 100 billion integers. The [runner guide](qt-conformance.md#current-state)
 records earlier milestones for functions, collections and XML assertions.
@@ -116,10 +120,8 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Add direct element and attribute constructors to `Query::xquery`.
-   Start with `<book id="{$id}">{$title}</book>`. Keep XPath parsing
-   unchanged. Reuse [transient tree identity](../src/query/xdm.rs) and
-   test escaping, namespace scope and copying nodes from stored documents.
+1. Extend XQuery prolog support for namespace declarations and revisit
+   the rejected direct constructor tests.
 2. Add computed constructors and extend FLWOR with positional variables,
    filtering, ordering and grouping. Track XQuery conformance separately
    from the XPath 3.1 checkpoint.
@@ -130,7 +132,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **213 tests with two ignored**.
+The latest serial workspace run passed **221 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
@@ -144,7 +146,7 @@ Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test lazy_sequences --test standard_library
+cargo test --locked --test xquery_constructors --test lazy_sequences --test standard_library
 cargo test --workspace --locked -- --test-threads=1
 cargo bench --locked -p yax-db --bench streaming
 cargo fmt --all --check

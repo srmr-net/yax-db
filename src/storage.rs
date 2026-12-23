@@ -182,7 +182,7 @@ pub struct DocumentBuilder {
     prefixes: std::collections::HashSet<Arc<str>>,
 }
 
-fn valid_declaration(prefix: &str, uri: &str) -> bool {
+pub(crate) fn valid_declaration(prefix: &str, uri: &str) -> bool {
     (prefix.is_empty() || (crate::import::ncname(prefix) && !uri.is_empty()))
         && prefix != "xmlns"
         && uri != "http://www.w3.org/2000/xmlns/"

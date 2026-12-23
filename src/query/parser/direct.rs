@@ -1,0 +1,465 @@
+//! XQuery direct constructors switch between XML content and query tokens.
+//! Keep absolute byte offsets and postpone parsing holes until all namespace
+//! declarations on their start tag are known.
+use super::*;
+use crate::import::valid_chars;
+use std::collections::HashSet;
+
+pub(in crate::query) type Constructors<'a> = HashMap<usize, Raw<'a>>;
+pub(in crate::query) struct Raw<'a> {
+    offset: usize,
+    kind: Part<Vec<Token<'a>>>,
+}
+pub(in crate::query) type Constructor = Part<Expr>;
+
+#[derive(Debug, Clone)]
+pub(in crate::query) enum Part<E> {
+    Text(String),
+    Boundary(String),
+    Comment(String),
+    Pi(String, String),
+    Hole(E),
+    Element {
+        offset: usize,
+        name: String,
+        attrs: Vec<(String, Vec<Part<E>>)>,
+        children: Vec<Part<E>>,
+        namespaces: Arc<HashMap<String, String>>,
+    },
+}
+
+pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
+    if !rest[1..]
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '!' | '?') || ncname(c.encode_utf8(&mut [0; 4])))
+    {
+        return false;
+    }
+    let Some(prev) = out.last() else { return true };
+    let previous = out.iter().rev().nth(1).map(|t| t.text);
+    if matches!(previous, Some("$" | "@" | "/" | "//" | "::" | "?")) {
+        return false;
+    }
+    precedence(prev.text) > 0
+        || matches!(
+            prev.text,
+            "(" | "["
+                | "{"
+                | ","
+                | ";"
+                | ":="
+                | ":"
+                | "return"
+                | "then"
+                | "else"
+                | "in"
+                | "satisfies"
+                | "/"
+                | "//"
+        )
+}
+
+pub(in crate::query) fn scan<'a>(
+    source: &'a str,
+    start: usize,
+    depth: usize,
+    constructors: &mut Constructors<'a>,
+) -> Result<(Raw<'a>, usize), Error> {
+    let mut reader = Reader {
+        source,
+        pos: start,
+        constructors,
+    };
+    let kind = reader.node(depth)?;
+    Ok((
+        Raw {
+            offset: start,
+            kind,
+        },
+        reader.pos,
+    ))
+}
+
+struct Reader<'a, 'b> {
+    source: &'a str,
+    pos: usize,
+    constructors: &'b mut Constructors<'a>,
+}
+impl<'a> Reader<'a, '_> {
+    fn rest(&self) -> &'a str {
+        &self.source[self.pos..]
+    }
+    fn err(&self, msg: &str) -> Error {
+        Error::new(self.source, self.pos, XPST0003, msg)
+    }
+    fn take(&mut self, s: &str) -> bool {
+        if !self.rest().starts_with(s) {
+            return false;
+        }
+        self.pos += s.len();
+        true
+    }
+    fn space(&mut self) -> bool {
+        let start = self.pos;
+        self.pos = self.source.len()
+            - self
+                .rest()
+                .trim_start_matches([' ', '\t', '\n', '\r'])
+                .len();
+        self.pos != start
+    }
+    fn name(&mut self) -> Result<&'a str, Error> {
+        let name = self
+            .rest()
+            .split([' ', '\t', '\r', '\n', '/', '>', '=', '?'])
+            .next()
+            .unwrap();
+        if !name
+            .split_once(':')
+            .map_or_else(|| ncname(name), |(p, n)| ncname(p) && ncname(n))
+        {
+            return Err(self.err("invalid XML QName"));
+        }
+        self.pos += name.len();
+        Ok(name)
+    }
+    fn until(&mut self, end: &str) -> Result<String, Error> {
+        let (text, _) = self
+            .rest()
+            .split_once(end)
+            .ok_or_else(|| self.err("unterminated XML markup"))?;
+        valid_chars(text).map_err(|_| self.err("illegal XML character"))?;
+        self.pos += text.len() + end.len();
+        Ok(normalize(text))
+    }
+    fn node(&mut self, depth: usize) -> Result<Part<Vec<Token<'a>>>, Error> {
+        if depth > 64 {
+            return Err(self.err("XML constructor nesting limit exceeded"));
+        }
+        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.node_inner(depth))
+    }
+    fn node_inner(&mut self, depth: usize) -> Result<Part<Vec<Token<'a>>>, Error> {
+        let offset = self.pos;
+        if self.take("<!--") {
+            let text = self.until("-->")?;
+            if text.contains("--") || text.ends_with('-') {
+                return Err(self.err("invalid XML comment"));
+            }
+            return Ok(Part::Comment(text));
+        }
+        if self.take("<?") {
+            let name = self.name()?;
+            if !ncname(name) || name.eq_ignore_ascii_case("xml") {
+                return Err(self.err("invalid processing instruction target"));
+            }
+            if !self.space() && !self.rest().starts_with("?>") {
+                return Err(self.err("expected whitespace after target"));
+            }
+            return Ok(Part::Pi(name.into(), self.until("?>")?));
+        }
+        if !self.take("<") {
+            return Err(self.err("expected element"));
+        }
+        let name = self.name()?;
+        let mut attrs = Vec::new();
+        let mut children = Vec::new();
+        loop {
+            let separated = self.space();
+            if self.take("/>") {
+                break;
+            }
+            if self.take(">") {
+                children = self.parts(None, depth)?;
+                if !self.take("</") {
+                    return Err(self.err("missing end tag"));
+                }
+                let closing = self.pos;
+                if self.name()? != name {
+                    return Err(Error::new(
+                        self.source,
+                        closing,
+                        XQST0118,
+                        "mismatched end tag",
+                    ));
+                }
+                self.space();
+                if !self.take(">") {
+                    return Err(self.err("expected end of closing tag"));
+                }
+                break;
+            }
+            if !separated {
+                return Err(self.err("expected whitespace before attribute"));
+            }
+            let attr = self.name()?;
+            self.space();
+            if !self.take("=") {
+                return Err(self.err("expected = after attribute name"));
+            }
+            self.space();
+            let quote = if self.take("\"") {
+                "\""
+            } else if self.take("'") {
+                "'"
+            } else {
+                return Err(self.err("expected quoted attribute value"));
+            };
+            attrs.push((attr.into(), self.parts(Some(quote), depth)?));
+        }
+        Ok(Part::Element {
+            offset,
+            name: name.into(),
+            attrs,
+            children,
+            namespaces: Arc::default(),
+        })
+    }
+
+    fn parts(
+        &mut self,
+        quote: Option<&str>,
+        depth: usize,
+    ) -> Result<Vec<Part<Vec<Token<'a>>>>, Error> {
+        let mut parts = vec![];
+        let mut text = String::new();
+        let mut significant = quote.is_some();
+        loop {
+            if self.rest().is_empty() {
+                return Err(self.err("unterminated XML constructor"));
+            }
+            if let Some(q) = quote
+                && self.take(q)
+            {
+                if self.take(q) {
+                    text.push_str(q);
+                    continue;
+                }
+                break;
+            }
+            if self.take("{{") {
+                significant = true;
+                text.push('{');
+                continue;
+            }
+            if self.take("}}") {
+                significant = true;
+                text.push('}');
+                continue;
+            }
+            if self.rest().starts_with('}') {
+                return Err(self.err("escape a literal } as }}"));
+            }
+            if self.rest().starts_with(['<', '{']) {
+                // Even empty CDATA protects adjacent whitespace from stripping.
+                if quote.is_none() && self.take("<![CDATA[") {
+                    significant = true;
+                    text.push_str(&self.until("]]>")?);
+                    continue;
+                }
+                if !text.is_empty() {
+                    let literal = std::mem::take(&mut text);
+                    parts.push(if significant {
+                        Part::Text(literal)
+                    } else {
+                        Part::Boundary(literal)
+                    });
+                }
+                significant = quote.is_some();
+                if self.take("{") {
+                    let tokens = lex(self.source, self.pos, true, depth, self.constructors)?;
+                    self.pos = tokens.last().unwrap().start + 1;
+                    parts.push(Part::Hole(tokens));
+                } else if quote.is_some() {
+                    return Err(self.err("unescaped < in attribute"));
+                } else if self.rest().starts_with("</") {
+                    break;
+                } else {
+                    parts.push(self.node(depth + 1)?);
+                }
+                continue;
+            }
+            let raw = self
+                .rest()
+                .split(|c| matches!(c, '<' | '{' | '}') || quote.is_some_and(|q| q.starts_with(c)))
+                .next()
+                .unwrap();
+            if quote.is_none() && raw.contains("]]>") {
+                return Err(self.err("unexpected CDATA terminator"));
+            }
+            significant |= !raw.chars().all(|c| matches!(c, ' ' | '\r' | '\n' | '\t'));
+            let mut literal = normalize(raw);
+            if quote.is_some() {
+                literal = literal.replace(['\n', '\t'], " ");
+            }
+            let decoded = quick_xml::escape::unescape(&literal).map_err(|err| match err {
+                quick_xml::escape::EscapeError::InvalidCharRef(_) => Error::new(
+                    self.source,
+                    self.pos,
+                    XQST0090,
+                    "illegal character reference",
+                ),
+                _ => self.err("invalid XML reference"),
+            })?;
+            valid_chars(&decoded).map_err(|_| {
+                Error::new(self.source, self.pos, XQST0090, "illegal XML character")
+            })?;
+            text.push_str(&decoded);
+            self.pos += raw.len();
+        }
+        if !text.is_empty() {
+            parts.push(Part::Text(text));
+        }
+        Ok(parts)
+    }
+}
+fn normalize(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+pub(in crate::query) fn resolve<'a>(
+    name: &'a str,
+    attribute: bool,
+    ns: &'a HashMap<String, String>,
+) -> Option<crate::Name<'a>> {
+    let (prefix, local) = name.split_once(':').unwrap_or(("", name));
+    let uri = if prefix.is_empty() {
+        if attribute {
+            ""
+        } else {
+            ns.get("").map_or("", String::as_str)
+        }
+    } else {
+        ns.get(prefix)?.as_str()
+    };
+    Some(crate::Name { prefix, local, uri })
+}
+pub(in crate::query) fn declaration(name: &str) -> Option<&str> {
+    if name == "xmlns" {
+        Some("")
+    } else {
+        name.strip_prefix("xmlns:")
+    }
+}
+
+impl<'a> Parser<'a, '_> {
+    pub(super) fn compile_xml(
+        &mut self,
+        raw: Raw<'a>,
+        context: &StaticContext,
+    ) -> Result<Constructor, Error> {
+        self.compile_part(raw.kind, context, raw.offset)
+    }
+    fn compile_part(
+        &mut self,
+        part: Part<Vec<Token<'a>>>,
+        context: &StaticContext,
+        start: usize,
+    ) -> Result<Constructor, Error> {
+        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+            self.compile_inner(part, context, start)
+        })
+    }
+    fn compile_inner(
+        &mut self,
+        part: Part<Vec<Token<'a>>>,
+        context: &StaticContext,
+        start: usize,
+    ) -> Result<Constructor, Error> {
+        Ok(match part {
+            Part::Boundary(_) if !self.preserve_space => Part::Text(String::new()),
+            Part::Boundary(s) | Part::Text(s) => Part::Text(s),
+            Part::Comment(s) => Part::Comment(s),
+            Part::Pi(n, s) => Part::Pi(n, s),
+            Part::Hole(tokens) => {
+                let mut nested = Parser {
+                    preserve_space: self.preserve_space,
+                    scope: self.scope.clone(),
+                    externals: vec![],
+                    tokens,
+                    source: self.source,
+                    pos: 0,
+                    context,
+                    depth: self.depth,
+                    language: self.language,
+                    constructors: std::mem::take(&mut self.constructors),
+                };
+                let expr = if nested.peek().is_empty() {
+                    Expr {
+                        offset: start,
+                        kind: Kind::Sequence(vec![]),
+                    }
+                } else {
+                    nested.sequence()?
+                };
+                if !nested.peek().is_empty() {
+                    return Err(nested.coded(XPST0003, "unexpected token in enclosed expression"));
+                }
+                self.externals.extend(nested.externals);
+                self.constructors = nested.constructors;
+                Part::Hole(expr)
+            }
+            Part::Element {
+                offset,
+                name,
+                attrs,
+                children,
+                ..
+            } => {
+                let fail = |code, msg| Error::new(self.source, offset, code, msg);
+                let mut ctx = context.clone();
+                let mut declared = HashSet::new();
+                for (key, value) in &attrs {
+                    if let Some(prefix) = declaration(key) {
+                        if !declared.insert(prefix) {
+                            return Err(fail(XQST0071, "duplicate namespace declaration"));
+                        }
+                        let uri = match value.as_slice() {
+                            [] => "",
+                            [Part::Text(s)] => s.as_str(),
+                            _ => return Err(fail(XQST0022, "namespace URI must be literal")),
+                        };
+                        if !prefix.is_empty() && uri.is_empty() {
+                            return Err(fail(XQST0085, "empty prefixed namespace"));
+                        }
+                        if !crate::storage::valid_declaration(prefix, uri) {
+                            return Err(fail(XQST0070, "reserved namespace binding"));
+                        }
+                        ctx.namespace(prefix, uri);
+                    }
+                }
+                let check = |s: &str, attr| {
+                    resolve(s, attr, &ctx.namespaces)
+                        .map(|n| (n.uri.to_owned(), n.local.to_owned()))
+                        .ok_or_else(|| fail(XPST0081, "unbound constructor prefix"))
+                };
+                check(&name, false)?;
+                let mut seen = HashSet::new();
+                let mut attributes = Vec::new();
+                for (key, value) in attrs {
+                    if declaration(&key).is_none() && !seen.insert(check(&key, true)?) {
+                        return Err(fail(XQST0040, "duplicate attribute name"));
+                    }
+                    attributes.push((
+                        key,
+                        value
+                            .into_iter()
+                            .map(|p| self.compile_part(p, &ctx, offset))
+                            .collect::<Result<_, _>>()?,
+                    ));
+                }
+                let children = children
+                    .into_iter()
+                    .map(|p| self.compile_part(p, &ctx, offset))
+                    .collect::<Result<_, _>>()?;
+                Part::Element {
+                    offset,
+                    name,
+                    attrs: attributes,
+                    children,
+                    namespaces: Arc::new(ctx.namespaces),
+                }
+            }
+        })
+    }
+}

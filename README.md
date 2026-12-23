@@ -295,6 +295,18 @@ assert_eq!(first.string_value(), "one");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+XQuery direct XML constructors can embed expressions in attributes and content.
+Each evaluation builds a fresh in-memory tree. Stored nodes are copied.
+
+```rust
+use yax_db::query::{DynamicContext, Query};
+
+let query = Query::xquery(r#"let $id := 7 return serialize(<book id="{$id}">{1, 2}</book>)"#)?;
+let items = query.evaluate(&DynamicContext::default())?;
+assert_eq!(items[0].string_value(), r#"<book id="7">1 2</book>"#);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 Use `evaluate_iter` to pull items on demand. Each item can return a dynamic
 error. Dropping the iterator stops evaluation of the remaining stream.
 

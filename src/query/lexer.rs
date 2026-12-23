@@ -7,9 +7,16 @@ pub(super) struct Token<'a> {
     pub start: usize,
 }
 
-pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
+use super::parser::direct;
+pub(super) fn lex<'a>(
+    source: &'a str,
+    mut i: usize,
+    xquery: bool,
+    depth: usize,
+    constructors: &mut direct::Constructors<'a>,
+) -> Result<Vec<Token<'a>>, Error> {
     let mut out: Vec<Token> = Vec::new();
-    let mut i = 0;
+    let mut braces = 0usize;
     let bytes = source.as_bytes();
     while i < bytes.len() {
         let start = i;
@@ -34,7 +41,20 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             }
             continue;
         }
+        if depth > 0 && bytes[i] == b'}' && braces == 0 {
+            break;
+        }
+        if bytes[i] == b'{' {
+            braces += 1;
+        } else if bytes[i] == b'}' {
+            braces = braces.saturating_sub(1);
+        }
         match bytes[i] {
+            b'<' if xquery && direct::starts(rest, &out) => {
+                let (node, end) = direct::scan(source, i, depth + 1, constructors)?;
+                constructors.insert(i, node);
+                i = end;
+            }
             b'?' if rest.starts_with("??") => {
                 return Err(error("deep lookup is not valid XPath or XQuery 3.1 syntax"));
             }
@@ -174,6 +194,14 @@ pub(super) fn lex(source: &str) -> Result<Vec<Token<'_>>, Error> {
             text: &source[start..i],
             start,
         });
+    }
+    if depth > 0 && i == bytes.len() {
+        return Err(Error::new(
+            source,
+            i,
+            XPST0003,
+            "unterminated enclosed expression",
+        ));
     }
     out.push(Token { text: "", start: i });
     Ok(out)
