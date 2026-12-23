@@ -1,9 +1,9 @@
 # YAX-DB development status
 
-The shared XPath and XQuery engine now supports [map and array lookup](query-engine.md#map-and-array-lookup)
-and arrow calls, typed collection subtyping and simple `for … return`
-expressions. See the [roadmap](../TODO.md) for
-longer-term plans and the [README](../README.md) for public APIs and CLI examples.
+**Checkpoint `8818976`.** The native XPath 3.1 and XQuery engine now
+streams computed aggregates and general comparisons. The recommended
+next milestone is **XQuery direct XML constructors with enclosed expressions**.
+See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#experimental-typed-queries).
 
 ## Implementation decisions
 
@@ -22,6 +22,17 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
   exercise native execution. The string API and CLI try specialized plans,
   then the shared engine, then Xee. Keep Xee available for fallback and
   differential testing. Never count fallback results as native passes.
+- **Streaming.** Use `Query::evaluate_iter` to pull items on demand.
+  [Lazy bindings](query-engine.md#lazy-sequences) capture lexical scope and
+  focus. Readers share values and terminal errors. The engine skips caching
+  when it can prove a binding has at most one read. Closures and dynamic
+  calls support incremental argument and result conversion.
+- **Reductions and comparisons.** `sum`, `avg`, `min` and `max` consume
+  computed sequences incrementally and account for late numeric promotion.
+  General comparisons stop at the first matching pair. Integer ranges
+  support endpoint comparisons even after reversal.
+- **Numbers.** Integers promote from `i64` to `BigInt` when needed.
+  Bounded XML Schema subtypes still enforce their declared limits.
 - **Errors.** Preserve the standard error code, phase and location.
   Use `Unsupported` for implementation gaps. It cannot satisfy an expected
   error in the conformance runner.
@@ -53,15 +64,13 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
   limited non-recursive general entities. External entities require an
   explicit resolver. Existing snapshots need
   reimport to recover namespace declarations discarded at import.
-- Integers use `i64` with automatic promotion to `BigInt`. Decimal precision
-  remains bounded. [Lazy sequences](query-engine.md#lazy-sequences)
-  stream through `Query::evaluate_iter`, closures, dynamic calls, aggregates
-  and general comparisons. Integer ranges support endpoint comparisons.
-  Single-use bindings skip memoization when the evaluator can prove
-  the value cannot be reread.
-  Collecting a lazy stream is limited to one million items.
-  Calendar operations use Chrono's date range
-  and default to UTC when no implicit timezone is configured.
+- Collecting a lazy stream into a vector is limited to one million items.
+  Sorting, path normalization and reversing general streams still buffer
+  inputs. Repeated reads can retain the entire consumed prefix. Comparing
+  two computed streams can take quadratic time and space proportional
+  to the shorter input.
+- Decimal precision remains bounded by `rust_decimal`. Calendar operations
+  use Chrono's date range and default to UTC without an implicit timezone.
 - Native XQuery supports sequential `let` and simple `for` bindings.
   Direct XML constructors, full FLWOR, module compilation and XQuery
   Update remain pending. Native XSLT 3.0 and version 4.0 language support
@@ -69,6 +78,13 @@ longer-term plans and the [README](../README.md) for public APIs and CLI example
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.
+
+## Streaming benchmark
+
+In the [release benchmark](benchmarks.md#streaming-query-execution), peak
+RSS for a single-use binding fell from 87.58 to 7.40 MiB at 500,000 items.
+At two million items the same query used 7.42 MiB, while reading the
+binding twice used 114.21 MiB. These are local medians over three runs.
 
 ## Conformance checkpoint
 
@@ -80,16 +96,16 @@ reports matched case by case. The catalogs overlap, so report them separately.
 | QT3 | 22,480 | 20,427 (90.87%) | 106 | 1,927 | 14 | 6 |
 | QT4 | 23,232 | 20,939 (90.13%) | 110 | 2,162 | 14 | 7 |
 
-All in-scope `prod-Lookup` and `prod-UnaryLookup` cases pass (133 in QT3,
-134 in QT4). The runner checks literal collections independently and
-evaluates XPath assertions with the original sequence bound to `$result`.
-All 133 previously skipped map and array assertions pass in each catalog.
-The collection sets pass 515 of 515 QT3 cases and 549 of 551 QT4 cases.
-Two QT4 cases use bare map constructors outside XPath 3.1.
+The latest change gained four QT4 passes with no lost passes in either
+catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
+of 100 billion integers. The [runner guide](qt-conformance.md#current-state)
+records earlier milestones for functions, collections and XML assertions.
 
-All 17 in-scope `fn-parse-xml` cases pass in each suite. The runner now
-checks XML fragments and file-backed assertions. All 155 previously
-skipped QT3 XML assertions pass. QT4 retains one whitespace mismatch.
+Five mismatches occur in both catalogs. They are `K-ErrorFunc-4a`,
+`CastableAs664`, `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
+`K-FunctionCallExpr-8`. QT3 also reports `format-date-011`. QT4 also reports
+`analyzeString-041` and `predicate-530`. Check the pinned expectations
+before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
 1,318 passes. The checkpoint gained 19,109 with no lost passes. A green
@@ -100,21 +116,24 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Extend JSON parsing options and exercise named decimal formats.
-   Keep external entity resolution disabled for untrusted XML.
-2. Extend the runner to check serialization assertions. Keep schema-dependent
-   environments separate from untyped tests. Review QT4 `analyzeString-041`
-   against the expected whitespace rules in the pinned catalog.
-3. Investigate bounded replay storage for repeated sequence reads and
-   faster comparisons between two large computed inputs. Use the
-   [streaming benchmark](benchmarks.md#streaming-query-execution) to track memory.
-4. Build shared XML construction for XQuery and XSLT. Start with direct
-   constructors and enclosed expressions, then add FLWOR and establish
-   an independent XSLT 3.0 baseline.
+1. Add direct element and attribute constructors to `Query::xquery`.
+   Start with `<book id="{$id}">{$title}</book>`. Keep XPath parsing
+   unchanged. Reuse [transient tree identity](../src/query/xdm.rs) and
+   test escaping, namespace scope and copying nodes from stored documents.
+2. Add computed constructors and extend FLWOR with positional variables,
+   filtering, ordering and grouping. Track XQuery conformance separately
+   from the XPath 3.1 checkpoint.
+3. Triage the shared mismatches above and extend serialization assertion
+   coverage. Keep schema-dependent environments separate from untyped tests.
+4. Investigate bounded replay storage and faster comparisons between large
+   computed inputs. Retain the benchmark as a regression check.
 
 ## Resume development
 
-The last serial and parallel workspace runs each passed 191 tests with two ignored.
+The latest serial workspace run passed **213 tests with two ignored**.
+Formatting and Clippy passed. Earlier parallel runs exposed intermittent
+recovery test failures.
+
 `recovery_rejects_unexpected_temporary_entries` failed once during a parallel
 run. A later parallel run failed the temporary file cleanup assertion in
 `recovery_requires_valid_live_file_and_exclusive_access`. Both passed
@@ -125,8 +144,9 @@ Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test standard_library
-cargo test --workspace --locked
+cargo test --locked --test lazy_sequences --test standard_library
+cargo test --workspace --locked -- --test-threads=1
+cargo bench --locked -p yax-db --bench streaming
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 
