@@ -1,9 +1,8 @@
 # YAX-DB development status
 
-The native XQuery engine supports [direct XML constructors](query-engine.md#direct-xml-constructors)
-and [computed constructors](query-engine.md#computed-constructors) for elements,
-attributes, documents, text, comments, processing instructions and
-[namespace nodes](query-engine.md#computed-namespace-constructors).
+Use `Query::xquery` in Rust to filter, group and sort stored XML nodes
+and construct XML results. The CLI query command still runs XPath.
+The latest milestone is [grouped variable bindings](query-engine.md#grouping-xquery-results).
 See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#experimental-typed-queries).
 
 ## Implementation decisions
@@ -11,7 +10,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - **Storage.** Each [snapshot](snapshot-format.md) contains one XML document
   in preorder, with 32-byte little-endian records. Names are interned.
   Values up to 15 UTF-8 bytes fit inline. Longer values use the blob store.
-  Import uses `quick-xml`. Readers can load owned data or map an immutable file.
+  Import uses `quick-xml` and accepts UTF-8 and US-ASCII XML 1.0.
+  Readers can load owned data or map an immutable file.
 - **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
   node IDs across generations. Rust commits validate a batch and rebuild
   the entire snapshot. CLI edits require an explicit generation. The
@@ -55,6 +55,25 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Serialization](query-engine.md#native-standard-library) accepts maps and
   XML parameters. Namespace declarations persist separately from node records.
 
+### XQuery execution
+
+- **Bindings.** [Chained `for` and `let` clauses](query-engine.md#chained-xquery-bindings)
+  preserve lexical scope. `where` filters tuples. A [positional variable](query-engine.md#positional-variables-and-empty-inputs)
+  starts at one for each input sequence and takes zero for the tuple
+  retained by `allowing empty`.
+- **Grouping and ordering.** [FLWOR execution](../src/query/lazy/flwor.rs)
+  buffers up to one million input tuples per `group by` or
+  [`order by`](query-engine.md#ordering-xquery-results) stage. Groups appear
+  in first-seen order. Each key retains its first atomized value or the
+  empty sequence. Other variables from the same FLWOR concatenate lazily
+  in tuple order, preserving node identity. Outer bindings stay unchanged.
+  Later clauses consume the resulting tuples and `return` streams results.
+- **Construction.** [Direct](query-engine.md#direct-xml-constructors) and
+  [computed constructors](query-engine.md#computed-constructors) support
+  XML output, including [computed namespaces](query-engine.md#computed-namespace-constructors).
+  The prolog supports static namespace declarations, initialized variables
+  and all four [namespace copy modes](query-engine.md#copying-namespaces).
+
 ## Known limitations
 
 - Integer-key merges use a temporary hash index. Ordinary map lookups and
@@ -72,15 +91,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   to the shorter input.
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
-- Native XQuery supports [chained bindings](query-engine.md#chained-xquery-bindings),
-  [positional variables and `allowing empty`](query-engine.md#positional-variables-and-empty-inputs),
-  `where`, [grouping](query-engine.md#grouping-xquery-results),
-  [multi-key ordering](query-engine.md#ordering-xquery-results), static
-  namespace declarations, initialized prolog variables and all four
-  [namespace copy modes](query-engine.md#copying-namespaces).
-  Full FLWOR, module compilation and XQuery
-  Update remain pending. Native XSLT 3.0 and version 4.0 language support
-  are on the roadmap.
+- XQuery still lacks local function declarations, module compilation,
+  window and `count` clauses, and XQuery Update. Native XSLT 3.0 and
+  version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.
@@ -93,6 +106,8 @@ At two million items the same query used 7.42 MiB, while reading the
 binding twice used 114.21 MiB. These are local medians over three runs.
 
 ## Conformance checkpoint
+
+### XQuery 3.1 on QT3
 
 Six focused QT3 XQuery 3.1 sets (`prod-DirAttributeList`, `prod-DirectConstructor`,
 `prod-DirElemConstructor`, `prod-DirElemContent` and its `.namespace` and
@@ -109,18 +124,26 @@ All four modes passed both `nscons-031` through `nscons-034` and
 `Constr-cont-nsmode-1` through `Constr-cont-nsmode-4`. All 36 cases in
 `prod-CopyNamespacesDecl` and all 32 in `prod-EmptyOrderDecl` passed.
 
-The QT3 `prod-OrderByClause` set had 139 passes and 66 skips, with no
-rejections or mismatches. The runner skipped 62 cases using a strictly
-validated source and four requiring schema imports.
+The six FLWOR sets below had **434 passes and zero mismatches** at
+`8f3fdab`. One out-of-scope `prod-LetClause` case is excluded.
 
-All 34 `prod-PositionalVar` and 19 `prod-AllowingEmpty` cases passed.
-`prod-ForClause` had 137 passes, 26 rejections and 26 skips across 189
-in-scope cases. `prod-LetClause` had 71 passes out of 88.
+| QT3 set | In scope | Passed | Rejected | Skipped |
+| --- | ---: | ---: | ---: | ---: |
+| `prod-ForClause` | 189 | 137 | 26 | 26 |
+| `prod-LetClause` | 88 | 71 | 8 | 9 |
+| `prod-PositionalVar` | 34 | 34 | 0 | 0 |
+| `prod-AllowingEmpty` | 19 | 19 | 0 | 0 |
+| `prod-OrderByClause` | 205 | 139 | 0 | 66 |
+| `prod-GroupByClause` | 36 | 34 | 1 | 1 |
+| **Total** | **571** | **434** | **35** | **102** |
 
-`prod-GroupByClause` had 34 passes and no mismatches across 36 cases.
+The ordering skips cover 62 cases using a strictly validated source
+and four requiring schema imports.
 The runner skipped `group-015` because its permutation assertion includes
 an `xs:QName` literal. The engine rejected the local function declaration
 in `group-020`. A full XQuery baseline remains pending.
+
+### XPath 3.1 on QT3 and QT4
 
 Both catalogs ran under the native XPath 3.1 profile. Indexed and scan-only
 reports matched case by case. The catalogs overlap, so report them separately.
@@ -150,12 +173,14 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Support QName literals in permutation assertions and rerun `group-015`.
-2. Add user-defined functions and revisit the rejected `group-020` and `prod-ForClause`
+1. Expose XQuery through an explicit CLI mode. Test constructed XML from
+   stored documents against the [Rust examples](../tests/xquery_flwor.rs).
+2. Support QName literals in permutation assertions and rerun `group-015`.
+3. Add user-defined functions and revisit the rejected `group-020` and `prod-ForClause`
    cases. Track XQuery conformance separately from the XPath checkpoint.
-3. Triage the shared mismatches above and extend serialization assertion
+4. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
-4. Investigate bounded replay storage and faster comparisons between large
+5. Investigate bounded replay storage and faster comparisons between large
    computed inputs. Retain the benchmark as a regression check.
 
 ## Resume development
@@ -181,13 +206,18 @@ cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 
 git submodule update --init tests/suites/qt3 tests/suites/qt4
+for set in ForClause LetClause PositionalVar AllowingEmpty OrderByClause GroupByClause; do
+  cargo run --locked -p qt-runner -- --language xquery31 --set "prod-$set" \
+    --report "target/xquery-$set-before.json"
+done
+
 cargo run --locked -p qt-runner -- --compare-baseline tests/baselines/xpath-31.json --report target/qt3-before.json
 cargo run --locked -p qt-runner -- --scan --report target/qt3-scan.json
 cargo run --locked -p qt-runner -- --suite qt4 --report target/qt4-before.json
 cargo run --locked -p qt-runner -- --suite qt4 --scan --report target/qt4-scan.json
 ```
 
-After editing, rerun both indexed commands using `-after.json` filenames.
+After editing, rerun the affected sets and profiles with `-after.json` filenames.
 Compare the `cases` objects by test ID within each catalog. Repeat the scan
 runs to check index parity. Update this handoff when the
 checkpoint, constraints or recommended next task changes.
