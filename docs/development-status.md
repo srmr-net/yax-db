@@ -1,8 +1,8 @@
 # YAX-DB development status
 
 Use `Query::xquery` in Rust to filter, group and sort stored XML nodes
-and construct XML results. The CLI query command still runs XPath.
-The latest milestone is [grouped variable bindings](query-engine.md#grouping-xquery-results).
+and construct XML results. The [XQuery CLI](../README.md#xquery-cli) accepts
+inline expressions, files and stdin. The `query` command runs XPath.
 See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#experimental-typed-queries).
 
 ## Implementation decisions
@@ -20,7 +20,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   the directory. Reconcile uncertain outcomes before retrying.
 - **Queries.** XPath and XQuery share the [typed engine](query-engine.md)
   in `src/query/`. Use `Document::query_typed` or `Query::evaluate` to
-  exercise native execution. The string API and CLI try specialized plans,
+  exercise native execution. The XPath string API and `query` command try specialized plans,
   then the shared engine, then Xee. Keep Xee available for fallback and
   differential testing. Never count fallback results as native passes.
 - **Streaming.** Use `Query::evaluate_iter` to pull items on demand.
@@ -57,6 +57,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 
 ### XQuery execution
 
+- **CLI.** `xquery` opens a snapshot with `Document::open` and evaluates
+  against its document node. `Query::evaluate_xml` buffers the complete
+  result before writing XML. The [CLI tests](../tests/cli.rs) compare
+  constructed output with Rust evaluation on an immutable memory map.
 - **Bindings.** [Chained `for` and `let` clauses](query-engine.md#chained-xquery-bindings)
   preserve lexical scope. `where` filters tuples. A [positional variable](query-engine.md#positional-variables-and-empty-inputs)
   starts at one for each input sequence and takes zero for the tuple
@@ -173,19 +177,17 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Expose XQuery through an explicit CLI mode. Test constructed XML from
-   stored documents against the [Rust examples](../tests/xquery_flwor.rs).
-2. Support QName literals in permutation assertions and rerun `group-015`.
-3. Add user-defined functions and revisit the rejected `group-020` and `prod-ForClause`
+1. Support QName literals in permutation assertions and rerun `group-015`.
+2. Add user-defined functions and revisit the rejected `group-020` and `prod-ForClause`
    cases. Track XQuery conformance separately from the XPath checkpoint.
-4. Triage the shared mismatches above and extend serialization assertion
+3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
-5. Investigate bounded replay storage and faster comparisons between large
+4. Investigate bounded replay storage and faster comparisons between large
    computed inputs. Retain the benchmark as a regression check.
 
 ## Resume development
 
-The latest serial workspace run passed **254 tests with two ignored**.
+The latest serial workspace run passed **257 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
@@ -199,7 +201,7 @@ Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test xquery_constructors --test xquery_flwor --test lazy_sequences --test standard_library
+cargo test --locked --test cli --test xquery_constructors --test xquery_flwor --test lazy_sequences --test standard_library
 cargo test --workspace --locked -- --test-threads=1
 cargo bench --locked -p yax-db --bench streaming
 cargo fmt --all --check

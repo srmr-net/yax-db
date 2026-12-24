@@ -3,7 +3,7 @@ use super::*;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 mod json;
 mod serialize;
-use serialize::serialize;
+pub(in crate::query) use serialize::serialize;
 pub(super) fn call<'a>(
     name: &str,
     input: Sequence<'a>,

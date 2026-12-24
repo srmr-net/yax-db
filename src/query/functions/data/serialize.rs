@@ -446,7 +446,10 @@ impl Params {
         })
     }
 }
-pub(super) fn serialize(input: &[Item<'_>], options: Option<&Sequence<'_>>) -> Result<String> {
+pub(in crate::query) fn serialize(
+    input: &[Item<'_>],
+    options: Option<&Sequence<'_>>,
+) -> Result<String> {
     let p = Params::parse(options)?;
     let method = p.get("method", "xml");
     let mut out = Vec::new();

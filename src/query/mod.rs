@@ -497,6 +497,14 @@ impl Query {
         self.eval(&self.expr, &context, &mut Vec::new())
     }
 
+    /// Evaluate the complete result and serialize it with the XML defaults of
+    /// `fn:serialize`. The result may be an XML fragment or an empty string.
+    pub fn evaluate_xml(&self, context: &DynamicContext<'_>) -> Result<String, Error> {
+        let items = self.evaluate(context)?;
+        functions::serialize(&items, None)
+            .map_err(|(code, message)| Error::new(&self.source, self.expr.offset, code, message))
+    }
+
     // External variables are bound by the host after compilation. Check
     // them before any lazy consumer can short-circuit an unbound reference.
     fn prepare<'a>(&self, context: &DynamicContext<'a>) -> Result<DynamicContext<'a>, Error> {

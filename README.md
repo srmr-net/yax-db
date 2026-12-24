@@ -38,6 +38,29 @@ prefixes. Export can add redundant declarations to preserve expanded names.
 Original quoting, CDATA boundaries and the XML declaration are discarded. In Rust, use
 `doc.write_xml(writer)` or `doc.export_xml(path)`.
 
+### XQuery CLI
+
+Use `xquery` to run native XQuery against the snapshot's document node.
+Pass a quoted expression, a UTF-8 query file, or standard input.
+
+```sh
+cargo run -- xquery books.yax '<titles>{for $b in /books/book return <title>{$b/text()}</title>}</titles>'
+printf '%s' 'count(/books/book)' > count.xq
+cargo run -- xquery books.yax --file count.xq
+printf '%s' '/books/book' | cargo run -- xquery books.yax --file -
+```
+
+The first command writes `<titles><title>Rust</title></titles>` for the
+snapshot above. Declare namespace prefixes in the XQuery prolog. A query
+file supplies its own base URI for relative URI resolution.
+
+The CLI uses `Query::evaluate_xml` to buffer the result and apply the default
+XML serialization rules. Return nodes directly. Calling `serialize()` inside
+the query produces a string whose markup will be escaped. Adjacent atomic
+values are space-separated. Output can be a fragment, with no added newline.
+An empty result writes nothing. Query and serialization errors go to stderr
+with a nonzero exit status and leave stdout empty.
+
 ### Experimental CLI edits
 
 Run `yax-db nodes books.yax` to list the generation, stable reference,

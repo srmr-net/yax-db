@@ -2,15 +2,18 @@ use std::{
     env,
     error::Error,
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::Path,
     process::ExitCode,
 };
+use yax_db::query::{DynamicContext, Language, StaticContext};
 use yax_db::{Document, Edit, Name, NewNode, NodeKind, NodeRef, ValueKind};
 
 const HELP: &str = "Usage:
   yax-db import <input.xml|-> <output.yax>
   yax-db query <input.yax> <xpath> [prefix=URI ...]
+  yax-db xquery <input.yax> <expression>
+  yax-db xquery <input.yax> --file <query.xq|->
   yax-db export <input.yax> [output.xml|-]
   yax-db nodes <input.yax>
   yax-db edit <input.yax> --generation N <operation>
@@ -28,6 +31,7 @@ Edits are experimental. Recheck nodes before retrying a failed edit.
 
 Use - for standard input or output. Export defaults to stdout.
 Query prints one string value per result. Use =URI for a default namespace.
+XQuery writes XML to stdout. Declare namespaces in the query prolog.
 Import requires a new destination. Export refuses to overwrite snapshots.";
 
 fn check_paths(input: &str, output: &str) -> io::Result<()> {
@@ -40,6 +44,38 @@ fn check_paths(input: &str, output: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+fn xquery(input: &str, args: &[String]) -> Result<String, Box<dyn Error>> {
+    let mut context = StaticContext::default();
+    let mut source = String::new();
+    let expression = match args {
+        [expr] if expr != "--file" => expr.as_str(),
+        [flag, path] if flag == "--file" => {
+            if path == "-" {
+                io::stdin().read_to_string(&mut source)?;
+            } else {
+                source = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+                // Encode reserved bytes so file names cannot introduce URI fragments.
+                let mut uri = String::from("file://");
+                for &b in fs::canonicalize(path)?.as_os_str().as_encoded_bytes() {
+                    if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+                        uri.push(char::from(b));
+                    } else {
+                        uri.push_str(&format!("%{b:02X}"));
+                    }
+                }
+                context
+                    .set_base_uri(&uri)
+                    .map_err(|_| "invalid query file URI")?;
+            }
+            source.strip_prefix('\u{feff}').unwrap_or(&source)
+        }
+        _ => return Err(HELP.into()),
+    };
+    let query = context.compile(Language::XQuery, expression)?;
+    let doc = Document::open(input)?;
+    Ok(query.evaluate_xml(&DynamicContext::document(&doc))?)
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -69,6 +105,9 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             let next = apply_edit(&base, input, operation)?;
             writeln!(out, "generation {}", next.metadata().generation)?;
+        }
+        [cmd, input, args @ ..] if cmd == "xquery" => {
+            out.write_all(xquery(input, args)?.as_bytes())?;
         }
         [cmd, input, expr, bindings @ ..] if cmd == "query" => {
             let namespaces = bindings

@@ -279,3 +279,84 @@ fn competing_cli_edits_advance_generation_once() {
         })
     );
 }
+
+#[test]
+fn xquery_serializes_stored_and_constructed_nodes() {
+    use yax_db::query::{DynamicContext, Query};
+    let w = Workspace::new("xquery");
+    fs::write(
+        w.0.join("in.xml"),
+        r#"<r><b id="2">A &amp; B</b><b id="1">C</b></r>"#,
+    )
+    .unwrap();
+    w.run(&["import", "in.xml", "db.yax"]);
+    let source = r#"<list>{for $b in /r/b order by $b/@id return <entry n="{$b/@id}">{$b/text()}</entry>}</list>"#;
+    let expected = r#"<list><entry n="1">C</entry><entry n="2">A &amp; B</entry></list>"#;
+    assert_eq!(w.run(&["xquery", "db.yax", source]), expected.as_bytes());
+    assert_eq!(
+        w.run(&["xquery", "db.yax", "/r/b[1]"]),
+        br#"<b id="2">A &amp; B</b>"#
+    );
+    assert_eq!(
+        w.run(&["xquery", "db.yax", "(1, 2, '&amp;')"]),
+        b"1 2 &amp;"
+    );
+    assert!(w.run(&["xquery", "db.yax", "()"]).is_empty());
+    // SAFETY: The test owns this snapshot and never modifies it while mapped.
+    let doc = unsafe { Document::open_mapped(w.0.join("db.yax")).unwrap() };
+    assert_eq!(
+        Query::xquery(source)
+            .unwrap()
+            .evaluate_xml(&DynamicContext::document(&doc))
+            .unwrap(),
+        expected
+    );
+}
+
+#[test]
+fn xquery_reads_files_and_standard_input() {
+    let w = Workspace::new("xquery-file");
+    fs::write(w.0.join("in.xml"), r#"<r xmlns="urn:r">café</r>"#).unwrap();
+    w.run(&["import", "in.xml", "db.yax"]);
+    let source = "declare namespace p='urn:r';\n<out>{/p:r/text()}</out>";
+    fs::write(w.0.join("query #1.xq"), format!("\u{feff}{source}")).unwrap();
+    let args = ["xquery", "db.yax", "--file", "query #1.xq"];
+    assert_eq!(w.run(&args), "<out>café</out>".as_bytes());
+    fs::write(w.0.join("query #1.xq"), "static-base-uri()").unwrap();
+    assert!(w.run(&args).ends_with(b"/query%20%231.xq"));
+    let mut child = w
+        .cmd(&["xquery", "db.yax", "--file", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(source.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, "<out>café</out>".as_bytes());
+}
+
+#[test]
+fn xquery_errors_do_not_emit_partial_results() {
+    let w = Workspace::new("xquery-errors");
+    fs::write(w.0.join("in.xml"), "<r a='1'/>").unwrap();
+    w.run(&["import", "in.xml", "db.yax"]);
+    for (args, expected) in [
+        (vec!["--file"], "Usage"),
+        (vec!["--file", "missing.xq"], "missing.xq"),
+        (vec!["$missing"], "XPST0008"),
+        (vec!["(<ok/>, 1 idiv 0)"], "FOAR0001"),
+        (vec!["(<ok/>, /r/@a)"], "SENR0001"),
+    ] {
+        let output = w.cmd(&["xquery", "db.yax"]).args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains(expected), "{message}");
+    }
+}
