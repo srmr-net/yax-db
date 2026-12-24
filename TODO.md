@@ -98,6 +98,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Filter FLWOR tuples with `where` and support stable, multi-key `order by`.
 - [x] Support positional `for` variables, per-item type checks and `allowing empty`.
 - [x] Implement FLWOR `group by` and grouped variable bindings.
+- [x] Add `count`, tumbling windows and sliding windows with typed bindings and boundary variables.
 - [x] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
 - [x] Add typed user-defined functions, arity overloading, recursion and named references.
 - [ ] Add library modules, imports and aggregation.

@@ -69,6 +69,11 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   preserve lexical scope. `where` filters tuples. A [positional variable](query-engine.md#positional-variables-and-empty-inputs)
   starts at one for each input sequence and takes zero for the tuple
   retained by `allowing empty`.
+- **[Count and windows](query-engine.md#count-and-window-clauses).** Each
+  `count` numbers its incoming tuple stream. Tumbling and sliding windows
+  restart per tuple. The [window cursor](../src/query/lazy/window.rs)
+  retains overlapping input and emits results in start order. Each window
+  is limited to one million items. Long overlaps can take quadratic time.
 - **Grouping and ordering.** [FLWOR execution](../src/query/lazy/flwor.rs)
   buffers up to one million input tuples per `group by` or
   [`order by`](query-engine.md#ordering-xquery-results) stage. Groups appear
@@ -99,8 +104,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   to the shorter input.
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
-- XQuery still lacks library modules, imports,
-  window and `count` clauses, and XQuery Update. Native XSLT 3.0 and
+- XQuery still lacks library modules, imports, `typeswitch` and XQuery Update. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
@@ -137,18 +141,26 @@ sets had no mismatches. `prod-FunctionCall` passed 53 of 127 in scope,
 `prod-NamedFunctionRef` passed 529 of 556 and `prod-InlineFunctionExpr`
 passed 28 of 36. The remaining cases were skipped or rejected.
 
-The six FLWOR sets gained 39 passes over `8f3fdab` with no mismatches.
-One out-of-scope `prod-LetClause` case is excluded.
+The eleven FLWOR sets below had no mismatches. The counts exclude one
+out-of-scope `prod-LetClause` case and three `prod-WhereClause` cases.
 
 | QT3 set | In scope | Passed | Rejected | Skipped |
 | --- | ---: | ---: | ---: | ---: |
-| `prod-ForClause` | 189 | 166 | 1 | 22 |
+| `prod-ForClause` | 189 | 170 | 1 | 18 |
 | `prod-LetClause` | 88 | 80 | 5 | 3 |
 | `prod-PositionalVar` | 34 | 34 | 0 | 0 |
 | `prod-AllowingEmpty` | 19 | 19 | 0 | 0 |
 | `prod-OrderByClause` | 205 | 139 | 0 | 66 |
 | `prod-GroupByClause` | 36 | 35 | 0 | 1 |
-| **Total** | **571** | **473** | **6** | **92** |
+| `prod-WhereClause` | 82 | 81 | 1 | 0 |
+| `prod-CountClause` | 13 | 13 | 0 | 0 |
+| `prod-WindowClause` | 135 | 116 | 0 | 19 |
+| `prod-FLWORExpr` | 21 | 0 | 0 | 21 |
+| `prod-FLWORExpr.static-typing` | 28 | 0 | 0 | 28 |
+| **Total** | **850** | **687** | **7** | **156** |
+
+The 19 window skips and all 21 `prod-FLWORExpr` skips require schema
+support. The static typing set requires the optional static typing feature.
 
 The ordering skips cover 62 cases using a strictly validated source
 and four requiring schema imports.
@@ -186,7 +198,7 @@ categories and suite revisions.
 ## Immediate next steps
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
-2. Add FLWOR `count` clauses and windowing. Track XQuery conformance
+2. Add library modules and imports. Track XQuery conformance
    separately from the XPath checkpoint.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
@@ -195,7 +207,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **263 tests with two ignored**.
+The latest serial workspace run passed **270 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
@@ -217,7 +229,8 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 
 git submodule update --init tests/suites/qt3 tests/suites/qt4
 for set in FunctionDecl FunctionCall NamedFunctionRef InlineFunctionExpr \
-           ForClause LetClause PositionalVar AllowingEmpty OrderByClause GroupByClause; do
+           ForClause LetClause PositionalVar AllowingEmpty OrderByClause GroupByClause \
+           WhereClause CountClause WindowClause FLWORExpr FLWORExpr.static-typing; do
   cargo run --locked -p qt-runner -- --language xquery31 --set "prod-$set" \
     --report "target/xquery-$set-before.json"
 done

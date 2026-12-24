@@ -426,3 +426,156 @@ fn grouping_reports_scope_type_and_collation_errors() {
     }
     assert!(Query::xpath("for $x in 1 group by $x return $x").is_err());
 }
+
+#[test]
+fn count_numbers_incoming_tuples_across_clauses() {
+    check(
+        "for $x in (2,1) count $before
+           for $y in 1 to 3 where $y ne 2 order by $x,$y descending
+           count $after return ($before,$after)",
+        &["2", "1", "2", "2", "1", "3", "1", "4"],
+    );
+    check(
+        "for $x in (1,2,1) count $n group by $x count $group
+           return ($group,$x,$n)",
+        &["1", "1", "1", "3", "2", "2", "2"],
+    );
+    check("for $x in () count $n return $n", &[]);
+    check("for $x allowing empty in () count $n return $n", &["1"]);
+    check(
+        "head(for $x in 1 to 100000000 count $rank return $rank)",
+        &["1"],
+    );
+}
+
+#[test]
+fn tumbling_windows_keep_neighbors_positions_and_final_partial_window() {
+    check(
+        "for tumbling window $w as xs:integer+ in 1 to 5
+           start $s at $i previous $prev next $next when true()
+           end $e at $j previous $before next $after when $j - $i eq 1
+           count $rank return ($rank, sum($w), $s,$i,$prev,$next,$e,$j,$before,$after)",
+        &[
+            "1", "3", "1", "1", "2", "2", "2", "1", "3", "2", "7", "3", "3", "2", "4", "4", "4",
+            "3", "5", "3", "5", "5", "5", "4", "5", "5", "4",
+        ],
+    );
+    check(
+        "for tumbling window $w in 1 to 7 start $s when $s mod 3 = 2
+           return ($s, count($w))",
+        &["2", "3", "5", "3"],
+    );
+    check(
+        "for tumbling window $w in () start when true() return $w",
+        &[],
+    );
+}
+
+#[test]
+fn sliding_windows_preserve_start_order_and_drop_unmatched_starts_only_when_requested() {
+    check(
+        "for sliding window $w in 1 to 4 start $s when true()
+           only end $e when $e + $s = 5 return ($s,$e,sum($w))",
+        &["1", "4", "10", "2", "3", "5"],
+    );
+    check(
+        "for sliding window $w in 1 to 4 start at $i when true()
+           end at $j when $j - $i = 2 return sum($w)",
+        &["6", "9", "7", "4"],
+    );
+    check(
+        "head(for sliding window $w in 1 to 100000000
+           start at $s when true() only end at $e when $e - $s = 2 return sum($w))",
+        &["6"],
+    );
+}
+
+#[test]
+fn windows_restart_per_tuple_preserve_nodes_and_compose_with_grouping() {
+    let doc = Document::from_xml("<r><a>1</a><a>2</a><a>3</a></r>").unwrap();
+    let q = Query::xquery(
+        "for $x in (1,2)
+        for sliding window $w in /r/a start $s at $i when true()
+        only end at $j when $j = $i + 1
+        where $s is $w[1] count $n group by $i order by $i descending
+        return ($i, $n, count($w), $w[1] is $w[3])",
+    )
+    .unwrap();
+    assert_eq!(
+        q.evaluate_xml(&DynamicContext::document(&doc)).unwrap(),
+        "2 2 4 4 true 1 1 3 4 true"
+    );
+}
+
+#[test]
+fn window_and_count_errors_are_scoped_to_the_clause() {
+    use ErrorCode::*;
+    for (source, code) in [
+        ("for $x in 1 count n return $x", XPST0003),
+        ("for $x in 1 count $n,$m return $x", XPST0003),
+        (
+            "for sliding window $w in 1 start when true() return $w",
+            XPST0003,
+        ),
+        (
+            "for tumbling window $w in 1 start $w when true() return $w",
+            XQST0103,
+        ),
+        (
+            "for tumbling window $w in 1 start $s when true() end at $s when true() return $w",
+            XQST0103,
+        ),
+        (
+            "for tumbling window $w in 1 start when $w return $w",
+            XPST0008,
+        ),
+        (
+            "for tumbling window $w in 1 start when (1,2) return $w",
+            FORG0006,
+        ),
+        (
+            "for tumbling window $w as xs:integer in 1 to 2 start when true() end when false() return $w",
+            XPTY0004,
+        ),
+    ] {
+        let err = Query::xquery(source)
+            .and_then(|q| q.evaluate(&DynamicContext::default()))
+            .unwrap_err();
+        assert_eq!(err.code, code, "{source}: {err}");
+    }
+    assert!(Query::xpath("for $x in 1 count $n return $n").is_err());
+    assert!(Query::xpath("for tumbling window $w in 1 start when true() return $w").is_err());
+}
+
+#[test]
+fn window_output_declarations_control_xml_serialization() {
+    let q = Query::xquery(
+        "declare namespace output='http://www.w3.org/2010/xslt-xquery-serialization';
+         declare option output:method 'xml'; declare option output:indent 'yes';
+         <items>{for tumbling window $w in 1 to 2 start when true() return <i>{$w}</i>}</items>",
+    )
+    .unwrap();
+    assert_eq!(
+        q.evaluate_xml(&DynamicContext::default()).unwrap(),
+        "<items>\n  <i>1</i>\n  <i>2</i>\n</items>"
+    );
+}
+
+#[test]
+fn flwor_conditions_and_path_steps_accept_direct_constructors() {
+    let query = Query::xquery(
+        "for tumbling window $w in (<n>1</n>,<n>2</n>)
+        start when <yes/> where <yes/> return $w/(<out>{text()}</out>)",
+    )
+    .unwrap();
+    assert_eq!(
+        query.evaluate_xml(&DynamicContext::default()).unwrap(),
+        "<out>1</out><out>2</out>"
+    );
+    assert_eq!(
+        Query::xquery("for $x in 1 where true(),true() return $x")
+            .unwrap_err()
+            .code,
+        ErrorCode::XPST0003
+    );
+}

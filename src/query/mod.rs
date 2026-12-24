@@ -62,6 +62,8 @@ pub enum ErrorCode {
     XQST0085,
     XQST0089,
     XQST0094,
+    XQST0103,
+    XQST0110,
     XQST0090,
     XQST0118,
     XQDY0025,
@@ -173,9 +175,9 @@ impl ErrorCode {
         match self {
             XQST0034 | XQST0045 | XQST0060 | XQST0032 | XQST0033 | XQST0049 | XQST0055
             | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0089 | XQST0094
-            | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076 | XQST0038
-            | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017
-            | XPST0081 => ErrorPhase::Static,
+            | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069
+            | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003
+            | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -516,11 +518,17 @@ impl Query {
         self.eval(&self.expr, &context, &mut Vec::new())
     }
 
-    /// Evaluate the complete result and serialize it with the XML defaults of
-    /// `fn:serialize`. The result may be an XML fragment or an empty string.
+    /// Serialize the complete result as XML, honoring declared indentation.
+    /// The result may be an XML fragment or an empty string.
     pub fn evaluate_xml(&self, context: &DynamicContext<'_>) -> Result<String, Error> {
         let items = self.evaluate(context)?;
-        functions::serialize(&items, None)
+        let options = self.declarations.indent.map(|indent| {
+            vec![Item::Function(FunctionItem::map(vec![(
+                Atomic::String("indent".into()),
+                vec![Item::Atomic(Atomic::Boolean(indent))],
+            )]))]
+        });
+        functions::serialize(&items, options.as_ref())
             .map_err(|(code, message)| Error::new(&self.source, self.expr.offset, code, message))
     }
 

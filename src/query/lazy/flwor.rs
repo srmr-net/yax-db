@@ -1,5 +1,5 @@
-//! Materialize tuples at XQuery ordering and grouping clauses. The return expression
-//! runs on demand after the final stage and can emit any number of items per tuple.
+//! Stream FLWOR bindings, collecting tuples only for ordering and grouping.
+use super::window::Windows;
 use super::*;
 use parser::{Binding, FlworStage, GroupKey, TupleOperation};
 
@@ -8,6 +8,8 @@ pub(super) struct Row<'a> {
     pub(super) keys: Vec<Option<Atomic>>,
 }
 
+type Tuples<'a> = Box<dyn Iterator<Item = Result<Variables<'a>, Error>> + Send + 'a>;
+
 impl Query {
     pub(super) fn flwor<'a>(
         &self,
@@ -15,97 +17,131 @@ impl Query {
         body: &Arc<Expr>,
         mut ctx: DynamicContext<'a>,
     ) -> Result<Stream<'a>, Error> {
-        let mut tuples = vec![ctx.variables.clone()];
+        let mut tuples: Tuples<'a> = Box::new(std::iter::once(Ok(ctx.variables.clone())));
         for stage in stages {
+            for (i, binding) in stage.bindings.iter().enumerate() {
+                let bounded = !matches!(stage.operation, TupleOperation::Emit)
+                    && stage.bindings[i + 1..]
+                        .iter()
+                        .all(|b| matches!(b, Binding::Let(..) | Binding::Count(_)));
+                tuples = self.bind_tuples(tuples, binding.clone(), ctx.clone(), bounded);
+            }
+            if matches!(stage.operation, TupleOperation::Emit) {
+                continue;
+            }
             let mut rows = Vec::new();
             for variables in tuples {
-                ctx.variables = variables;
-                self.collect_rows(
-                    &stage.bindings,
-                    &stage.operation,
-                    &ctx,
-                    &mut vec![],
-                    &mut rows,
-                )?;
+                ctx.variables = variables?;
+                self.collect_row(&stage.operation, &ctx, &mut rows)?;
             }
             let tz = ctx.implicit_timezone;
-            tuples = match &stage.operation {
+            let results = match &stage.operation {
                 TupleOperation::Group { keys, members } => {
                     self.group_rows(rows, keys, members, tz)?
                 }
                 TupleOperation::Order(keys) => self.order_rows(rows, keys, tz)?,
+                TupleOperation::Emit => unreachable!(),
             };
+            tuples = Box::new(results.into_iter().map(Ok));
         }
         let (q, body) = (self.clone(), body.clone());
-        Ok(Stream::pull(tuples.into_iter().flat_map(
-            move |variables| {
+        Ok(Stream::pull(tuples.flat_map(move |tuple| {
+            Stream::deferred(tuple.and_then(|variables| {
                 ctx.variables = variables;
-                Stream::deferred(q.stream(&body, &ctx, &mut vec![]))
-            },
-        )))
+                q.stream(&body, &ctx, &mut vec![])
+            }))
+        })))
     }
 
-    fn collect_rows<'a: 'q, 'q>(
-        &'q self,
-        bindings: &'q [Binding],
-        operation: &'q TupleOperation,
-        ctx: &DynamicContext<'a>,
-        locals: &mut Locals<'q, 'a>,
-        rows: &mut Vec<Row<'a>>,
-    ) -> Result<(), Error> {
-        if let Some((binding, rest)) = bindings.split_first() {
-            let remaining = LIMIT - rows.len();
-            let outer = locals.len();
-            let mut next = |locals: &mut Locals<'q, 'a>| {
-                let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-                    self.collect_rows(rest, operation, ctx, locals, rows)
-                });
-                locals.truncate(outer);
-                result
-            };
-            match binding {
-                Binding::Where(expr) => {
-                    if effective_boolean(&self.eval(expr, ctx, locals)?).ok_or_else(|| {
-                        Error::new(
-                            &self.source,
-                            expr.offset,
-                            FORG0006,
-                            "undefined effective boolean value in where",
-                        )
-                    })? {
-                        next(locals)?;
-                    }
-                }
-                Binding::Let(name, expr) => {
-                    locals.push((name, Stored::defer(self, expr, ctx, locals)));
-                    next(locals)?
-                }
-                Binding::For(binding, expr) => {
-                    let input = self.stream(expr, ctx, locals)?;
-                    if rest.iter().all(|b| matches!(b, Binding::Let(..)))
-                        && input
-                            .len_known()
-                            .is_some_and(|n| n > BigInt::from(remaining))
-                    {
+    fn bind_tuples<'a>(
+        &self,
+        tuples: Tuples<'a>,
+        binding: Binding,
+        mut ctx: DynamicContext<'a>,
+        bounded: bool,
+    ) -> Tuples<'a> {
+        let q = self.clone();
+        match binding {
+            Binding::Count(name) => Box::new(tuples.enumerate().map(move |(i, tuple)| {
+                let mut vars = tuple?;
+                Arc::make_mut(&mut vars).insert(
+                    name.clone(),
+                    Stored::items(vec![Item::Atomic(Atomic::from_integer((i + 1).into()))]),
+                );
+                Ok(vars)
+            })),
+            Binding::Let(name, expr) => Box::new(tuples.map(move |tuple| {
+                ctx.variables = tuple?;
+                let value = Stored::defer(&q, &expr, &ctx, &vec![]);
+                let mut vars = ctx.variables.clone();
+                Arc::make_mut(&mut vars).insert(name.clone(), value);
+                Ok(vars)
+            })),
+            Binding::Where(expr) => Box::new(tuples.filter_map(move |tuple| {
+                tuple
+                    .and_then(|vars| {
+                        ctx.variables = vars;
+                        let keep = effective_boolean(&q.eval(&expr, &ctx, &mut vec![])?)
+                            .ok_or_else(|| {
+                                Error::new(
+                                    &q.source,
+                                    expr.offset,
+                                    FORG0006,
+                                    "undefined effective boolean value in where",
+                                )
+                            })?;
+                        Ok(keep.then(|| ctx.variables.clone()))
+                    })
+                    .transpose()
+            })),
+            Binding::For(binding, expr) => Box::new(tuples.flat_map(move |tuple| -> Tuples<'a> {
+                let input = tuple.and_then(|vars| {
+                    ctx.variables = vars;
+                    let input = q.stream(&expr, &ctx, &mut vec![])?;
+                    if bounded && input.len_known().is_some_and(|n| n > BigInt::from(LIMIT)) {
                         return Err(Error::new(
-                            &self.source,
+                            &q.source,
                             expr.offset,
                             Unsupported,
                             "FLWOR stage exceeds one million tuples",
                         ));
                     }
-                    for tuple in input.for_items(binding.allowing_empty) {
-                        binding.bind(tuple?, locals, &self.source, expr.offset)?;
-                        next(locals)?;
-                    }
-                }
-            }
-            return Ok(());
+                    Ok(input)
+                });
+                let input = Stream::deferred(input);
+                let (binding, ctx, source) = (binding.clone(), ctx.clone(), q.source.clone());
+                Box::new(input.for_items(binding.allowing_empty).map(move |item| {
+                    let mut locals = vec![];
+                    binding.bind(item?, &mut locals, &source, expr.offset)?;
+                    Ok(ctx.capture(&locals).variables)
+                }))
+            })),
+            Binding::Window(spec) => Box::new(tuples.flat_map(move |tuple| -> Tuples<'a> {
+                let input = tuple.and_then(|vars| {
+                    ctx.variables = vars;
+                    q.stream(&spec.input, &ctx, &mut vec![])
+                });
+                Box::new(Windows::new(
+                    q.clone(),
+                    ctx.clone(),
+                    spec.clone(),
+                    Stream::deferred(input),
+                ))
+            })),
         }
+    }
+
+    fn collect_row<'a>(
+        &self,
+        operation: &TupleOperation,
+        tuple: &DynamicContext<'a>,
+        rows: &mut Vec<Row<'a>>,
+    ) -> Result<(), Error> {
         if rows.len() == LIMIT {
             return Err(Error::new(
                 &self.source,
                 match operation {
+                    TupleOperation::Emit => unreachable!(),
                     TupleOperation::Order(k) => k[0].expr.offset,
                     TupleOperation::Group { keys, .. } => keys[0].offset,
                 },
@@ -113,12 +149,12 @@ impl Query {
                 "FLWOR stage exceeds one million tuples",
             ));
         }
-        let tuple = ctx.capture(locals);
         let keys = match operation {
+            TupleOperation::Emit => unreachable!(),
             TupleOperation::Order(specs) => specs
                 .iter()
                 .map(|spec| {
-                    let stream = self.stream(&spec.expr, &tuple, &mut vec![])?;
+                    let stream = self.stream(&spec.expr, tuple, &mut vec![])?;
                     Ok(self.tuple_key(stream, spec.expr.offset)?.map(|a| match a {
                         Atomic::UntypedAtomic(s) => Atomic::String(s),
                         other => other,
@@ -145,7 +181,7 @@ impl Query {
                 .collect::<Result<Vec<_>, Error>>()?,
         };
         rows.push(Row {
-            variables: tuple.variables,
+            variables: tuple.variables.clone(),
             keys,
         });
         Ok(())

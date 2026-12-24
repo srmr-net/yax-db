@@ -38,7 +38,9 @@ pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
     }
     let Some(prev) = out.last() else { return true };
     let previous = out.iter().rev().nth(1).map(|t| t.text);
-    if matches!(previous, Some("$" | "@" | "/" | "//" | "::" | "?")) {
+    // A keyword used as a variable or path name can precede a comparison.
+    // Punctuation such as the opening parenthesis in $rows/(<entry/>) cannot.
+    if ncname(prev.text) && matches!(previous, Some("$" | "@" | "/" | "//" | "::" | "?")) {
         return false;
     }
     precedence(prev.text) > 0
@@ -55,6 +57,9 @@ pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
                 | "else"
                 | "in"
                 | "satisfies"
+                | "where"
+                | "when"
+                | "by"
                 | "/"
                 | "//"
         )

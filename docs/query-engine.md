@@ -63,7 +63,7 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   endpoints directly, including reversed ranges. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
   [Declared functions](#declared-xquery-functions) are scoped to the main query.
-  Library modules and full FLWOR support remain pending.
+  FLWOR includes [count and windows](#count-and-window-clauses). Library modules remain pending.
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
   unsupported. Reverse steps evaluate predicates in proximity order before
@@ -572,6 +572,47 @@ A group without books produces one entry with position zero and an empty
 evaluation raises `XPTY0004`. The item and position names must differ
 (`XQST0089`). Both enter scope after the input expression.
 
+### Count and window clauses
+
+`count $rank` numbers incoming tuples from one. Place it after `where` to
+number surviving tuples or after `order by` to rank sorted results.
+Each `count` starts a new counter. A positional `for` variable restarts for
+each input sequence, while a counter spans the whole tuple stream.
+
+A tumbling window forms non-overlapping batches. With no explicit end,
+each matching start closes the preceding window just before the new item.
+This example returns `1, 6, 2, 15, 3, 7`.
+
+```xquery
+for tumbling window $batch in 1 to 7
+  start at $i when $i mod 3 = 1
+count $batchNumber
+return ($batchNumber, sum($batch))
+```
+
+A sliding window checks every possible start, including those inside
+earlier windows. This moving average returns `2, 3, 4`.
+
+```xquery
+for sliding window $w as xs:integer+ in 1 to 5
+  start at $s when true()
+  only end at $e when $e - $s = 2
+return avg($w)
+```
+
+Sliding windows require an end condition. Without `only`, an unfinished
+window closes at the last item. The boundary syntax is
+`start $item at $pos previous $prev next $next when ...`, with each
+variable optional. Absent neighbors bind to the empty sequence. End tests
+can see the start variables. The window itself is available to subsequent
+clauses. All window and boundary variable names must be distinct.
+
+Windows stream in start order. The engine retains overlapping input and
+limits each window to one million items. Long overlapping windows can
+require quadratic work. For XML output, the native serializer accepts
+`output:method "xml"` and `output:indent "yes"` or `"no"` in the
+`http://www.w3.org/2010/xslt-xquery-serialization` namespace.
+
 ### Ordering XQuery results
 
 `order by` sorts the variable bindings produced by preceding clauses.
@@ -826,7 +867,7 @@ context, such as namespace bindings, in cache keys.
    unsupported standalone XPath expression to Xee as a whole. Avoid
    passing stringified intermediate results between engines. Report
    unsupported XQuery features explicitly.
-3. Add FLWOR clauses, functions and modules. Keep
+3. Add library modules and imports. Keep
    updates separate from read evaluation. Translate supported updates
    into [atomic edit batches](transaction-design.md) after validation.
 4. Compare native and Xee behavior on their shared subset. Use conformance

@@ -144,6 +144,7 @@ pub(super) struct FlworStage {
 }
 #[derive(Debug, Clone)]
 pub(super) enum TupleOperation {
+    Emit,
     Order(Vec<OrderKey>),
     Group {
         keys: Vec<GroupKey>,
@@ -158,7 +159,25 @@ pub(super) struct GroupKey {
     pub collation: Collation,
 }
 #[derive(Debug, Clone)]
+pub(super) struct WindowBoundary {
+    // Current item, position, previous item and next item, in grammar order.
+    pub variables: [Option<QName>; 4],
+    pub condition: Expr,
+}
+#[derive(Debug, Clone)]
+pub(super) struct Window {
+    pub name: QName,
+    pub required: Option<types::SequenceType>,
+    pub input: Expr,
+    pub sliding: bool,
+    pub start: WindowBoundary,
+    pub end: Option<WindowBoundary>,
+    pub only: bool,
+}
+#[derive(Debug, Clone)]
 pub(super) enum Binding {
+    Window(Arc<Window>),
+    Count(QName),
     Where(Expr),
     Let(QName, Expr),
     For(Arc<ForBinding>, Expr),
@@ -180,6 +199,7 @@ pub(super) struct OrderKey {
 
 #[derive(Debug, Default)]
 pub(super) struct Declarations {
+    pub indent: Option<bool>,
     pub functions: HashMap<(QName, usize), Arc<Inline>>,
     pub globals: Vec<(QName, Expr)>,
 }
@@ -374,7 +394,41 @@ pub(super) fn parse(
     if language == Language::XQuery {
         p.context = &compiled;
         // Initialized prolog variables share the lexical binding machinery used by let.
-        while p.peek() == "declare" && (p.next_is("variable") || p.next_is("function")) {
+        let mut xml_method = false;
+        while p.peek() == "declare"
+            && (p.next_is("variable") || p.next_is("function") || p.next_is("option"))
+        {
+            if p.next_is("option") {
+                p.pos += 2;
+                let option = p.name("")?;
+                if option.uri != "http://www.w3.org/2010/xslt-xquery-serialization" {
+                    return Err(p.error("unsupported option namespace"));
+                }
+                let literal = p.peek();
+                if !literal.starts_with(['\'', '"']) {
+                    return Err(p.coded(XPST0003, "expected output option string"));
+                }
+                let value = p.string_literal(literal)?;
+                match option.local.as_str() {
+                    "method" if xml_method => {
+                        return Err(p.coded(XQST0110, "duplicate output method"));
+                    }
+                    "method" if value.trim() == "xml" => xml_method = true,
+                    "indent" if declarations.indent.is_some() => {
+                        return Err(p.coded(XQST0110, "duplicate output indentation"));
+                    }
+                    "indent" => {
+                        declarations.indent = Some(match value.trim() {
+                            "yes" | "true" | "1" => true,
+                            "no" | "false" | "0" => false,
+                            _ => return Err(p.coded(SEPM0016, "invalid output indentation")),
+                        })
+                    }
+                    _ => return Err(p.error("unsupported output option or method")),
+                }
+                p.expect(";")?;
+                continue;
+            }
             if p.next_is("function") {
                 p.pos += 2;
                 let offset = p.tokens[p.pos].start;
@@ -1235,6 +1289,83 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(keys)
     }
 
+    fn window_boundary(
+        &mut self,
+        names: &mut std::collections::HashSet<QName>,
+    ) -> Result<WindowBoundary, Error> {
+        let mut variables = [None, None, None, None];
+        for (slot, keyword) in variables.iter_mut().zip(["", "at", "previous", "next"]) {
+            if keyword.is_empty() {
+                if self.peek() != "$" {
+                    continue;
+                }
+            } else if !self.take(keyword) {
+                continue;
+            }
+            if !self.take("$") {
+                return Err(self.coded(XPST0003, "expected window variable"));
+            }
+            let offset = self.tokens[self.pos].start;
+            let name = self.name("")?;
+            if !names.insert(name.clone()) {
+                return Err(Error::new(
+                    self.source,
+                    offset,
+                    XQST0103,
+                    "duplicate window variable",
+                ));
+            }
+            self.scope.push(name.clone());
+            *slot = Some(name);
+        }
+        if !self.take("when") {
+            return Err(self.coded(XPST0003, "expected when in window condition"));
+        }
+        Ok(WindowBoundary {
+            variables,
+            condition: self.single()?,
+        })
+    }
+
+    fn window_clause(&mut self) -> Result<Binding, Error> {
+        let sliding = self.take("sliding");
+        if !sliding {
+            self.expect("tumbling")?;
+        }
+        if !self.take("window") || !self.take("$") {
+            return Err(self.coded(XPST0003, "expected window variable"));
+        }
+        let name = self.name("")?;
+        let required = self.annotation()?;
+        if !self.take("in") {
+            return Err(self.coded(XPST0003, "expected window input"));
+        }
+        let input = self.single()?;
+        if !self.take("start") {
+            return Err(self.coded(XPST0003, "expected window start"));
+        }
+        let mut names = std::collections::HashSet::from([name.clone()]);
+        let start = self.window_boundary(&mut names)?;
+        let only = self.take("only");
+        let end = if self.take("end") {
+            Some(self.window_boundary(&mut names)?)
+        } else if only || sliding {
+            return Err(self.coded(XPST0003, "expected window end"));
+        } else {
+            None
+        };
+        self.scope.push(name.clone());
+        Ok(Binding::Window(Arc::new(Window {
+            name,
+            required,
+            input,
+            sliding,
+            start,
+            end,
+            only,
+        })))
+    }
+
     fn binding_expression(&mut self, first: &str) -> Result<Kind, Error> {
         let quantified = matches!(first, "every" | "some");
         let chain = self.language == Language::XQuery && !quantified;
@@ -1249,74 +1380,100 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(self.error("expression nesting limit exceeded"));
             }
             depth += 1;
-            self.expect("$")?;
-            let name = self.name("")?;
-            let required = if chain && self.take("as") {
-                if self.peek() == "in" {
-                    return Err(self.coded(XPST0003, "expected binding type"));
-                }
-                Some(self.sequence_type()?)
+            if chain && clause == "for" && matches!(self.peek(), "sliding" | "tumbling") {
+                bindings.push(self.window_clause()?);
             } else {
-                None
-            };
-            let xquery_for = chain && clause == "for";
-            let allowing_empty = xquery_for && self.take("allowing");
-            if allowing_empty && !self.take("empty") {
-                return Err(self.coded(XPST0003, "expected empty after allowing"));
-            }
-            let position = if xquery_for && self.take("at") {
-                if !self.take("$") {
-                    return Err(self.coded(XPST0003, "expected positional variable"));
+                self.expect("$")?;
+                let name = self.name("")?;
+                let required = if chain && self.take("as") {
+                    if self.peek() == "in" {
+                        return Err(self.coded(XPST0003, "expected binding type"));
+                    }
+                    Some(self.sequence_type()?)
+                } else {
+                    None
+                };
+                let xquery_for = chain && clause == "for";
+                let allowing_empty = xquery_for && self.take("allowing");
+                if allowing_empty && !self.take("empty") {
+                    return Err(self.coded(XPST0003, "expected empty after allowing"));
                 }
-                let offset = self.tokens[self.pos].start;
-                let pos = self.name("")?;
-                if pos == name {
-                    return Err(Error::new(
-                        self.source,
-                        offset,
-                        XQST0089,
-                        "positional and item variables must differ",
-                    ));
+                let position = if xquery_for && self.take("at") {
+                    if !self.take("$") {
+                        return Err(self.coded(XPST0003, "expected positional variable"));
+                    }
+                    let offset = self.tokens[self.pos].start;
+                    let pos = self.name("")?;
+                    if pos == name {
+                        return Err(Error::new(
+                            self.source,
+                            offset,
+                            XQST0089,
+                            "positional and item variables must differ",
+                        ));
+                    }
+                    Some(pos)
+                } else {
+                    None
+                };
+                if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
+                    return Err(self.coded(XPST0003, "misplaced for binding modifier"));
                 }
-                Some(pos)
-            } else {
-                None
-            };
-            if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
-                return Err(self.coded(XPST0003, "misplaced for binding modifier"));
-            }
-            self.expect(if clause == "let" { ":=" } else { "in" })?;
-            // Initializers can see earlier bindings of the same name.
-            let mut value = self.single()?;
-            if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
-                return Err(self.coded(XPST0003, "for modifiers must precede in"));
-            }
-            self.scope.push(name.clone());
-            bindings.push(if clause == "let" {
-                if let Some(target) = required {
-                    value = Expr {
-                        offset: value.offset,
-                        kind: Kind::Type(types::Operator::Declared(target), Box::new(value)),
-                    };
+                self.expect(if clause == "let" { ":=" } else { "in" })?;
+                // Initializers can see earlier bindings of the same name.
+                let mut value = self.single()?;
+                if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
+                    return Err(self.coded(XPST0003, "for modifiers must precede in"));
                 }
-                Binding::Let(name, value)
-            } else {
-                self.scope.extend(position.iter().cloned());
-                Binding::For(
-                    Arc::new(ForBinding {
-                        name,
-                        position,
-                        allowing_empty,
-                        required,
-                    }),
-                    value,
+                self.scope.push(name.clone());
+                bindings.push(if clause == "let" {
+                    if let Some(target) = required {
+                        value = Expr {
+                            offset: value.offset,
+                            kind: Kind::Type(types::Operator::Declared(target), Box::new(value)),
+                        };
+                    }
+                    Binding::Let(name, value)
+                } else {
+                    self.scope.extend(position.iter().cloned());
+                    Binding::For(
+                        Arc::new(ForBinding {
+                            name,
+                            position,
+                            allowing_empty,
+                            required,
+                        }),
+                        value,
+                    )
+                });
+                if self.take(",") {
+                    if self.peek() != "$" {
+                        return Err(self.coded(XPST0003, "expected another variable binding"));
+                    }
+                    continue;
+                }
+            }
+            while chain
+                && matches!(
+                    self.peek(),
+                    "where" | "stable" | "order" | "group" | "count"
                 )
-            });
-            if self.take(",") {
-                continue;
-            }
-            while chain && matches!(self.peek(), "where" | "stable" | "order" | "group") {
-                if self.take("where") {
+            {
+                if self.take("count") {
+                    if depth >= 64 {
+                        return Err(self.error("expression nesting limit exceeded"));
+                    }
+                    depth += 1;
+                    if !self.take("$") {
+                        return Err(self.coded(XPST0003, "expected count variable"));
+                    }
+                    let name = self.name("")?;
+                    if self.peek() == "," {
+                        return Err(self.coded(XPST0003, "expected one count variable"));
+                    }
+                    self.scope.push(name.clone());
+                    bindings.push(Binding::Count(name));
+                } else if self.take("where") {
                     if depth >= 64 {
                         return Err(self.error("expression nesting limit exceeded"));
                     }
@@ -1334,20 +1491,38 @@ impl<'a, 'c> Parser<'a, 'c> {
                     });
                 }
             }
-            if chain && matches!(self.peek(), "let" | "for") && self.next_is("$") {
+            if chain
+                && (matches!(self.peek(), "let" | "for") && self.next_is("$")
+                    || self.peek() == "for"
+                        && (self.next_is("tumbling") || self.next_is("sliding")))
+            {
                 clause = self.peek();
                 self.pos += 1;
                 continue;
             }
             break;
         }
-        self.expect(if quantified { "satisfies" } else { "return" })?;
+        if chain && !self.take("return") {
+            return Err(self.coded(XPST0003, "expected FLWOR clause or return"));
+        } else if !chain {
+            self.expect(if quantified { "satisfies" } else { "return" })?;
+        }
         let mut body = self.single()?;
         self.scope.truncate(outer);
+        if bindings
+            .iter()
+            .any(|b| matches!(b, Binding::Window(_) | Binding::Count(_)))
+        {
+            stages.push(FlworStage {
+                bindings: std::mem::take(&mut bindings),
+                operation: TupleOperation::Emit,
+            });
+        }
         // Keep clauses after the final grouping or sort (or the entire unsorted query) lazy.
         for binding in bindings.into_iter().rev() {
             let tail = Box::new(body);
             body = match binding {
+                Binding::Window(_) | Binding::Count(_) => unreachable!("handled by tuple stream"),
                 Binding::Let(name, source) => Expr {
                     offset: source.offset,
                     kind: Kind::Let(name, Box::new(source), tail),
@@ -1471,6 +1646,16 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.externals.push((name.clone(), offset));
             }
             return Ok(Kind::Variable(name));
+        }
+        if s == "for" && self.language == Language::XQuery {
+            if self.next_is("window")
+                && self.tokens.get(self.pos + 2).is_some_and(|t| t.text == "$")
+            {
+                return Err(self.coded(XPST0003, "expected sliding or tumbling before window"));
+            }
+            if self.next_is("tumbling") || self.next_is("sliding") {
+                return self.binding_expression(s);
+            }
         }
         if matches!(s, "for" | "let" | "every" | "some") && self.next_is("$") {
             return self.binding_expression(s);

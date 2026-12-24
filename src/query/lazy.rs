@@ -10,6 +10,7 @@ mod binding;
 mod comparison;
 mod flwor;
 mod order;
+mod window;
 pub(super) use binding::Stored;
 
 #[derive(Debug, Clone)]
