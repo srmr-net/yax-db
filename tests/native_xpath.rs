@@ -199,3 +199,34 @@ fn text_runs_stop_at_the_parent_boundary() {
         "2"
     );
 }
+
+#[test]
+fn parenthesized_steps_use_the_path_focus_and_normalize_nodes() {
+    let doc = Document::from_xml(XML).unwrap();
+    for (source, expected) in [
+        ("/r/g/a/(string(.))", vec!["A", "B", "C", "D"]),
+        ("/r/g/(a)[last()]/(@n)", vec!["3", "4"]),
+        ("/r//(a[1])/(string(.))", vec!["A", "D"]),
+        ("//(a[1])", vec!["A", "D"]),
+        ("/(r)/g/(a[3], a[1], a[1])/@n", vec!["1", "3", "4"]),
+        ("/r/g/(position(), last())", vec!["1", "2", "2", "2"]),
+        ("/r/g/()", vec![]),
+    ] {
+        let query = Query::xpath(source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        for indexed in [true, false] {
+            let mut ctx = DynamicContext::document(&doc);
+            ctx.use_indexes(indexed);
+            let items = query.evaluate(&ctx).unwrap();
+            assert_eq!(
+                items.iter().map(Item::string_value).collect::<Vec<_>>(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+    use yax_db::query::ErrorCode::{XPTY0018, XPTY0019};
+    for (source, code) in [("/r/g/(.,1)", XPTY0018), ("(1,2)/(.)", XPTY0019)] {
+        assert_eq!(doc.query_typed(source).unwrap_err().code, code, "{source}");
+    }
+    assert!(Query::xpath("/r/g/(a").is_err());
+}

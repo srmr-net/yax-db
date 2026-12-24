@@ -1890,7 +1890,8 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.next_is("(")
             && !matches!(
                 self.peek(),
-                "node"
+                "/" | "//"
+                    | "node"
                     | "text"
                     | "comment"
                     | "processing-instruction"
@@ -1913,12 +1914,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             {
                 break;
             }
-            if matches!(self.peek(), "$" | "?")
+            if matches!(self.peek(), "$" | "?" | "(")
                 || self.language == Language::XQuery
-                    && (self.peek() == "("
-                        || self
-                            .peek()
-                            .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '\'' | '"')))
+                    && self
+                        .peek()
+                        .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '\'' | '"'))
                 || self.function_call()
                     && self
                         .peek()

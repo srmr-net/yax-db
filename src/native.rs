@@ -368,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_queries_and_errors_go_to_xee() {
+    fn native_queries_avoid_xee_until_an_error() {
         let doc = Document::from_xml("<r><a>first</a><a>second</a></r>").unwrap();
         let mut queries = doc.queries();
         assert_eq!(queries.query("/r/a[2]").unwrap(), ["second"]);
@@ -394,7 +394,7 @@ mod tests {
             queries.query("/r/a/(string(.))").unwrap(),
             ["first", "second"]
         );
-        assert!(queries.xee.is_some());
+        assert!(queries.xee.is_none());
         assert_eq!(queries.query("string(//a[1])").unwrap(), ["first"]);
         assert!(queries.query("//*[").is_err());
         assert_eq!(queries.query("//a/text()").unwrap(), ["first", "second"]);

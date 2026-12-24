@@ -69,6 +69,9 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   unsupported. Reverse steps evaluate predicates in proximity order before
   sorting and removing duplicates. Parenthesized filters preserve input
   sequence order. Each predicate receives a fresh position and size.
+  XPath and XQuery accept parenthesized steps after `/` and `//`.
+  For example, `/r/g/(a)[last()]` selects the last `a` child of each
+  `g`, while `(/r/g/a)[last()]` selects one node across all groups.
 - Operators include unary signs, arithmetic, short-circuit `and` and `or`,
   general, value and node comparisons, concatenation, simple map, ranges,
   union, intersection and difference. A materialized range is limited to
