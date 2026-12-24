@@ -130,8 +130,9 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-27,081 of 31,549 QT3 cases and 27,752 of 33,108 QT4 cases. Indexed and
-scan-only reports matched exactly. URI, namespace and related parser changes
+27,095 of 31,549 QT3 cases and 27,765 of 33,108 QT4 cases. Indexed and
+scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
+pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
 namespace declaration and copy-namespace cases pass. One `fn-base-uri`
 case requires `typeswitch`. Two QT4 namespace expectations remain under
@@ -223,7 +224,7 @@ categories and suite revisions.
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
 2. Review the full XQuery checkpoint for a tracked baseline. Investigate
-   the remaining JSON, collection and serialization mismatches.
+   the remaining collection and serialization mismatches.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large
@@ -231,7 +232,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **286 tests with two ignored**.
+The latest serial workspace run passed **290 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

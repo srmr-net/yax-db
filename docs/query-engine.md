@@ -358,8 +358,15 @@ returns 2. Rejecting a duplicate raises `FOJS0003`. Invalid policies raise
 `FOJS0005`. Valid UTF-16 escape pairs decode to one scalar. Lone surrogates
 in names or values become U+FFFD by default. With `escape` enabled they
 retain their escape spelling. Duplicate detection follows this conversion.
-`json-to-xml` retains the original spelling of numbers, including `-0` and
-exponents. Liberal parsing and schema validation remain unsupported.
+
+The suite resolver reports malformed UTF-8 as `FOUT1200` when the encoding
+is inferred. An explicit UTF-8 argument to `unparsed-text` or
+`unparsed-text-lines` gives `FOUT1190`. Malformed JSON in decoded text
+raises `FOJS0001`. JSON numbers use binary64 rounding in `parse-json`,
+while `json-to-xml` retains number spellings such as `-0` and exponents.
+JSON serialization
+normalizes names and string values before escaping characters for the
+requested encoding. Liberal parsing and schema validation remain unsupported.
 
 Numeric pictures support grouping, decimal scaling, exponents, negative
 subpictures and half-even rounding. Integer pictures include Unicode decimal

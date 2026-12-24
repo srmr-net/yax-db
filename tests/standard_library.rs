@@ -818,3 +818,87 @@ fn string_map_updates_share_values_and_preserve_key_semantics() {
         &["80", "-1", "-80", "1", "80", "78"],
     );
 }
+
+#[test]
+fn json_binary64_boundaries_and_round_trips() {
+    use yax_db::query::Atomic;
+    for token in [
+        "-0",
+        "9007199254740993",
+        "1.0000000000000002",
+        "1.7976931348623157e308",
+        "2.2250738585072014e-308",
+        "5e-324",
+        "-1e-999",
+    ] {
+        let expected = token.parse::<f64>().unwrap();
+        let source = format!(
+            "let $n := parse-json('{token}') return ($n, parse-json(serialize($n,map{{'method':'json'}})))"
+        );
+        for q in [Query::xpath(&source), Query::xquery(&source)] {
+            let values = q.unwrap().evaluate(&DynamicContext::default()).unwrap();
+            assert_eq!(values.len(), 2);
+            for value in values {
+                let Item::Atomic(Atomic::Double(n)) = value else {
+                    panic!("{token}")
+                };
+                assert_eq!(n.to_bits(), expected.to_bits(), "{token}");
+            }
+        }
+    }
+}
+
+#[test]
+fn json_invalid_syntax_and_serialization_errors() {
+    for invalid in [
+        "+1",
+        "01",
+        "1.",
+        "1e+",
+        "NaN",
+        "Infinity",
+        "[1,]",
+        "[] false",
+        r#""\u12xz""#,
+        r#""\q""#,
+        "\"a\nb\"",
+    ] {
+        for name in ["parse-json", "json-to-xml"] {
+            let source = format!("{name}('{invalid}')");
+            assert_eq!(
+                Query::xpath(&source)
+                    .unwrap()
+                    .evaluate(&DynamicContext::default())
+                    .unwrap_err()
+                    .code,
+                FOJS0001,
+                "{source}"
+            );
+        }
+    }
+    for (value, code) in [
+        ("xs:double('INF')", SERE0020),
+        ("xs:double('NaN')", SERE0020),
+        ("map{1:0,'1':1}", SERE0022),
+        ("[(1,2)]", SERE0023),
+    ] {
+        let source = format!("serialize({value},map{{'method':'json'}})");
+        assert_eq!(
+            Query::xpath(&source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            code,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn json_normalizes_keys_and_strings_before_ascii_escaping() {
+    check(
+        r#"serialize(map{'é':['é𝄞',()]},map{'method':'json','normalization-form':'NFC','encoding':'US-ASCII'})"#,
+        &[r#"{"\u00E9":["\u00E9\uD834\uDD1E",null]}"#],
+    );
+}

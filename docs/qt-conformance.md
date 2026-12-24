@@ -40,8 +40,14 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 27,081 (85.84%) | 749 | 3,644 | 21 | 54 |
-| QT4 | 33,108 | 27,752 (83.82%) | 759 | 4,517 | 21 | 59 |
+| QT3 | 31,549 | 27,095 (85.88%) | 749 | 3,644 | 21 | 40 |
+| QT4 | 33,108 | 27,765 (83.86%) | 759 | 4,517 | 21 | 46 |
+
+All 318 in-scope `misc-JsonTestSuite` cases pass in each catalog. QT4 has
+one additional case outside the 3.1 profile. Fixing the decoding error for
+malformed UTF-8 recovered 13 cases in each catalog. Decoding URI paths
+once before opening local resources recovered the QT3 filename containing
+`#`. The runner still checks canonical paths against the suite root.
 
 Base URI, namespace and related parser changes added 114 QT3 passes and
 116 QT4 passes over the previous indexed reports. All 38 base URI declaration

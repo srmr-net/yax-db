@@ -92,14 +92,20 @@ impl Set<'_> {
         let mut ctx = DynamicContext::default();
         let root = self.root.to_owned();
         let local_text = move |uri: &str| {
-            use yax_db::query::ErrorCode::{FOUT1170, FOUT1190};
+            use yax_db::query::ErrorCode::{FOUT1170, FOUT1200};
             let relative = uri.strip_prefix("https://suite.invalid/").ok_or(FOUT1170)?;
-            let file = root.join(relative).canonicalize().map_err(|_| FOUT1170)?;
+            let relative = percent_encoding::percent_decode_str(relative)
+                .decode_utf8()
+                .map_err(|_| FOUT1170)?;
+            let file = root
+                .join(relative.as_ref())
+                .canonicalize()
+                .map_err(|_| FOUT1170)?;
             if !file.starts_with(&root) || !file.is_file() {
                 return Err(FOUT1170);
             }
             let bytes = fs::read(file).map_err(|_| FOUT1170)?;
-            String::from_utf8(bytes).map_err(|_| FOUT1190)
+            String::from_utf8(bytes).map_err(|_| FOUT1200)
         };
         ctx.set_text_resolver(local_text.clone());
         ctx.set_xml_entity_resolver(local_text);
@@ -333,7 +339,9 @@ impl Set<'_> {
 mod tests {
     use super::*;
     fn outcome(case: &str) -> Check<()> {
-        let root = Path::new(".");
+        outcome_in(Path::new("."), case)
+    }
+    fn outcome_in(root: &Path, case: &str) -> Check<()> {
         let catalog = catalog::parse("<catalog/>").unwrap();
         let case = catalog::parse(&format!("<test-case>{case}</test-case>")).unwrap();
         Set {
@@ -347,6 +355,29 @@ mod tests {
         }
         .run(&case)
     }
+    #[test]
+    fn json_resources_decode_paths_once_and_report_bad_utf8() {
+        let dir = std::env::temp_dir().join(format!("yax-qt-json-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        fs::write(root.join("bad#.json"), b"[]#").unwrap();
+        fs::write(root.join("bad%23.json"), [0xed, 0xa0, 0x80]).unwrap();
+        for (query, code) in [
+            ("json-doc('bad%23.json')", "FOJS0001"),
+            ("json-doc('bad%2523.json')", "FOUT1200"),
+            ("json-doc('bad#.json')", "FOUT1170"),
+            ("unparsed-text('bad%2523.json','utf-8')", "FOUT1190"),
+            ("unparsed-text('bad%2523.json')", "FOUT1200"),
+        ] {
+            outcome_in(
+                &root,
+                &format!(r#"<test>{query}</test><result><error code="{code}"/></result>"#),
+            )
+            .unwrap_or_else(|e| panic!("{query}: {e:?}"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn inline_query_base_includes_the_catalog_filename() {
         outcome("<test>static-base-uri()</test><result><assert-string-value>https://suite.invalid/test-set.xml</assert-string-value></result>").unwrap();

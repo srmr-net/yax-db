@@ -138,6 +138,7 @@ pub enum ErrorCode {
     FODC0006,
     FOUT1170,
     FOUT1190,
+    FOUT1200,
     FODF1280,
     FODF1310,
     FOFD1340,
@@ -466,6 +467,8 @@ impl<'a> DynamicContext<'a> {
     }
     /// Resolve unbound text resources after URI resolution. Explicit bindings
     /// take precedence. The host must enforce its own access policy.
+    /// Return FOUT1200 for malformed UTF-8. Explicit encoding arguments
+    /// to unparsed-text and unparsed-text-lines translate it to FOUT1190.
     pub fn set_text_resolver(
         &mut self,
         resolver: impl Fn(&str) -> Result<String, ErrorCode> + Send + Sync + 'static,

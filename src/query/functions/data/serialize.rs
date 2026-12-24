@@ -331,14 +331,13 @@ impl Params {
             .map_err(|_| WRITE)?;
         String::from_utf8(out).map_err(|_| WRITE)
     }
-    fn quote(&self, s: &str) -> String {
-        let quoted = serde_json::Value::String(s.into())
-            .to_string()
-            .replace('/', "\\/");
+    fn quote(&self, s: &str) -> Result<String> {
+        let s = normalize(s.to_owned(), self.get("normalization-form", "none"))?;
+        let quoted = serde_json::Value::String(s).to_string().replace('/', "\\/");
         let max = match self.get("encoding", "").to_ascii_lowercase().as_str() {
             "iso-8859-1" => 255,
             "us-ascii" | "ascii" => 127,
-            _ => return quoted,
+            _ => return Ok(quoted),
         };
         let mut result = String::new();
         for c in quoted.chars() {
@@ -350,7 +349,7 @@ impl Params {
                 result.push(c)
             }
         }
-        result
+        Ok(result)
     }
     fn member(&self, items: &[Item<'_>], adaptive: bool, depth: usize) -> Result<String> {
         match items {
@@ -374,7 +373,7 @@ impl Params {
         Ok(match x {
             Item::Node(n) => {
                 let s = self.node(n, adaptive)?;
-                if adaptive { s } else { self.quote(&s) }
+                if adaptive { s } else { self.quote(&s)? }
             }
             Item::Function(f) => {
                 let mut parts = Vec::new();
@@ -385,7 +384,7 @@ impl Params {
                         let key = if adaptive {
                             self.item(&Item::Atomic(k.clone()), true, depth + 1)?
                         } else {
-                            self.quote(&k.string_value())
+                            self.quote(&k.string_value())?
                         };
                         if !adaptive
                             && self.get("allow-duplicate-names", "no") != "yes"
@@ -441,7 +440,7 @@ impl Params {
                         format!("xs:{}({s})", v.type_name())
                     }
                 }
-                _ => self.quote(&v.string_value()),
+                _ => self.quote(&v.string_value())?,
             },
         })
     }
@@ -519,8 +518,12 @@ pub(in crate::query) fn serialize(
         }
     }
     let s = String::from_utf8(out).map_err(|_| WRITE)?;
+    normalize(s, p.get("normalization-form", "none"))
+}
+
+fn normalize(s: String, form: &str) -> Result<String> {
     use icu_normalizer::{ComposingNormalizer as C, DecomposingNormalizer as D};
-    Ok(match p.get("normalization-form", "none") {
+    Ok(match form {
         "none" => s,
         "NFC" => C::new_nfc().normalize(&s),
         "NFD" => D::new_nfd().normalize(&s),

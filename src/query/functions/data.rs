@@ -64,9 +64,15 @@ pub(super) fn call<'a>(
             .text_resolver
             .as_ref()
             .ok_or((FOUT1170, "text resource not bound"))?;
-        resolve(&uri)
-            .map(Into::into)
-            .map_err(|code| (code, "cannot resolve text resource"))
+        resolve(&uri).map(Into::into).map_err(|code| {
+            // The resolver assumes UTF-8. An explicit encoding changes
+            // which decoding error unparsed-text reports.
+            let code = match code {
+                FOUT1200 if name.starts_with("unparsed-text") && !args.is_empty() => FOUT1190,
+                other => other,
+            };
+            (code, "cannot resolve text resource")
+        })
     };
     let doc = |u: &str| {
         r.documents

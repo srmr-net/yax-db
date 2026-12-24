@@ -588,6 +588,7 @@ name = "qt-runner"
 version = "0.1.0"
 dependencies = [
  "iri-string",
+ "percent-encoding",
  "quick-xml",
  "serde_json",
  "sha2",
