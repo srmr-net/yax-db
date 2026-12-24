@@ -281,7 +281,12 @@ impl Query {
         &'q self,
         context: &DynamicContext<'a>,
     ) -> impl Iterator<Item = Result<Item<'a>, Error>> + 'q + use<'q, 'a> {
-        let mut pending = Some(self.prepare(context));
+        let prepared = self.prepare(context);
+        let graph = prepared
+            .as_ref()
+            .ok()
+            .and_then(|ctx| ctx.module.as_ref()?.links.owner.clone());
+        let mut pending = Some(prepared);
         let mut stream = None;
         std::iter::from_fn(move || {
             if let Some(ctx) = pending.take() {
@@ -289,7 +294,12 @@ impl Query {
                     ctx.and_then(|ctx| self.stream(&self.expr, &ctx, &mut vec![])),
                 ));
             }
-            let next = stream.as_mut()?.next();
+            let mut next = stream.as_mut()?.next();
+            if let Some(Ok(Item::Function(f))) = &mut next
+                && let Some(graph) = &graph
+            {
+                f.retain_libraries(graph);
+            }
             if !matches!(next, Some(Ok(_))) {
                 stream = None;
             }
@@ -326,6 +336,9 @@ impl Query {
                 let Some(module) = &ctx.module else {
                     return Err(error(XPST0008, "unbound variable"));
                 };
+                if let Some(value) = module.imported_variable(name) {
+                    return value.open();
+                }
                 if let Some(complete) = module.complete.get().and_then(std::sync::Weak::upgrade)
                     && let Some(value) = complete.globals.get(name)
                 {
@@ -350,6 +363,7 @@ impl Query {
                 global.variables = module.globals.clone();
                 global.focus = module.focus.clone();
                 global.module = Some(Arc::new(Module {
+                    links: module.links.clone(),
                     query: module.query.clone(),
                     globals: module.globals.clone(),
                     complete: module.complete.clone(),

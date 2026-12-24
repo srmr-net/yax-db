@@ -1,0 +1,275 @@
+//! Link main and library modules by expanded name. Library indices keep the
+//! compiled graph acyclic even when two libraries import one another.
+use super::*;
+use std::collections::HashSet;
+
+#[derive(Debug)]
+pub(super) struct Import {
+    pub namespace: String,
+    pub locations: Vec<String>,
+    pub offset: usize,
+}
+
+type Resolver = dyn Fn(&str, &str) -> Result<String, String> + Send + Sync;
+#[derive(Clone, Default)]
+pub(super) struct Sources {
+    registered: HashMap<String, Vec<(String, Arc<str>)>>,
+    resolver: Option<Arc<Resolver>>,
+}
+
+impl StaticContext {
+    /// Register an in-memory library for namespace imports. Its absolute
+    /// location supplies the static base URI and identifies the module.
+    /// Registered sources take precedence over location hints.
+    pub fn register_module(
+        &mut self,
+        namespace: &str,
+        location: &str,
+        source: &str,
+    ) -> Result<(), ErrorCode> {
+        iri_string::types::IriAbsoluteStr::new(location).map_err(|_| FORG0002)?;
+        if namespace.is_empty() {
+            return Err(XQST0088);
+        }
+        let entries = Arc::make_mut(&mut self.sources)
+            .registered
+            .entry(namespace.to_owned())
+            .or_default();
+        entries.retain(|(uri, _)| uri != location);
+        entries.push((location.into(), source.into()));
+        Ok(())
+    }
+
+    /// Resolve an explicit location hint at compile time. The callback gets
+    /// the target namespace and absolute URI. No I/O occurs by default.
+    pub fn set_module_resolver(
+        &mut self,
+        resolver: impl Fn(&str, &str) -> Result<String, String> + Send + Sync + 'static,
+    ) {
+        Arc::make_mut(&mut self.sources).resolver = Some(Arc::new(resolver));
+    }
+
+    pub(super) fn link(&self, mut main: Query) -> Result<Query, Error> {
+        let mut libraries: Vec<Query> = Vec::new();
+        let mut targets: Vec<String> = Vec::new();
+        let mut loaded: HashMap<String, usize> = HashMap::new();
+        // Breadth-first discovery permits recursive imports without recursive
+        // parsing. Resolve names only after all namespace fragments are known.
+        let mut cursor = 0;
+        while cursor <= libraries.len() {
+            let q = if cursor == 0 {
+                &main
+            } else {
+                &libraries[cursor - 1]
+            };
+            let declarations = q.declarations.clone();
+            let source = q.source.clone();
+            let base = q.base_uri.clone();
+            cursor += 1;
+            for import in &declarations.imports {
+                let missing = |msg: &str| Error::new(&source, import.offset, XQST0059, msg);
+                let ns = &import.namespace;
+                let locations = if let Some(entries) = self.sources.registered.get(ns) {
+                    entries
+                        .iter()
+                        .map(|(location, text)| (location.clone(), Some(text.clone())))
+                        .collect::<Vec<_>>()
+                } else {
+                    import
+                        .locations
+                        .iter()
+                        .map(|hint| {
+                            functions::resolve_uri(hint, base.as_deref())
+                                .map(|uri| (uri, None))
+                                .map_err(|_| missing("invalid module location or missing base URI"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                };
+                if locations.is_empty() {
+                    return Err(missing(&format!("no library registered for {ns}")));
+                }
+                for (location, text) in locations {
+                    if let Some(&id) = loaded.get(&location) {
+                        if targets[id] != *ns {
+                            return Err(missing("conflicting target namespaces for library"));
+                        }
+                        continue;
+                    }
+                    if libraries.len() >= 256 {
+                        return Err(Error::at(
+                            &source,
+                            import.offset,
+                            "library module limit exceeded",
+                        ));
+                    }
+                    let text = match text {
+                        Some(text) => text,
+                        None => {
+                            let resolve = self
+                                .sources
+                                .resolver
+                                .as_ref()
+                                .ok_or_else(|| missing("no module resolver configured"))?;
+                            resolve(ns, &location)
+                                .map_err(|msg| missing(&format!("{location}: {msg}")))?
+                                .into()
+                        }
+                    };
+                    let mut sc = StaticContext::default();
+                    sc.set_base_uri(&location)
+                        .map_err(|_| missing("invalid library URI"))?;
+                    let lib = sc
+                        .compile_unit(
+                            Language::XQuery,
+                            text.trim_start_matches('\u{feff}'),
+                            Some(ns),
+                        )
+                        .map_err(|mut e| {
+                            e.message = format!("{location}: {}", e.message);
+                            e
+                        })?;
+                    loaded.insert(location, libraries.len());
+                    libraries.push(lib);
+                    targets.push(ns.clone());
+                }
+            }
+        }
+        let mut functions = HashMap::new();
+        let mut variables = HashMap::new();
+        for (id, lib) in libraries.iter().enumerate() {
+            let d = &lib.declarations;
+            for key in d
+                .functions
+                .keys()
+                .filter(|k| !d.private_functions.contains(*k))
+            {
+                if functions.insert(key.clone(), id).is_some() {
+                    return Err(Error::new(
+                        &lib.source,
+                        0,
+                        XQST0034,
+                        "duplicate exported function",
+                    ));
+                }
+            }
+            for (name, expr) in &d.globals {
+                if !d.private_variables.contains(name)
+                    && variables.insert(name.clone(), id).is_some()
+                {
+                    return Err(Error::new(
+                        &lib.source,
+                        expr.offset,
+                        XQST0049,
+                        "duplicate exported variable",
+                    ));
+                }
+            }
+        }
+        for (index, q) in std::iter::once(&mut main).chain(&mut libraries).enumerate() {
+            let d = Arc::get_mut(&mut q.declarations).unwrap();
+            let visible: HashSet<_> = d.imports.iter().map(|i| i.namespace.as_str()).collect();
+            for (key, id) in &functions {
+                if visible.contains(key.0.uri.as_str()) {
+                    if d.functions.contains_key(key) {
+                        return Err(Error::new(
+                            &q.source,
+                            0,
+                            XQST0034,
+                            "function conflicts with imported declaration",
+                        ));
+                    }
+                    d.imported_functions.insert(key.clone(), *id);
+                }
+            }
+            for (name, id) in &variables {
+                if visible.contains(name.uri.as_str()) {
+                    if d.globals.iter().any(|(n, _)| n == name) {
+                        return Err(Error::new(
+                            &q.source,
+                            0,
+                            XQST0049,
+                            "variable conflicts with imported declaration",
+                        ));
+                    }
+                    d.imported_variables.insert(name.clone(), *id);
+                }
+            }
+            for (key, offset) in d.pending.drain(..) {
+                if !d.functions.contains_key(&key) && !d.imported_functions.contains_key(&key) {
+                    return Err(Error::new(
+                        &q.source,
+                        offset,
+                        XPST0017,
+                        "unknown function or wrong arity",
+                    ));
+                }
+            }
+            Arc::make_mut(&mut q.externals)
+                .retain(|(name, _)| !d.imported_variables.contains_key(name));
+            if let Some((_, offset)) = q
+                .externals
+                .iter()
+                .find(|(name, _)| index != 0 || visible.contains(name.uri.as_str()))
+            {
+                return Err(Error::new(
+                    &q.source,
+                    *offset,
+                    XPST0008,
+                    "variable is not declared or exported",
+                ));
+            }
+        }
+        main.libraries = libraries.into();
+        Ok(main)
+    }
+}
+
+// Initializers only keep weak links to the graph they live in. A function
+// returned to the host keeps the graph alive beyond the main evaluation.
+pub(super) type Libraries<'a> = OnceLock<Vec<Arc<Module<'a>>>>;
+#[derive(Clone, Default)]
+pub(super) struct Links<'a> {
+    pub(super) owner: Option<Arc<Libraries<'a>>>,
+    dependencies: std::sync::Weak<Libraries<'a>>,
+}
+
+impl<'a> Links<'a> {
+    pub(super) fn root(libraries: Arc<Libraries<'a>>) -> Self {
+        Self {
+            dependencies: Arc::downgrade(&libraries),
+            owner: Some(libraries),
+        }
+    }
+    pub(super) fn weak(libraries: &Arc<Libraries<'a>>) -> Self {
+        Self {
+            dependencies: Arc::downgrade(libraries),
+            owner: None,
+        }
+    }
+    fn get(&self, id: usize) -> Option<Arc<Module<'a>>> {
+        let graph = self.dependencies.upgrade()?;
+        graph.get()?.get(id).cloned()
+    }
+}
+
+impl<'a> Module<'a> {
+    pub(super) fn function(self: &Arc<Self>, key: &(QName, usize)) -> Option<Arc<Self>> {
+        let d = &self.query.declarations;
+        if d.functions.contains_key(key) {
+            return Some(self.clone());
+        }
+        self.links.get(*d.imported_functions.get(key)?)
+    }
+    pub(super) fn imported_variable(&self, name: &QName) -> Option<Stored<'a>> {
+        let id = *self.query.declarations.imported_variables.get(name)?;
+        self.links.get(id)?.globals.get(name).cloned()
+    }
+}
+
+pub(super) fn retain<'a>(items: &mut [Item<'a>], graph: &Arc<Libraries<'a>>) {
+    for item in items {
+        if let Item::Function(f) = item {
+            f.retain_libraries(graph);
+        }
+    }
+}

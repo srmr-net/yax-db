@@ -65,6 +65,12 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   expanded names and arities after parsing the prolog. Direct calls and
   named references share the typed closure evaluator. Each evaluation gets
   its own global bindings. Named calls allow 128 levels of nesting.
+- **[Library modules](query-engine.md#library-modules-and-imports).** The
+  compiler resolves source locations once and links public exports by
+  expanded name and arity. Each evaluation shares globals across imports.
+  Rust uses registered sources or a host resolver. The CLI resolves local
+  files under the main query directory or the working directory for stdin
+  and inline queries.
 - **Bindings.** [Chained `for` and `let` clauses](query-engine.md#chained-xquery-bindings)
   preserve lexical scope. `where` filters tuples. A [positional variable](query-engine.md#positional-variables-and-empty-inputs)
   starts at one for each input sequence and takes zero for the tuple
@@ -104,7 +110,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   to the shorter input.
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
-- XQuery still lacks library modules, imports, `typeswitch` and XQuery Update. Native XSLT 3.0 and
+- The linker allows up to 256 libraries. Schema imports, custom annotations,
+  `typeswitch` and XQuery Update remain pending. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
@@ -135,6 +142,11 @@ cases. The namespace set alone had 34 passes, eight rejections and two skips.
 All four modes passed both `nscons-031` through `nscons-034` and
 `Constr-cont-nsmode-1` through `Constr-cont-nsmode-4`. All 36 cases in
 `prod-CopyNamespacesDecl` and all 32 in `prod-EmptyOrderDecl` passed.
+
+The QT3 `prod-ModuleImport` set had **104 passes, eight skips and no
+mismatches** in 112 in-scope cases. Seven skips require schema support.
+The catalog references a missing `module-urisi1-lib.xq` fixture for
+`module-URIs-4`.
 
 All **155 in-scope `prod-FunctionDecl` cases passed**. The other function
 sets had no mismatches. `prod-FunctionCall` passed 53 of 127 in scope,
@@ -198,8 +210,7 @@ categories and suite revisions.
 ## Immediate next steps
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
-2. Add library modules and imports. Track XQuery conformance
-   separately from the XPath checkpoint.
+2. Establish a full XQuery 3.1 baseline separately from the XPath checkpoint.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large
@@ -207,7 +218,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **270 tests with two ignored**.
+The latest serial workspace run passed **279 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
@@ -221,14 +232,14 @@ Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test cli --test xquery_constructors --test xquery_flwor --test xquery_functions --test lazy_sequences --test standard_library
+cargo test --locked --test cli --test xquery_constructors --test xquery_flwor --test xquery_functions --test xquery_modules --test lazy_sequences --test standard_library
 cargo test --workspace --locked -- --test-threads=1
 cargo bench --locked -p yax-db --bench streaming
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 
 git submodule update --init tests/suites/qt3 tests/suites/qt4
-for set in FunctionDecl FunctionCall NamedFunctionRef InlineFunctionExpr \
+for set in ModuleImport FunctionDecl FunctionCall NamedFunctionRef InlineFunctionExpr \
            ForClause LetClause PositionalVar AllowingEmpty OrderByClause GroupByClause \
            WhereClause CountClause WindowClause FLWORExpr FLWORExpr.static-typing; do
   cargo run --locked -p qt-runner -- --language xquery31 --set "prod-$set" \

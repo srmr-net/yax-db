@@ -360,3 +360,75 @@ fn xquery_errors_do_not_emit_partial_results() {
         assert!(message.contains(expected), "{message}");
     }
 }
+
+#[test]
+fn xquery_resolves_nested_local_modules_from_each_importing_file() {
+    let w = Workspace::new("xquery-import");
+    fs::write(w.0.join("in.xml"), "<books><book>Rust</book></books>").unwrap();
+    w.run(&["import", "in.xml", "db.yax"]);
+    fs::create_dir_all(w.0.join("queries/lib")).unwrap();
+    fs::write(
+        w.0.join("queries/lib/render.xqm"),
+        "module namespace r='render';
+        import module namespace t='title' at '../title%20%231.xqm';
+        declare function r:list($root){<out>{for-each($root/books/book,t:name#1)}</out>};",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("queries/title #1.xqm"),
+        "module namespace t='title';
+        declare function t:name($node){<title>{string($node)}</title>};",
+    )
+    .unwrap();
+    fs::write(
+        w.0.join("queries/main.xq"),
+        "import module namespace r='render' at 'lib/render.xqm'; r:list(.)",
+    )
+    .unwrap();
+    let expected = b"<out><title>Rust</title></out>";
+    assert_eq!(
+        w.run(&["xquery", "db.yax", "--file", "queries/main.xq"]),
+        expected
+    );
+    assert_eq!(
+        w.run(&[
+            "xquery",
+            "db.yax",
+            "import module namespace r='render' at 'queries/lib/render.xqm'; r:list(.)"
+        ]),
+        expected
+    );
+}
+
+#[test]
+fn xquery_module_imports_stay_in_the_query_directory() {
+    let w = Workspace::new("xquery-import-root");
+    fs::write(w.0.join("in.xml"), "<r/>").unwrap();
+    w.run(&["import", "in.xml", "db.yax"]);
+    fs::create_dir(w.0.join("queries")).unwrap();
+    fs::write(w.0.join("outside.xqm"), "module namespace m='m';").unwrap();
+    std::os::unix::fs::symlink("../outside.xqm", w.0.join("queries/link.xqm")).unwrap();
+    for hint in [
+        "../outside.xqm",
+        "link.xqm",
+        "%2e%2e/outside.xqm",
+        "https://example.org/m.xqm",
+        "absent.xqm",
+    ] {
+        fs::write(
+            w.0.join("queries/main.xq"),
+            format!("import module 'm' at '{hint}'; 1"),
+        )
+        .unwrap();
+        let out = w
+            .cmd(&["xquery", "db.yax", "--file", "queries/main.xq"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{hint}");
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("XQST0059"),
+            "{hint}"
+        );
+    }
+}

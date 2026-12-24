@@ -4,7 +4,12 @@ use lazy::Stream;
 use types::{SequenceType, Signature};
 
 #[derive(Clone)]
-pub struct FunctionItem<'a>(Arc<Binding<'a>>);
+pub struct FunctionItem<'a> {
+    binding: Arc<Binding<'a>>,
+    // Only values leaving an evaluation own the graph. Cached global
+    // values inside it must never hold a strong reference back to it.
+    libraries: Option<Arc<modules::Libraries<'a>>>,
+}
 
 // Named recursion is stack-guarded like inline functions. Keep a bound
 // on captured environments as well as the native stack.
@@ -64,23 +69,34 @@ impl std::fmt::Debug for FunctionItem<'_> {
 
 impl PartialEq for FunctionItem<'_> {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.binding, &other.binding)
     }
 }
 
 impl<'a> FunctionItem<'a> {
+    fn from_binding(binding: Binding<'a>) -> Self {
+        Self {
+            binding: Arc::new(binding),
+            libraries: None,
+        }
+    }
+
+    pub(super) fn retain_libraries(&mut self, graph: &Arc<modules::Libraries<'a>>) {
+        self.libraries.get_or_insert_with(|| graph.clone());
+    }
+
     pub(super) fn map(entries: Vec<(Atomic, Sequence<'a>)>) -> Self {
-        Self(Arc::new(Binding::Map(entries)))
+        Self::from_binding(Binding::Map(entries))
     }
     pub(super) fn array(members: Vec<Sequence<'a>>) -> Self {
-        Self(Arc::new(Binding::Array(members)))
+        Self::from_binding(Binding::Array(members))
     }
     pub(super) fn random(seed: u64, permute: bool) -> Self {
-        Self(Arc::new(Binding::Random(seed, permute)))
+        Self::from_binding(Binding::Random(seed, permute))
     }
     /// Borrow map entries without imposing an order on the keys.
     pub fn as_map(&self) -> Option<&[(Atomic, Sequence<'a>)]> {
-        if let Binding::Map(m) = self.0.as_ref() {
+        if let Binding::Map(m) = self.binding.as_ref() {
             Some(m)
         } else {
             None
@@ -88,7 +104,7 @@ impl<'a> FunctionItem<'a> {
     }
     /// Borrow array members in order, retaining empty and multi-item members.
     pub fn as_array(&self) -> Option<&[Sequence<'a>]> {
-        if let Binding::Array(m) = self.0.as_ref() {
+        if let Binding::Array(m) = self.binding.as_ref() {
             Some(m)
         } else {
             None
@@ -101,22 +117,21 @@ impl<'a> FunctionItem<'a> {
         namespaces: &Arc<HashMap<String, String>>,
         ctx: &DynamicContext<'a>,
     ) -> Self {
-        if let Some(module) = &ctx.module
-            && let Some(definition) = module
-                .query
-                .declarations
-                .functions
-                .get(&(name.clone(), arity))
-        {
+        let key = (name.clone(), arity);
+        if let Some(module) = ctx.module.as_ref().and_then(|m| m.function(&key)) {
+            let definition = &module.query.declarations.functions[&key];
+            let mut defining = ctx.clone();
+            defining.base_uri = module.query.base_uri.clone();
+            defining.module = Some(module.clone());
             return Self::bind(
                 Some(name.clone()),
                 definition,
                 &module.query,
-                ctx,
+                &defining,
                 module.globals.clone(),
             );
         }
-        Self(Arc::new(Binding::Named {
+        Self::from_binding(Binding::Named {
             module: ctx.module.clone(),
             name: name.clone(),
             arity,
@@ -135,7 +150,7 @@ impl<'a> FunctionItem<'a> {
             base_uri: ctx.base_uri.clone(),
             resources: ctx.resources.clone(),
             clock: ctx.clock.clone(),
-        }))
+        })
     }
 
     pub(super) fn closure(
@@ -157,7 +172,7 @@ impl<'a> FunctionItem<'a> {
         ctx: &DynamicContext<'a>,
         variables: Variables<'a>,
     ) -> Self {
-        Self(Arc::new(Binding::Closure {
+        Self::from_binding(Binding::Closure {
             name,
             module: ctx.module.clone(),
             definition: definition.clone(),
@@ -168,13 +183,13 @@ impl<'a> FunctionItem<'a> {
             resources: ctx.resources.clone(),
             clock: ctx.clock.clone(),
             scan_only: ctx.scan_only,
-        }))
+        })
     }
 
     pub(super) fn partial(&self, caller: &Query, arguments: Vec<Option<Stored<'a>>>) -> Self {
         let arity = arguments.iter().filter(|a| a.is_none()).count();
         // Compose successive applications without building a chain of calls.
-        let (target, arguments) = match self.0.as_ref() {
+        let (target, arguments) = match self.binding.as_ref() {
             Binding::Partial {
                 target,
                 arguments: prior,
@@ -191,16 +206,16 @@ impl<'a> FunctionItem<'a> {
             }
             _ => (self.clone(), arguments),
         };
-        Self(Arc::new(Binding::Partial {
+        Self::from_binding(Binding::Partial {
             target,
             arguments,
             caller: caller.clone(),
             arity,
-        }))
+        })
     }
 
     fn signature(&self) -> Signature {
-        match self.0.as_ref() {
+        match self.binding.as_ref() {
             Binding::Array(_) | Binding::Map(_) | Binding::Random(..) => {
                 functions::signatures::callable(self)
             }
@@ -253,15 +268,15 @@ impl<'a> FunctionItem<'a> {
         if self.arity() != signature.params.len() {
             return Err(XPTY0004);
         }
-        Ok(Self(Arc::new(Binding::Coerced {
+        Ok(Self::from_binding(Binding::Coerced {
             target: self.clone(),
             signature: signature.clone(),
             namespaces: namespaces.clone(),
-        })))
+        }))
     }
 
     pub fn name(&self) -> Option<&QName> {
-        match self.0.as_ref() {
+        match self.binding.as_ref() {
             Binding::Named { name, .. }
             | Binding::Closure {
                 name: Some(name), ..
@@ -271,7 +286,7 @@ impl<'a> FunctionItem<'a> {
         }
     }
     pub fn arity(&self) -> usize {
-        match self.0.as_ref() {
+        match self.binding.as_ref() {
             Binding::Array(_) | Binding::Map(_) => 1,
             Binding::Random(_, p) => usize::from(*p),
             Binding::Named { arity, .. } | Binding::Partial { arity, .. } => *arity,
@@ -285,7 +300,11 @@ impl<'a> FunctionItem<'a> {
         if args.len() != self.arity() {
             return Err(XPTY0004);
         }
-        self.invoke_checked(args, 0, "", 0).map_err(|e| e.code)
+        let mut result = self.invoke_checked(args, 0, "", 0).map_err(|e| e.code)?;
+        if let Some(graph) = &self.libraries {
+            modules::retain(&mut result, graph);
+        }
+        Ok(result)
     }
 
     pub(super) fn invoke_stream(
@@ -296,7 +315,7 @@ impl<'a> FunctionItem<'a> {
         offset: usize,
     ) -> Result<Stream<'a>, Error> {
         let error = |code, msg| Error::new(&caller.source, offset, code, msg);
-        match self.0.as_ref() {
+        match self.binding.as_ref() {
             Binding::Partial {
                 target, arguments, ..
             } => {
@@ -429,7 +448,7 @@ impl<'a> FunctionItem<'a> {
         offset: usize,
     ) -> Result<Sequence<'a>, Error> {
         let error = |code, msg| Error::new(source, offset, code, msg);
-        match self.0.as_ref() {
+        match self.binding.as_ref() {
             Binding::Array(_) | Binding::Map(_) => {
                 functions::collections::lookup(self, &args[0]).map_err(|(c, m)| error(c, m))
             }

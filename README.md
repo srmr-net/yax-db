@@ -61,6 +61,34 @@ values are space-separated. Output can be a fragment, with no added newline.
 An empty result writes nothing. Query and serialization errors go to stderr
 with a nonzero exit status and leave stdout empty.
 
+### Import an XQuery library
+
+Save this library as `titles.xqm` beside `report.xq`.
+
+```xquery
+module namespace t = "urn:titles";
+
+declare function t:title($book as element()) as element() {
+    <title>{string($book)}</title>
+};
+```
+
+In `report.xq`, import the module and pass the stored nodes to its function.
+
+```xquery
+import module namespace t = "urn:titles" at "titles.xqm";
+<titles>{for-each(/books/book, t:title#1)}</titles>
+```
+
+Run `cargo run -- xquery books.yax --file report.xq`. The CLI resolves
+relative locations against each importing file. Local files must stay
+inside the main query's directory, or the working directory for inline
+queries and stdin. Use URI escapes such as `%20` for spaces. The CLI
+does not fetch network resources.
+
+See [library modules and imports](docs/query-engine.md#library-modules-and-imports)
+for the Rust API and visibility rules.
+
 ### Experimental CLI edits
 
 Run `yax-db nodes books.yax` to list the generation, stable reference,

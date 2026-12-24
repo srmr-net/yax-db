@@ -199,6 +199,13 @@ pub(super) struct OrderKey {
 
 #[derive(Debug, Default)]
 pub(super) struct Declarations {
+    pub imports: Vec<modules::Import>,
+    pub required_externals: Externals,
+    pub private_functions: std::collections::HashSet<(QName, usize)>,
+    pub private_variables: std::collections::HashSet<QName>,
+    pub pending: Vec<((QName, usize), usize)>,
+    pub imported_functions: HashMap<(QName, usize), usize>,
+    pub imported_variables: HashMap<QName, usize>,
     pub indent: Option<bool>,
     pub functions: HashMap<(QName, usize), Arc<Inline>>,
     pub globals: Vec<(QName, Expr)>,
@@ -246,12 +253,16 @@ pub(super) fn parse(
     source: &str,
     context: &StaticContext,
     language: Language,
+    target: Option<&str>,
 ) -> Result<(Expr, StaticContext, Externals, Declarations), Error> {
     let mut p = Parser::new(source, context, language)?;
     if language == Language::XQuery && p.peek() == "xquery" && p.next_is("version") {
         p.pos += 2;
-        if !matches!(p.peek(), "\"3.1\"" | "'3.1'") {
-            return Err(p.error("expected XQuery version 3.1"));
+        if !matches!(
+            p.peek(),
+            "\"3.1\"" | "'3.1'" | "\"3.0\"" | "'3.0'" | "\"1.0\"" | "'1.0'"
+        ) {
+            return Err(p.error("unsupported XQuery version"));
         }
         p.pos += 1;
         p.expect(";")?;
@@ -270,7 +281,54 @@ pub(super) fn parse(
     let mut declared = std::collections::HashSet::new();
     let mut seen_space = false;
     let mut seen_collation = false;
-    while language == Language::XQuery && p.peek() == "declare" {
+    let mut declarations = Declarations::default();
+    if let Some(expected) = target {
+        if !p.take("module") || !p.take("namespace") {
+            return Err(p.coded(XQST0059, "expected a library module"));
+        }
+        let namespace = p.module_namespace(true, &mut compiled, &mut declared)?;
+        if namespace != expected {
+            return Err(p.coded(XQST0059, "library target namespace differs from import"));
+        }
+        p.expect(";")?;
+    } else if language == Language::XQuery && p.peek() == "module" && p.next_is("namespace") {
+        return Err(p.coded(
+            XPST0003,
+            "a library module cannot be executed as a main query",
+        ));
+    }
+    while language == Language::XQuery
+        && (p.peek() == "declare" || p.peek() == "import" && p.next_is("module"))
+    {
+        if p.take("import") {
+            let offset = p.tokens[p.pos - 1].start;
+            p.expect("module")?;
+            let prefix = p.take("namespace");
+            let namespace = p.module_namespace(prefix, &mut compiled, &mut declared)?;
+            if declarations
+                .imports
+                .iter()
+                .any(|i| i.namespace == namespace)
+            {
+                return Err(p.coded(XQST0047, "duplicate module import"));
+            }
+            let mut locations = vec![];
+            if p.take("at") {
+                loop {
+                    locations.push(p.module_literal()?);
+                    if !p.take(",") {
+                        break;
+                    }
+                }
+            }
+            p.expect(";")?;
+            declarations.imports.push(modules::Import {
+                namespace,
+                locations,
+                offset,
+            });
+            continue;
+        }
         if p.next_is("default") && p.tokens.get(p.pos + 2).is_some_and(|t| t.text == "order") {
             if seen_empty {
                 return Err(p.coded(XQST0069, "duplicate default empty order"));
@@ -389,14 +447,16 @@ pub(super) fn parse(
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
         p.expect(";")?;
     }
-    let mut declarations = Declarations::default();
     let mut bindings = Vec::new();
     if language == Language::XQuery {
         p.context = &compiled;
         // Initialized prolog variables share the lexical binding machinery used by let.
         let mut xml_method = false;
         while p.peek() == "declare"
-            && (p.next_is("variable") || p.next_is("function") || p.next_is("option"))
+            && (p.next_is("variable")
+                || p.next_is("function")
+                || p.next_is("option")
+                || p.next_is("%"))
         {
             if p.next_is("option") {
                 p.pos += 2;
@@ -429,8 +489,30 @@ pub(super) fn parse(
                 p.expect(";")?;
                 continue;
             }
-            if p.next_is("function") {
-                p.pos += 2;
+            p.pos += 1;
+            let mut visibility = None;
+            let mut duplicate = false;
+            while p.take("%") {
+                let annotation = p.name("http://www.w3.org/2012/xquery")?;
+                if annotation.uri != "http://www.w3.org/2012/xquery"
+                    || !matches!(annotation.local.as_str(), "private" | "public")
+                {
+                    return Err(p.error("unsupported declaration annotation"));
+                }
+                duplicate |= visibility.replace(annotation.local == "private").is_some();
+            }
+            let private = visibility.unwrap_or(false);
+            if duplicate {
+                return Err(p.coded(
+                    if p.peek() == "variable" {
+                        XQST0116
+                    } else {
+                        XQST0106
+                    },
+                    "duplicate visibility annotation",
+                ));
+            }
+            if p.take("function") {
                 let offset = p.tokens[p.pos].start;
                 if reserved_function_name(p.peek()) {
                     return Err(p.coded(XPST0003, "reserved function name"));
@@ -455,7 +537,15 @@ pub(super) fn parse(
                 if !p.take("(") {
                     return Err(p.coded(XPST0003, "expected function parameter list"));
                 }
+                if target.is_some_and(|ns| ns != name.uri) {
+                    return Err(p.coded(XQST0048, "function outside library namespace"));
+                }
                 let definition = p.function_body()?;
+                if private {
+                    declarations
+                        .private_functions
+                        .insert((name.clone(), definition.params.len()));
+                }
                 p.expect(";")?;
                 if declarations
                     .functions
@@ -474,9 +564,17 @@ pub(super) fn parse(
             if bindings.len() >= 64 {
                 return Err(p.error("variable declaration limit exceeded"));
             }
-            p.pos += 2;
+            if !p.take("variable") {
+                return Err(p.coded(XPST0003, "expected function or variable"));
+            }
             p.expect("$")?;
             let name = p.name("")?;
+            if target.is_some_and(|ns| ns != name.uri) {
+                return Err(p.coded(XQST0048, "variable outside library namespace"));
+            }
+            if private {
+                declarations.private_variables.insert(name.clone());
+            }
             if p.scope.contains(&name) {
                 return Err(p.coded(XQST0049, "duplicate variable declaration"));
             }
@@ -486,11 +584,20 @@ pub(super) fn parse(
                 None
             };
             let external = p.take("external");
-            if !p.take(":=") {
-                return Err(p.error("expected initialized variable declaration"));
-            }
-            let mut value = p.single()?;
-            if external {
+            let initialized = p.take(":=");
+            let mut value = if initialized {
+                p.single()?
+            } else if external {
+                let offset = p.tokens[p.pos].start;
+                declarations.required_externals.push((name.clone(), offset));
+                Expr {
+                    offset,
+                    kind: Kind::Variable(name.clone()),
+                }
+            } else {
+                return Err(p.coded(XPST0003, "expected initialized variable declaration"));
+            };
+            if external && initialized {
                 value = Expr {
                     offset: value.offset,
                     kind: Kind::ExternalDefault(name.clone(), Box::new(value)),
@@ -507,7 +614,21 @@ pub(super) fn parse(
             bindings.push((name, value));
         }
     }
-    let mut expr = p.sequence()?;
+    let mut expr = if target.is_some() {
+        if !p.peek().is_empty() {
+            return Err(if matches!(p.peek(), "declare" | "import") {
+                p.error("unsupported library declaration")
+            } else {
+                p.coded(XPST0003, "unexpected library query body")
+            });
+        }
+        Expr {
+            offset: 0,
+            kind: Kind::Sequence(vec![]),
+        }
+    } else {
+        p.sequence()?
+    };
     if p.peek() != "" {
         if matches!(expr.kind, Kind::Type(..))
             && (p.peek() == "?" || p.tokens[p.pos - 1].text == "?")
@@ -519,18 +640,8 @@ pub(super) fn parse(
         }
         return Err(p.error("unexpected trailing input"));
     }
-    // Resolve after the entire prolog, including recursive and forward calls.
-    for (key, offset) in p.pending {
-        if !declarations.functions.contains_key(&key) {
-            return Err(Error::new(
-                source,
-                offset,
-                XPST0017,
-                "unknown function or wrong arity",
-            ));
-        }
-    }
-    if !declarations.functions.is_empty() {
+    declarations.pending = p.pending;
+    if target.is_some() || !declarations.imports.is_empty() || !declarations.functions.is_empty() {
         p.externals.retain(|(name, _)| !p.scope.contains(name));
         declarations.globals = std::mem::take(&mut bindings);
     }
@@ -872,6 +983,54 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.pos += 1;
         Ok(value)
     }
+    fn module_literal(&mut self) -> Result<String, Error> {
+        let token = self.peek();
+        if !token.starts_with(['\'', '"']) {
+            return Err(self.coded(XPST0003, "expected module URI literal"));
+        }
+        Ok(self
+            .string_literal(token)?
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "))
+    }
+
+    fn module_namespace(
+        &mut self,
+        prefixed: bool,
+        context: &mut StaticContext,
+        declared: &mut std::collections::HashSet<&'a str>,
+    ) -> Result<String, Error> {
+        let prefix = if prefixed {
+            let prefix = self.peek();
+            if !ncname(prefix) {
+                return Err(self.coded(XPST0003, "expected module prefix"));
+            }
+            self.pos += 1;
+            if !self.take("=") {
+                return Err(self.coded(XPST0003, "expected = after module prefix"));
+            }
+            Some(prefix)
+        } else {
+            None
+        };
+        let uri = self.module_literal()?;
+        if uri.is_empty() {
+            return Err(self.coded(XQST0088, "empty module namespace"));
+        }
+        if let Some(prefix) = prefix {
+            if matches!(prefix, "xml" | "xmlns") || !crate::storage::valid_declaration(prefix, &uri)
+            {
+                return Err(self.coded(XQST0070, "reserved module namespace binding"));
+            }
+            if !declared.insert(prefix) {
+                return Err(self.coded(XQST0033, "duplicate namespace declaration"));
+            }
+            context.namespace(prefix, &uri);
+        }
+        Ok(uri)
+    }
+
     fn namespace_declaration(
         &mut self,
         context: &mut StaticContext,

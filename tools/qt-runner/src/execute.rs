@@ -69,6 +69,21 @@ impl Set<'_> {
             sc.namespace(prefix, uri);
         }
 
+        if self.lang == Language::XQuery {
+            for module in case.named("module") {
+                if module.get("uri").is_empty() {
+                    continue;
+                }
+                let file = module.get("file");
+                let text = read(self.dir, file, self.root)?;
+                let location = module
+                    .attr("location")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{default_base}{file}"));
+                sc.register_module(module.get("uri"), &location, &text)
+                    .map_err(|_| skip("invalid catalog module"))?;
+            }
+        }
         let mut docs = Vec::new();
         let mut ctx = DynamicContext::default();
         let root = self.root.to_owned();
@@ -268,6 +283,9 @@ impl Set<'_> {
         let mut bound = false;
         let mut evaluate = |source: &str| {
             if !bound {
+                if let [item @ Item::Node(_)] = items.as_slice() {
+                    ctx.set_focus(item.clone(), 1, 1).unwrap();
+                }
                 ctx.bind(
                     QName {
                         uri: String::new(),

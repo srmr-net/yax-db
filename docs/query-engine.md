@@ -17,8 +17,8 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 - Both entry points support literals, nested comments, sequences, variables,
   sequential `let` bindings, simple `for … return` expressions, quantified `some` and `every` expressions, context
   items and named paths using
-  `/`, `//` and `@`. XQuery also accepts a 3.1 version declaration and
-  character references in strings.
+  `/`, `//` and `@`. XQuery accepts version declarations for 1.0, 3.0 and 3.1
+  using the same native language subset. Strings support character references.
 - Both languages support nested `if (condition) then expression else expression`.
   The engine parses both branches and evaluates only the selected one.
   For example, `if (exists(@price)) then xs:decimal(@price) else ()`
@@ -62,8 +62,8 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   General comparisons of integer ranges and singleton integers can use
   endpoints directly, including reversed ranges. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
-  [Declared functions](#declared-xquery-functions) are scoped to the main query.
-  FLWOR includes [count and windows](#count-and-window-clauses). Library modules remain pending.
+  [Declared functions](#declared-xquery-functions) are scoped to their defining module.
+  FLWOR includes [count and windows](#count-and-window-clauses). See [library imports](#library-modules-and-imports).
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
   unsupported. Reverse steps evaluate predicates in proximity order before
@@ -123,6 +123,46 @@ Functions see module globals and their parameters. They start without the
 caller's focus or local bindings. Type annotations use the same conversions
 as inline functions. Named references, partial application, arrow calls and
 `function-lookup()` all use the same declarations.
+
+### Library modules and imports
+
+A library begins with `module namespace p = "urn:example";` after any
+version declaration. Declare its functions and global variables in that
+namespace and omit the query body. Declarations are public by default.
+Use `declare %private function` or `declare %private variable` for helpers.
+An importer can choose its own prefix. A library's prefixes, default
+collation, base URI and private names stay local to that library.
+
+Register trusted source text on a Rust `StaticContext` before compilation.
+
+```rust
+use yax_db::query::{DynamicContext, Language, StaticContext};
+
+let mut sc = StaticContext::default();
+sc.register_module(
+    "urn:math", "https://example.org/lib/math.xqm",
+    "module namespace m='urn:math';
+     declare function m:double($x as xs:integer) { $x * 2 };",
+).unwrap();
+let query = sc.compile(Language::XQuery,
+    "import module namespace calc='urn:math'; calc:double(21)").unwrap();
+assert_eq!(query.evaluate_xml(&DynamicContext::default()).unwrap(), "42");
+```
+
+Registered sources take precedence over `at` hints. Register multiple
+locations under one namespace to combine their public declarations.
+Alternatively, install `StaticContext::set_module_resolver` to handle
+explicit hints. It receives the target namespace and resolved absolute
+URI and returns source text or an error message. Rust performs no implicit
+file or network access. The [CLI](../README.md#import-an-xquery-library)
+installs its own local resolver.
+
+The [linker](../src/query/modules.rs) compiles each distinct location once
+per query, up to 256 libraries. Only direct imports expose names. Libraries
+can import each other, and each evaluation shares one set of globals per
+library. Circular variable dependencies raise `XQDY0054`. Missing sources
+and namespace mismatches raise `XQST0059`. The dynamic `load-xquery-module()`
+function still uses exports supplied through `DynamicContext::bind_module`.
 
 ### Inline functions and partial application
 
@@ -497,8 +537,8 @@ them at runtime. To resolve literal names during compilation, use
 "urn:books";`. Initialized prolog variables can reference earlier declarations
 and specify a sequence type. For declarations such as
 `declare variable $n as xs:integer external := 10;`, a value supplied by
-`DynamicContext::bind` overrides the default. Forward references and
-external declarations without defaults remain unsupported.
+`DynamicContext::bind` overrides the default. An external declaration
+without a default requires a host binding and raises `XPDY0002` if absent.
 
 The in-memory builder uses tag 6 only for standalone namespace nodes.
 Elements store bindings as declarations. Persistent snapshots still reject
@@ -867,7 +907,7 @@ context, such as namespace bindings, in cache keys.
    unsupported standalone XPath expression to Xee as a whole. Avoid
    passing stringified intermediate results between engines. Report
    unsupported XQuery features explicitly.
-3. Add library modules and imports. Keep
+3. Expand support for library annotations and schema imports. Keep
    updates separate from read evaluation. Translate supported updates
    into [atomic edit batches](transaction-design.md) after validation.
 4. Compare native and Xee behavior on their shared subset. Use conformance

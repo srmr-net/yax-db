@@ -150,7 +150,7 @@ pub(super) fn lex<'a>(
                 }
             }
             b'{' | b'}' | b'#' | b'(' | b')' | b',' | b'$' | b'.' | b'/' | b'@' | b';' | b'-'
-            | b'+' => i += 1,
+            | b'+' | b'%' => i += 1,
             _ => {
                 // Lookup keys are NCNames. In map{$m?a:true()} the colon
                 // separates the key and value even without whitespace.

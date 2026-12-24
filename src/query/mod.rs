@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 // with many other closures. Clone the values only when evaluating a variable.
 type Variables<'a> = Arc<HashMap<QName, Stored<'a>>>;
 type Locals<'q, 'a> = Vec<(&'q QName, Stored<'a>)>;
+mod modules;
 mod parser;
 mod xdm;
 use crate::{Document, NameKind};
@@ -48,6 +49,12 @@ pub enum Language {
 pub enum ErrorCode {
     XQST0070,
     XQDY0054,
+    XQST0047,
+    XQST0048,
+    XQST0059,
+    XQST0088,
+    XQST0106,
+    XQST0116,
     XQST0034,
     XQST0045,
     XQST0060,
@@ -173,11 +180,12 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0034 | XQST0045 | XQST0060 | XQST0032 | XQST0033 | XQST0049 | XQST0055
-            | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0089 | XQST0094
-            | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069
-            | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003
-            | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XQST0047 | XQST0048 | XQST0059 | XQST0088 | XQST0106 | XQST0116 | XQST0034
+            | XQST0045 | XQST0060 | XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066
+            | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0089 | XQST0094 | XQST0110
+            | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076
+            | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008
+            | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -244,6 +252,7 @@ impl Default for CopyNamespaces {
 
 #[derive(Clone)]
 pub struct StaticContext {
+    sources: Arc<modules::Sources>,
     function_namespace: String,
     constructor_prefixes: std::collections::BTreeSet<String>,
     empty_greatest: bool,
@@ -255,6 +264,7 @@ pub struct StaticContext {
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            sources: Arc::default(),
             function_namespace: FN.into(),
             constructor_prefixes: Default::default(),
             empty_greatest: false,
@@ -299,8 +309,24 @@ impl StaticContext {
     }
 
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
-        let (expr, compiled, externals, declarations) = parser::parse(source, self, language)?;
+        let query = self.compile_unit(language, source, None)?;
+        if language == Language::XQuery {
+            self.link(query)
+        } else {
+            Ok(query)
+        }
+    }
+
+    fn compile_unit(
+        &self,
+        language: Language,
+        source: &str,
+        target: Option<&str>,
+    ) -> Result<Query, Error> {
+        let (expr, compiled, externals, declarations) =
+            parser::parse(source, self, language, target)?;
         Ok(Query {
+            libraries: Arc::default(),
             declarations: Arc::new(declarations),
             base_uri: compiled.base_uri,
             expr: Arc::new(expr),
@@ -314,7 +340,9 @@ impl StaticContext {
 }
 
 // A named function sees the module's globals, never the caller's local bindings.
+#[derive(Clone)]
 struct Module<'a> {
+    links: modules::Links<'a>,
     query: Query,
     globals: Variables<'a>,
     complete: Arc<OnceLock<std::sync::Weak<Module<'a>>>>,
@@ -497,6 +525,7 @@ impl<'a> DynamicContext<'a> {
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    libraries: Arc<[Query]>,
     declarations: Arc<parser::Declarations>,
     copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
@@ -515,7 +544,11 @@ impl Query {
     }
     pub fn evaluate<'a>(&self, context: &DynamicContext<'a>) -> Result<Sequence<'a>, Error> {
         let context = self.prepare(context)?;
-        self.eval(&self.expr, &context, &mut Vec::new())
+        let mut items = self.eval(&self.expr, &context, &mut Vec::new())?;
+        if let Some(graph) = context.module.as_ref().and_then(|m| m.links.owner.as_ref()) {
+            modules::retain(&mut items, graph);
+        }
+        Ok(items)
     }
 
     /// Serialize the complete result as XML, honoring declared indentation.
@@ -535,6 +568,37 @@ impl Query {
     // External variables are bound by the host after compilation. Check
     // them before any lazy consumer can short-circuit an unbound reference.
     fn prepare<'a>(&self, context: &DynamicContext<'a>) -> Result<DynamicContext<'a>, Error> {
+        let mut base = context.clone();
+        base.clock = Arc::default();
+        if self.libraries.is_empty() {
+            return self.prepare_unit(&base, modules::Links::default(), false);
+        }
+        let graph = Arc::new(modules::Libraries::new());
+        let mut modules = Vec::new();
+        for lib in self.libraries.iter() {
+            let ctx = lib.prepare_unit(&base, modules::Links::weak(&graph), true)?;
+            modules.push(ctx.module.unwrap());
+        }
+        let _ = graph.set(modules);
+        self.prepare_unit(&base, modules::Links::root(graph), true)
+    }
+
+    fn prepare_unit<'a>(
+        &self,
+        context: &DynamicContext<'a>,
+        links: modules::Links<'a>,
+        linked: bool,
+    ) -> Result<DynamicContext<'a>, Error> {
+        for (name, offset) in &self.declarations.required_externals {
+            if !context.variables.contains_key(name) {
+                return Err(Error::new(
+                    &self.source,
+                    *offset,
+                    XPDY0002,
+                    "missing external variable",
+                ));
+            }
+        }
         for (name, offset) in self.externals.iter() {
             if !context.variables.contains_key(name) {
                 return Err(Error::new(
@@ -547,13 +611,20 @@ impl Query {
         }
         let mut ctx = context.clone();
         ctx.base_uri = self.base_uri.clone();
-        ctx.clock = Arc::default();
-        if !self.declarations.functions.is_empty() {
+        // A host value may initialize a declared external in its defining
+        // module, but cannot override an imported binding in the caller.
+        for name in self.declarations.imported_variables.keys() {
+            if ctx.variables.contains_key(name) {
+                Arc::make_mut(&mut ctx.variables).remove(name);
+            }
+        }
+        if linked || !self.declarations.functions.is_empty() {
             // Each initializer captures the preceding bindings. Never store a
             // closure in its own environment, even for recursive functions.
             let complete = Arc::new(OnceLock::new());
             let module = |ctx: &DynamicContext<'a>| {
                 Some(Arc::new(Module {
+                    links: links.clone(),
                     query: self.clone(),
                     globals: ctx.variables.clone(),
                     complete: complete.clone(),

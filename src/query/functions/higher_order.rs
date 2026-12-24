@@ -58,7 +58,7 @@ pub(in crate::query) fn invoke<'a>(
                 && !ctx
                     .module
                     .as_ref()
-                    .is_some_and(|m| m.query.declarations.functions.contains_key(&(q.clone(), n)))
+                    .is_some_and(|m| m.function(&(q.clone(), n)).is_some())
             {
                 return Ok(vec![]);
             }

@@ -101,7 +101,8 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Add `count`, tumbling windows and sliding windows with typed bindings and boundary variables.
 - [x] Expose the supported subset through Rust and the CLI. Test XML construction from stored documents.
 - [x] Add typed user-defined functions, arity overloading, recursion and named references.
-- [ ] Add library modules, imports and aggregation.
+- [x] Link XQuery library modules, imports, public and private exports and recursive dependencies.
+- [ ] Extend aggregation support.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
 
 ### Native XSLT 3.0 and future 4.0 support
