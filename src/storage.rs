@@ -123,9 +123,17 @@ struct Storage {
 /// Owns the dictionaries and external values referenced by one node table.
 #[derive(Debug)]
 pub struct Document {
+    // Process-local creation order, independent of persistent IDs and addresses.
+    pub(crate) tree_order: u64,
     identity: snapshot::Identity,
     table: NodeTable,
     storage: Storage,
+}
+
+fn next_tree_order() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Document {
@@ -136,6 +144,7 @@ impl Document {
                 BlobStore(String::from_utf8(bytes.to_vec()).expect("validated UTF-8 blobs"));
         }
         Self {
+            tree_order: next_tree_order(),
             identity: self.identity.clone(),
             table: NodeTable::owned(self.table.records().to_vec()),
             storage,
@@ -344,6 +353,7 @@ impl DocumentBuilder {
     pub fn finish(self) -> Result<Document, BuildError> {
         let table = self.table.finish()?;
         Ok(Document {
+            tree_order: next_tree_order(),
             identity: snapshot::Identity::new(&table),
             table,
             storage: self.storage,

@@ -11,6 +11,7 @@ use lazy::Stored;
 pub use num_bigint::BigInt;
 mod function_item;
 mod functions;
+mod map;
 pub use function_item::FunctionItem;
 mod schema;
 mod types;
@@ -762,11 +763,11 @@ impl Query {
                 }
                 let a = self.eval(left, ctx, locals)?;
                 if op == "/" {
-                    let mut a = a;
                     if a.iter().any(|v| !matches!(v, Item::Node(_))) {
                         return Err(error(XPTY0019, "path requires nodes"));
                     }
-                    axes::normalize(&mut a);
+                    // The step sees the original focus positions, including duplicates.
+                    // Only node results are sorted and deduplicated below.
 
                     let mut nested = ctx.clone();
                     let size = a.len();

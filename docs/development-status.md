@@ -129,10 +129,11 @@ two million. These are medians over three runs.
 
 ### XQuery 3.1 on QT3 and QT4
 
-The [full indexed runs](qt-conformance.md#xquery-31-checkpoint) passed
-26,961 of 31,549 QT3 cases and 27,630 of 33,108 QT4 cases. Each run
-had one timeout. QT4 scan-only execution recorded one additional pass
-on a case with variable item order in both modes.
+The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
+26,967 of 31,549 QT3 cases and 27,636 of 33,108 QT4 cases. Indexed and
+scan-only reports matched exactly. Fixing path order and indexing string
+map keys added six passes per catalog over the previous indexed checkpoint.
+The standard runner now completes without isolating `same-key-023`.
 
 ### Focused QT3 XQuery results
 
@@ -219,8 +220,8 @@ categories and suite revisions.
 ## Immediate next steps
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
-2. Investigate variable XQuery result order in `app-FunctxFunctx` and
-   `fold-left-009` and the `same-key-023` timeout before freezing a baseline.
+2. Review the full XQuery checkpoint for a tracked baseline and triage
+   base URI and namespace failures.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large
@@ -228,7 +229,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **280 tests with two ignored**.
+The latest serial workspace run passed **282 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

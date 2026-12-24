@@ -579,3 +579,23 @@ fn flwor_conditions_and_path_steps_accept_direct_constructors() {
         ErrorCode::XPST0003
     );
 }
+
+#[test]
+fn path_focus_preserves_input_order_but_nodes_use_tree_order() {
+    check(
+        "let $trees := (<a/>, <b/>, <c/>)
+         let $a := $trees[1], $b := $trees[2], $c := $trees[3]
+         let $seq := ($b,$a,$b,$c)
+         return ($seq/concat(name(),position(),last()),
+                 ($seq/.)/name(), $a << $b, $c >> $b,
+                 ($c | $a | $b)/name())",
+        &[
+            "b14", "a24", "b34", "c44", "a", "b", "c", "true", "true", "a", "b", "c",
+        ],
+    );
+    check(
+        "let $r := <r><a/><b/></r>
+         return (($r/b, $r/a, $r/b)/name(), ($r/b, $r/a, $r/b)/./name())",
+        &["b", "a", "b", "a", "b"],
+    );
+}

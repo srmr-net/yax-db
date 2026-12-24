@@ -250,7 +250,7 @@ fn array() -> SequenceType {
     SequenceType::Items(ItemType::Array, One)
 }
 pub(in crate::query) fn callable(f: &FunctionItem<'_>) -> Signature {
-    let (params, result) = if f.as_map().is_some() {
+    let (params, result) = if f.map_data().is_some() {
         (vec![atom(One)], any())
     } else if f.as_array().is_some() {
         (vec![int()], any())

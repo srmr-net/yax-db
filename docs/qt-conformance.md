@@ -33,27 +33,26 @@ establish W3C conformance. Both suites overlap, so keep their counts separate.
 
 ### XQuery 3.1 checkpoint
 
-The full catalogs ran at `108afe0` with the XQuery 3.1 profile. Each row
-includes the timeout in the denominator. No panics were recorded.
+Both full catalogs completed with the standard release runner. Indexed and
+scan-only reports matched case by case, including diagnostics. No cases
+timed out or panicked.
 
-| Catalog and mode | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches | Timed out |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 indexed and scan, each | 31,549 | 26,961 (85.46%) | 770 | 3,660 | 21 | 136 | 1 |
-| QT4 indexed | 33,108 | 27,630 (83.45%) | 780 | 4,533 | 21 | 143 | 1 |
-| QT4 scan | 33,108 | 27,631 (83.46%) | 780 | 4,533 | 21 | 142 | 1 |
+| Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| QT3 | 31,549 | 26,967 (85.48%) | 770 | 3,660 | 21 | 131 |
+| QT4 | 33,108 | 27,636 (83.47%) | 780 | 4,533 | 21 | 138 |
 
-A temporary runner isolated `op-same-key/same-key-023` in a subprocess
-with a 60-second limit. It timed out in all four runs. The standard runner
-has no such limit. This case builds 421,875 string keys and tests map
-lookup, removal and replacement for every key.
+Each catalog gained six XQuery passes over the indexed run at `108afe0`
+with no losses. All four `functx-functx-get-matches` cases and
+`fold-left-009` passed eight consecutive runs of their containing sets
+in each mode and catalog. The final atomic path step now preserves its
+input focus, including repeated nodes. Node results use tree creation
+order and preorder within each tree.
 
-QT3 statuses agreed throughout. The only QT4 status difference was
-`app-FunctxFunctx/functx-functx-get-matches-1`. It passed 12 of 12 times
-in isolation in each mode. Across eight repeats of the whole set, it passed
-five times indexed and twice scan-only. Both modes produced variable
-result order. The diagnostics for `functx-functx-get-matches-2` and
-`fold-left-009` also showed different item orders in both catalogs.
-Treat these counts as a checkpoint until ordering is reproducible.
+`op-same-key/same-key-023` builds 421,875 string keys and tests lookup,
+removal and replacement for each key. This case previously exceeded a
+60-second limit in all four runs. It now passes in all four and took
+3.41 seconds in a standalone QT3 release run on the local i3-8100.
 
 ### XPath progress
 

@@ -138,15 +138,15 @@ pub(super) fn deep_equal<'a>(
                         }
                     }
                     true
-                } else if let (Some(a), Some(b)) = (x.as_map(), y.as_map()) {
+                } else if let (Some(a), Some(b)) = (x.as_map(), y.map_data()) {
                     if a.len() != b.len() {
                         return Ok(false);
                     }
                     for (k, v) in a {
-                        let Some(i) = collections::position(b, k)? else {
+                        let Some(other) = b.get(k)? else {
                             return Ok(false);
                         };
-                        if !deep_equal(v, &b[i].1, collation, tz)? {
+                        if !deep_equal(v, other, collation, tz)? {
                             return Ok(false);
                         }
                     }

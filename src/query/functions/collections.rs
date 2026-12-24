@@ -1,5 +1,6 @@
 //! XDM maps and arrays preserve sequence-valued entries, including empty ones.
 use super::*;
+use crate::query::map::{Map, string_key};
 use Atomic::{Boolean, Integer};
 use std::hash::{DefaultHasher, Hash, Hasher};
 const BOUNDS: Fault = (FOAY0001, "array position out of bounds");
@@ -47,9 +48,9 @@ pub(in crate::query) fn lookup<'a>(f: &FunctionItem<'a>, key: &[Item<'a>]) -> Re
     if let Some(a) = f.as_array() {
         return Ok(a[index(key, a.len())?].clone());
     }
-    let m = f.as_map().ok_or(TYPE)?;
-    Ok(position(m, &single(key)?.ok_or(TYPE)?)?
-        .map(|i| m[i].1.clone())
+    let m = f.map_data().ok_or(TYPE)?;
+    Ok(m.get(&single(key)?.ok_or(TYPE)?)?
+        .cloned()
         .unwrap_or_default())
 }
 /// Lookup concatenates one level of member sequences in input and key order.
@@ -63,7 +64,7 @@ pub(in crate::query) fn select<'a>(
         let Item::Function(f) = item else {
             return Err(TYPE);
         };
-        if f.as_array().is_none() && f.as_map().is_none() {
+        if f.as_array().is_none() && f.map_data().is_none() {
             return Err(TYPE);
         }
         if let Some(keys) = &keys {
@@ -232,26 +233,27 @@ pub(super) fn call<'a>(
                 return Err(err((FOJS0005, "invalid duplicates option")));
             }
             let mut m = vec![];
-            // Build a temporary index for homogeneous integer keys. Mixed key
-            // types require full XPath same-key comparisons (including numeric
-            // promotion), so discard the index on the first non-integer.
+            // Strings never compare equal to numeric keys. Other numeric
+            // types require full same-key comparisons for promotion.
             #[derive(PartialEq, Eq, Hash)]
             enum Key<'a> {
+                String(&'a str),
                 Small(i64),
                 Large(&'a BigInt),
             }
-            let mut integers = Some(HashMap::new());
+            let mut indexed = Some(HashMap::new());
             for x in &args[0] {
                 if let Item::Function(f) = x {
                     for (k, v) in f.as_map().unwrap() {
                         let key = match k.primitive() {
+                            Atomic::String(s) | Atomic::UntypedAtomic(s) => Some(Key::String(s)),
                             Integer(n) => Some(Key::Small(*n)),
                             Atomic::BigInteger(n) => {
                                 Some(i64::try_from(n).map_or(Key::Large(n), Key::Small))
                             }
                             _ => None,
                         };
-                        let existing = if let (Some(index), Some(key)) = (&mut integers, key) {
+                        let existing = if let (Some(index), Some(key)) = (&mut indexed, key) {
                             match index.entry(key) {
                                 std::collections::hash_map::Entry::Occupied(entry) => {
                                     Some(*entry.get())
@@ -262,7 +264,7 @@ pub(super) fn call<'a>(
                                 }
                             }
                         } else {
-                            integers = None;
+                            indexed = None;
                             position(&m, k).map_err(err)?
                         };
                         if let Some(i) = existing {
@@ -282,22 +284,37 @@ pub(super) fn call<'a>(
         }
         _ => (),
     }
-    if let Some(m) = fun(0)?.as_map() {
+    if let Some(m) = fun(0)?.map_data() {
         match name {
             "map:size" => return scalar(Integer(m.len() as i64)),
-            "map:keys" => return Ok(m.iter().map(|(k, _)| Item::Atomic(k.clone())).collect()),
+            "map:keys" => {
+                return Ok(m
+                    .entries()
+                    .iter()
+                    .map(|(k, _)| Item::Atomic(k.clone()))
+                    .collect());
+            }
             "map:contains" => {
-                return scalar(Boolean(position(m, &key(1)?).map_err(err)?.is_some()));
+                return scalar(Boolean(m.get(&key(1)?).map_err(err)?.is_some()));
             }
             "map:for-each" => {
                 let mut out = vec![];
-                for (k, v) in m {
+                for (k, v) in m.entries() {
                     out.extend(invoke(vec![vec![Item::Atomic(k.clone())], v.clone()])?)
                 }
                 return Ok(out);
             }
             _ => {
-                let mut m = m.to_vec();
+                if args[1].len() == 1 {
+                    let k = key(1)?;
+                    if string_key(&k).is_some() {
+                        let value = (name == "map:put").then(|| args[2].clone());
+                        return Ok(vec![Item::Function(
+                            Map::update(fun(0)?, k, value).map_err(err)?,
+                        )]);
+                    }
+                }
+                let mut m = m.entries().to_vec();
                 for k in &args[1] {
                     let k = atomize(k).map_err(err)?;
                     if let Some(i) = position(&m, &k).map_err(err)? {

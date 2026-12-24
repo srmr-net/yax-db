@@ -148,8 +148,8 @@ impl<'a> Node<'a> {
             _ => None,
         }
     }
-    pub(super) fn order_key(&self) -> (*const Document, usize) {
-        (self.document(), self.pre)
+    pub(super) fn order_key(&self) -> (u64, usize) {
+        (self.document().tree_order, self.pre)
     }
     pub(super) fn root_pre(&self) -> usize {
         self.root

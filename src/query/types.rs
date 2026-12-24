@@ -179,7 +179,7 @@ impl SequenceType {
             (ItemType::ArrayOf(t), Item::Function(f)) => {
                 f.as_array().is_some_and(|a| a.iter().all(|v| t.matches(v)))
             }
-            (ItemType::Map, Item::Function(f)) => f.as_map().is_some(),
+            (ItemType::Map, Item::Function(f)) => f.map_data().is_some(),
             (ItemType::Array, Item::Function(f)) => f.as_array().is_some(),
             (ItemType::Typed(signature), Item::Function(f)) => f.matches(signature),
             (ItemType::Node(test), Item::Node(n)) => {

@@ -444,6 +444,7 @@ impl<'a> Output<'a> {
             }
         }
         Ok(Document {
+            tree_order: super::next_tree_order(),
             table,
             storage: self.builder.storage,
             identity: Identity {

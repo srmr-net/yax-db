@@ -230,6 +230,7 @@ impl Document {
 
     fn checked(table: NodeTable, storage: Storage, identity: Identity) -> io::Result<Self> {
         let doc = Self {
+            tree_order: super::next_tree_order(),
             table,
             storage,
             identity,

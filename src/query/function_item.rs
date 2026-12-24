@@ -18,7 +18,7 @@ fn call_limit(name: &Option<QName>) -> usize {
 }
 
 enum Binding<'a> {
-    Map(Vec<(Atomic, Sequence<'a>)>),
+    Map(map::Map<'a>),
     Array(Vec<Sequence<'a>>),
     Random(u64, bool),
     Named {
@@ -86,7 +86,16 @@ impl<'a> FunctionItem<'a> {
     }
 
     pub(super) fn map(entries: Vec<(Atomic, Sequence<'a>)>) -> Self {
-        Self::from_binding(Binding::Map(entries))
+        Self::from_map(map::Map::new(entries))
+    }
+    pub(super) fn from_map(map: map::Map<'a>) -> Self {
+        Self::from_binding(Binding::Map(map))
+    }
+    pub(super) fn map_data(&self) -> Option<&map::Map<'a>> {
+        match self.binding.as_ref() {
+            Binding::Map(m) => Some(m),
+            _ => None,
+        }
     }
     pub(super) fn array(members: Vec<Sequence<'a>>) -> Self {
         Self::from_binding(Binding::Array(members))
@@ -96,11 +105,7 @@ impl<'a> FunctionItem<'a> {
     }
     /// Borrow map entries without imposing an order on the keys.
     pub fn as_map(&self) -> Option<&[(Atomic, Sequence<'a>)]> {
-        if let Binding::Map(m) = self.binding.as_ref() {
-            Some(m)
-        } else {
-            None
-        }
+        self.map_data().map(map::Map::entries)
     }
     /// Borrow array members in order, retaining empty and multi-item members.
     pub fn as_array(&self) -> Option<&[Sequence<'a>]> {

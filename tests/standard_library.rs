@@ -793,3 +793,28 @@ fn integer_operations_beyond_double_range() {
         ($n * $n) div ($n * $n), $n + 1 - $n, xs:integer(string($n)) eq $n)"),
         &["1","3","2",&digits,"1","1","true"]);
 }
+
+#[test]
+fn string_map_updates_share_values_and_preserve_key_semantics() {
+    check(
+        "let $m := map:merge((for $i in 1 to 64 return map:entry(string($i),$i),
+                   map:entry(xs:untypedAtomic('1'),100),map:entry(1,999)),
+                   map{'duplicates':'combine'}),
+             $n := map:put(map:remove($m,'2'),xs:anyURI('1'),()),
+             $p := map:put($n,'2',('x','y'))
+         return ($m('1'),$m(1),$m('2'),map:size($n),map:contains($n,'1'),
+             empty($n('1')),map:contains($n,'2'),$p('2'),$p(1),count(map:keys($p)),
+             $p instance of map(*),deep-equal($p,map:merge($p)))",
+        &[
+            "1", "100", "999", "2", "64", "true", "true", "false", "x", "y", "999", "65", "true",
+            "true",
+        ],
+    );
+    check(
+        "let $m := map:merge(for $i in 1 to 64 return map:entry(string($i),$i)),
+             $n := fold-left(1 to 80,$m,function($a,$i){map:put($a,string($i),-$i)})
+         return (map:size($n),$n('1'),$n('80'),$m('1'),count($n?*),
+                 map:size(map:remove($n,('1','1','80'))))",
+        &["80", "-1", "-80", "1", "80", "78"],
+    );
+}

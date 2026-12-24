@@ -40,6 +40,11 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   `insert-before`, `zero-or-one`, `one-or-more` and `exactly-one`. For example,
   `subsequence(reverse(/log/event), 1, 5)` returns up to five nodes in
   reverse document order.
+- A path step evaluates each input occurrence with its original position
+  and size. Atomic results retain that sequence order. Node results remove
+  duplicates and use document order. Across trees, the implementation uses
+  process-local creation order, which can differ from declaration order
+  for lazy bindings. This ordering is independent of persistent node IDs.
 - [Regular expressions](../src/query/functions/patterns.rs) use `regexml`
   directly for XPath patterns. Functions include `matches`, `replace`,
   `tokenize` and `analyze-string`. Flags are `i` (ignore case), `m`
@@ -284,8 +289,14 @@ earlier variables. For example, this expression returns 9.
 map:merge(for $i in 1 to 5 return map:entry($i, $i * $i))?3
 ```
 
-Merging maps with integer keys builds a temporary hash index. A non-integer
-key switches the merge to XPath key comparison, including numeric promotion.
+Merges of string and integer keys use a temporary hash index. Other key
+types switch the merge to XPath key comparison, including numeric promotion.
+String lookup uses codepoint equality for strings, untyped atomic values and
+their string-like schema equivalents. Maps with at least 16 entries build a
+string index on demand. A single string-keyed put or removal on a large map
+shares the original entries. Enumeration materializes the changes in order.
+After 32 pending edits, the next update flattens the chain to bound lookup
+and cleanup costs.
 
 Use `StaticContext::set_base_uri` before compilation. Relative references resolve against that URI. For `base-uri()`, the
 document URI takes precedence and nested `xml:base` values apply in ancestor
