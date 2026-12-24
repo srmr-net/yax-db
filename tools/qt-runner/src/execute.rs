@@ -249,8 +249,7 @@ impl Set<'_> {
             }
         }
         ctx.use_indexes(!self.scan);
-        // The native API never delegates to Xee. A parser rejection is
-        // tracked separately from a wrong answer on an executable query.
+        // Track parser rejections separately from wrong answers.
         let handle = |e: yax_db::query::Error, status| {
             if !permits_error(result) {
                 let status = if e.code == yax_db::query::ErrorCode::Unsupported && status == "FAIL"

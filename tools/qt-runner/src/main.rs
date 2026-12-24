@@ -1,4 +1,4 @@
-//! Native QT catalog runner. No automatic fallback to Xee.
+//! Native QT catalog runner.
 mod assertions;
 mod catalog;
 mod execute;

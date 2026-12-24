@@ -1,7 +1,7 @@
 # XPath and XQuery conformance testing with QT3 and QT4
 
 The [Rust runner](../tools/qt-runner/src/main.rs) uses the native typed
-evaluator without Xee fallback. The first tracked [XPath 3.1 baseline](../tests/baselines/xpath-31.json)
+evaluator. The first tracked [XPath 3.1 baseline](../tests/baselines/xpath-31.json)
 uses the pinned QT3 catalog. QT4 can also be run with the 3.1 profile.
 The language and suite choices are independent. Version 4.0 evaluation is
 still planned.
@@ -430,12 +430,10 @@ skip or disappear.
 | Native with indexes disabled | Reference traversal |
 | Native with indexes enabled | Verify optimization correctness |
 | Native on memory-mapped snapshots | Check storage independence |
-| Xee | Differential comparison on the shared subset |
 | Native XQuery | Verify semantics shared with XPath |
 
-Use the typed API for native measurements. The string API can fall back to
-Xee, which would obscure gaps in YAX-DB's own implementation. Treat official
-expected results as authoritative when engines disagree.
+Use the typed API to check item types, node identity and errors. Compare
+indexed and scan-only reports against the catalog's expected results.
 
 ## 10. Implementation order
 

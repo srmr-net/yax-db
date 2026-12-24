@@ -11,10 +11,10 @@ return `Rust` for `/books/book/text()` in an integration test.
 - [x] Build a preorder node table with checked parent, child, and sibling traversal. Test empty elements and nested siblings.
 - [x] Intern names by namespace URI and local name. Preserve prefixes for serialization.
 - [x] Store values over 15 bytes in a byte buffer. Check offsets and lengths on every read.
-- [x] Select `quick-xml` for streaming import and `xee-xpath` for XPath evaluation.
+- [x] Use `quick-xml` for streaming import and the native engine for XPath evaluation.
 - [x] Reject DTDs and custom entities. Limit nesting to 1,024 elements.
 - [x] Import events into the table and finalize subtree sizes on close. Test mixed content, namespaces, malformed input, and multibyte text.
-- [x] Build an Xee document from stored nodes and compare XPath results against the source XML. Preserve namespaces and document order.
+- [x] Check XPath results against expected values from the source XML. Preserve namespaces and document order.
 
 ## 2. Save and reopen a database
 
@@ -43,15 +43,14 @@ return `Rust` for `/books/book/text()` in an integration test.
 
 ## 5. Build a shared native XPath 3.1 and XQuery 3.1 engine
 
-Follow the [query engine design](docs/query-engine.md). Use Xee explicitly
-for differential testing.
+Follow the [query engine design](docs/query-engine.md). Compare indexed and scan-only execution.
 
 ### Shared foundations
 
 - [x] Define initial XDM sequences, atomic types, stored and constructed node identity, and typed results. Preserve the string query API.
 - [x] Build a shared lexer, expression parser and AST with language-specific entry points and source diagnostics.
 - [x] Implement namespace and dynamic contexts, variable bindings, focus, atomization and basic conversions.
-- [x] Add Xee differential tests and a [QT3 test-set adapter](docs/query-engine.md#verification) with skip reporting.
+- [x] Add expected-result tests and a [QT3 test-set adapter](docs/query-engine.md#verification) with skip reporting.
 - [x] Run both pinned catalogs, [record the native XPath 3.1 baseline](docs/qt-conformance.md#current-state) and compare indexed and scan outcomes.
 - [x] Implement structured native XPath errors, XML Schema constructor functions and QT error-code matching.
 - [x] Implement native calendar and duration arithmetic and comparisons.
@@ -115,7 +114,7 @@ for differential testing.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`. Add streaming and measure peak memory on large inputs.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 
-### Optimize native execution and retire the Xee dependency
+### Optimize and verify native execution
 
 - [ ] Add logical and physical plans, predicate pushdown and index selection. Compare optimized results with scans.
 - [x] Add [lazy sequences](docs/query-engine.md#lazy-sequences) and a pull iterator for typed results.
@@ -123,9 +122,9 @@ for differential testing.
 - [x] Stream aggregates and general comparisons over computed sequences.
 - [x] Avoid caching provably single-use bindings and [benchmark throughput and peak memory](docs/benchmarks.md#streaming-query-execution).
 - [ ] Introduce compiled plan caching. Add CLI commands to explain plans and profile execution.
-- [ ] Benchmark cold and reused queries, allocations and peak memory against Xee.
-- [x] Remove automatic Xee fallback from the XPath string API and CLI.
-- [x] Replace `Document::xpath()` with an owned native snapshot. Keep Xee as a development dependency for tests and benchmarks.
+- [ ] Benchmark cold and reused queries, allocations and peak memory across workloads.
+- [x] Report native errors directly in the XPath string API and CLI.
+- [x] Replace `Document::xpath()` with an owned native snapshot. Use native evaluation throughout tests and benchmarks.
 - [ ] Verify conformance coverage against the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria).
 
 ## 6. Longer-term milestones

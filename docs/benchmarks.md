@@ -28,9 +28,9 @@ The harness checks record counts and query results outside the timer.
 - **Inline hit rate** counts inline values divided by all inline and external
   values. Structural nodes are excluded.
 - **Lookup** evaluates `/items/item[@id='5000']/@id` for the default size.
-  The ID tracks the midpoint when the size changes. Fresh Xee calls now
-  export XML and parse it into an Xee tree. Historical numbers below used
-  direct tree construction. Reused calls share one Xee tree. Both include expression compilation,
+  The ID tracks the midpoint when the size changes. The harness compares a
+  one-shot lookup, the first lookup in a new session and a repeated lookup
+  using populated indexes. Each includes expression parsing,
   execution, and string conversion. **Count** runs `count(/items/item)` in
   the reused session. Snapshot open time is excluded.
 
@@ -53,12 +53,8 @@ the independent snapshot copy made by `Document::xpath()`.
 | Native first indexed ID lookup | 766 µs | 1,015 µs |
 | Native reused ID lookup | 0.583 µs | 0.639 µs |
 | Native reused count | 44 µs | 42 µs |
-| Xee fresh ID lookup including export and parse | 55.535 ms | 83.777 ms |
-| Xee reused ID lookup | 12.567 ms | 17.329 ms |
-| Xee reused count | 4.507 ms | 4.838 ms |
 
-The fresh Xee setup changed, so its timings cannot be compared directly
-with the historical baseline. Storage size and inline rates stayed unchanged.
+Storage size and inline rates stayed unchanged.
 
 | Name lookup | Text scan / indexed (µs) | Attributes scan / indexed (µs) |
 | --- | ---: | ---: |
@@ -94,15 +90,11 @@ row count and machine when comparing changes.
 | Import time | 20.729 ms | 28.804 ms |
 | Import MiB/s | 123.59 | 40.62 |
 | Import nodes/s | 1,447,344 | 3,124,649 |
-| Xee fresh lookup | 19.186 ms | 38.392 ms |
-| Xee reused lookup | 12.657 ms | 17.520 ms |
-| Xee reused count | 4.529 ms | 4.995 ms |
 
 The attribute fixture produces three times as many records from less than
 half the input bytes. This explains why its throughput ranks higher in
 nodes/s and lower in MiB/s. Its snapshot averages just over 32 bytes per
-node because only timestamps spill into the blob store. Reusing the Xee
-tree reduced median lookup latency by 34% for text and 54% for attributes.
+node because only timestamps spill into the blob store.
 
 ## Name index versus sequential scans
 
@@ -131,24 +123,16 @@ lookups covered the build cost. For the zero-match case, `item` exists
 only as an element. A name absent from the dictionary altogether lets
 both implementations return immediately.
 
-## Native XPath versus Xee before attribute value indexing
+## Native XPath before attribute value indexing
 
-Same-run medians in milliseconds for 10,000 items per fixture. The lookup
-is `/items/item[@id='5000']/@id` and the count is `count(/items/item)`.
-Fresh native calls include building the index. Reused sessions retain
-the index or Xee tree. Both paths check the returned values.
+These historical medians use 10,000 items per fixture. The name index
+identified candidate elements, then the evaluator checked each candidate's
+attributes individually. Fresh calls include index construction.
 
-| Fixture | Query | Native (ms) | Xee (ms) |
-| --- | --- | ---: | ---: |
-| Text | Xee fresh lookup | 0.312 | 18.573 |
-| Text | Xee reused lookup | 0.233 | 12.542 |
-| Text | Xee reused count | 0.033 | 4.667 |
-| Attributes | Xee fresh lookup | 0.816 | 37.493 |
-| Attributes | Xee reused lookup | 0.338 | 16.989 |
-| Attributes | Xee reused count | 0.043 | 4.819 |
-
-This baseline used the name index to find candidate elements and checked
-their attributes individually.
+| Fixture | Fresh lookup (ms) | Reused lookup (ms) | Reused count (ms) |
+| --- | ---: | ---: | ---: |
+| Text | 0.312 | 0.233 | 0.033 |
+| Attributes | 0.816 | 0.338 | 0.043 |
 
 ## Attribute value index
 

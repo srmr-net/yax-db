@@ -19,18 +19,8 @@ fn books_import() {
 
 #[test]
 fn query_reference_document() {
-    use xee_xpath::{Documents, Queries, Query};
-
-    let mut documents = Documents::new();
-    let uri = "urn:yax:books".try_into().unwrap();
-    let doc = documents.add_string(uri, XML).unwrap();
-    let queries = Queries::default();
-    let query = queries
-        .one("string(/books/book/text())", |_, item| {
-            Ok(item.try_into_value::<String>()?)
-        })
-        .unwrap();
-    assert_eq!(query.execute(&mut documents, doc).unwrap(), "Rust");
+    let doc = Document::from_xml(XML).unwrap();
+    assert_eq!(doc.query("string(/books/book/text())").unwrap(), ["Rust"]);
 }
 
 #[test]

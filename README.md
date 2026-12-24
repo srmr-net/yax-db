@@ -312,8 +312,6 @@ and evaluation errors. The CLI prints the diagnostic and exits unsuccessfully.
 Use `doc.xpath()?` for an owned native snapshot that can outlive the document.
 It copies records, dictionaries and blobs, including memory-mapped data.
 Use `doc.queries()` to borrow the document and reuse indexes across calls.
-The Xee-specific `QueryError` variants `Tree`, `Document` and `XPath` have
-been removed. Match `QueryError::Native` for query failures.
 
 ## Try the record API
 

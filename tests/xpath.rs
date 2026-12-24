@@ -1,6 +1,3 @@
-#[path = "support/xee.rs"]
-mod xee;
-use xee_xpath::{Documents, Queries, Query};
 use yax_db::{Document, DocumentBuilder, Name};
 
 #[test]
@@ -10,28 +7,30 @@ fn query_imported_books() {
 }
 
 #[test]
-fn compare_with_xee_source_tree() {
+fn owned_snapshot_preserves_mixed_content_and_document_order() {
     let xml = r#"<?style data?><books><!--note--><book id="7">Rust &amp; <b>XML</b>!</book><book id="8">An external value café</book><book id="9"/></books>"#;
     let mut stored = Document::from_xml(xml).unwrap().xpath().unwrap();
-    let mut reference = Documents::new();
-    let handle = reference.add_string_without_uri(xml).unwrap();
-    let queries = Queries::default();
-    for expr in [
-        "/books/book/text()",
-        "/books/book",
-        "//@id",
-        "/books/book[@id='8']/text()",
-        "count(//book)",
-        "/processing-instruction()",
-        "//comment()",
-        "//missing",
-        "(/books/book[2]/@id, true(), 42)",
-        "//b/parent::book/@id",
+    for (expr, expected) in [
+        (
+            "/books/book/text()",
+            vec!["Rust & ", "!", "An external value café"],
+        ),
+        (
+            "/books/book",
+            vec!["Rust & XML!", "An external value café", ""],
+        ),
+        ("//@id", vec!["7", "8", "9"]),
+        (
+            "/books/book[@id='8']/text()",
+            vec!["An external value café"],
+        ),
+        ("count(//book)", vec!["3"]),
+        ("/processing-instruction()", vec!["data"]),
+        ("//comment()", vec!["note"]),
+        ("//missing", vec![]),
+        ("(/books/book[2]/@id, true(), 42)", vec!["8", "true", "42"]),
+        ("//b/parent::book/@id", vec!["7"]),
     ] {
-        let q = queries
-            .many(expr, |docs, item| Ok(item.string_value(docs.xot())?))
-            .unwrap();
-        let expected = q.execute(&mut reference, handle).unwrap();
         assert_eq!(stored.query(expr).unwrap(), expected, "{expr}");
     }
     assert!(stored.query("//*[").is_err());
@@ -76,17 +75,13 @@ fn no_source_xml_required() {
 }
 
 #[test]
-fn adjacent_builder_text_matches_xee() {
+fn adjacent_builder_text_is_one_xpath_node() {
     let mut b = DocumentBuilder::default();
     b.start_element(Name::unqualified("r")).unwrap();
     b.text("one").unwrap();
     b.text("two").unwrap();
     b.end_element().unwrap();
     let doc = b.finish().unwrap();
-    for expr in ["/r/text()", "count(/r/text())"] {
-        assert_eq!(
-            doc.query(expr).unwrap(),
-            xee::Reference::new(&doc).query(expr).unwrap()
-        );
-    }
+    assert_eq!(doc.query("/r/text()").unwrap(), ["onetwo"]);
+    assert_eq!(doc.query("count(/r/text())").unwrap(), ["1"]);
 }

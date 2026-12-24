@@ -1,5 +1,3 @@
-#[path = "support/xee.rs"]
-mod xee;
 use yax_db::{
     Document,
     query::{
@@ -8,26 +6,27 @@ use yax_db::{
 };
 
 #[test]
-fn shared_subset_matches_xee() {
+fn shared_subset_preserves_sequence_values() {
     let doc = Document::from_xml("<r><a id='1'>a<a id='2'>b</a>c</a><a id='3'/></r>").unwrap();
-    let mut xee = xee::Reference::new(&doc);
-    for source in [
-        "/",
-        "/r",
-        "//a",
-        "//a//a",
-        "//@id",
-        "//a//@id",
-        "count(//a)",
-        "string(/r)",
-        "data(//a/@id)",
-        "boolean(//missing)",
-        "exists(//a)",
-        "empty(())",
-        "(1, (2, 3), (), 'a''b')",
-        "let $n := //a return ($n, count($n))",
+    for (source, expected) in [
+        ("/", vec!["abc"]),
+        ("/r", vec!["abc"]),
+        ("//a", vec!["abc", "b", ""]),
+        ("//a//a", vec!["b"]),
+        ("//@id", vec!["1", "2", "3"]),
+        ("//a//@id", vec!["1", "2", "3"]),
+        ("count(//a)", vec!["3"]),
+        ("string(/r)", vec!["abc"]),
+        ("data(//a/@id)", vec!["1", "2", "3"]),
+        ("boolean(//missing)", vec!["false"]),
+        ("exists(//a)", vec!["true"]),
+        ("empty(())", vec!["true"]),
+        ("(1, (2, 3), (), 'a''b')", vec!["1", "2", "3", "a'b"]),
+        (
+            "let $n := //a return ($n, count($n))",
+            vec!["abc", "b", "", "3"],
+        ),
     ] {
-        let expected = xee.query(source).unwrap();
         for query in [Query::xpath(source), Query::xquery(source)] {
             let result = query
                 .unwrap()

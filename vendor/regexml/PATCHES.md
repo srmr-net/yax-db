@@ -4,7 +4,7 @@ This directory contains the Rust library sources and README from
 [regexml 0.2.2](https://github.com/Paligo/regexml/tree/2d113d8efe426810e076e15e1376bcc1637c9707/regexml),
 distributed here under the [Apache License 2.0](LICENSE-APACHE).
 The package manifest omits upstream development dependencies. The root
-Cargo patch applies to both the native engine and Xee.
+Cargo patch supplies the native query engine with this version.
 
 - `src/op_eol.rs` excludes the position after a trailing LF in multiline
   mode while retaining matches immediately before LF.

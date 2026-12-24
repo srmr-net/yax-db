@@ -1,5 +1,3 @@
-#[path = "../tests/support/xee.rs"]
-mod xee;
 use std::{env, fmt::Write, fs, hint::black_box, time::Instant};
 use yax_db::{Document, NameKind, Value};
 
@@ -176,25 +174,12 @@ fn benchmark(workload: Workload, rows: usize) {
         "  ID lookup: one-shot {native_once:.3} ms, first indexed {first:.3} ms, reused {:.3} us",
         native * 1000.0
     );
-    let once = median_ms(
-        || xee::Reference::new(&doc).query(black_box(&lookup)).unwrap(),
-        check,
-    );
-    let mut xp = xee::Reference::new(&doc);
-    let reused = median_ms(|| xp.query(black_box(&lookup)).unwrap(), check);
     let count = rows.to_string();
     let native_count = median_ms(
         || session.query(black_box("count(/items/item)")).unwrap(),
         |result| assert_eq!(result.as_slice(), std::slice::from_ref(&count)),
     );
     println!("  native count (reused) {native_count:.3} ms");
-    let scan = median_ms(
-        || xp.query(black_box("count(/items/item)")).unwrap(),
-        |result| assert_eq!(result.as_slice(), std::slice::from_ref(&count)),
-    );
-    println!(
-        "  Xee lookup (fresh) {once:.3} ms, lookup (reused) {reused:.3} ms, count (reused) {scan:.3} ms"
-    );
 }
 
 fn main() {

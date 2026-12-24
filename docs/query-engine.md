@@ -1,7 +1,7 @@
 # A shared native XPath and XQuery engine
 
 **Incremental implementation.** Build one engine with XPath 3.1 and XQuery 3.1
-entry points. Xee is a development dependency for comparisons. Track implementation progress in the [roadmap](../TODO.md).
+entry points. Track implementation progress in the [roadmap](../TODO.md).
 
 ## Current typed subset
 
@@ -238,7 +238,7 @@ returns a callable native function or the empty sequence. Use `xs:QName`
 to resolve a prefix in the static context, or `fn:QName` to supply the
 namespace URI explicitly. The returned function captures the lookup
 context, including the focus for `position#0` and `last#0`. Lookup uses
-the same registry as named references and never delegates to Xee.
+the same registry as named references.
 
 ```xpath
 let $upper := function-lookup(xs:QName('fn:upper-case'), 1)
@@ -818,16 +818,14 @@ XPath and XQuery can share expression evaluation, types, functions and
 optimization. XQuery adds constructs such as XML constructors, full FLWOR
 expressions, function declarations and modules.
 
-The [10,000-item benchmarks](benchmarks.md#native-xpath-versus-xee-before-attribute-value-indexing)
-show where this helps. Before attribute-value indexing, a fresh lookup on
-the text fixture took 0.312 ms natively and 18.573 ms through Xee.
-Reused counts took 0.033 ms and 4.667 ms respectively. These measurements
+The [10,000-item benchmarks](benchmarks.md#attribute-value-index) show
+how repeated lookups benefit from index reuse. These measurements
 cover specialized plans. Benchmark general expressions and peak memory
 separately before projecting gains to other workloads.
 
 ## Costs and correctness risks
 
-The [test-only Xee adapter](../tests/support/xee.rs) provides an independent comparison for shared expressions.
+The [QT catalogs](qt-conformance.md) provide independent expected results.
 Owning evaluation means taking responsibility for parsing, diagnostics,
 type conversions, numeric precision, Unicode, collations, date arithmetic
 and the standard function library. Building those features competes with
@@ -919,10 +917,9 @@ context, such as namespace bindings, in cache keys.
 3. Expand support for library annotations and schema imports. Keep
    updates separate from read evaluation. Translate supported updates
    into [atomic edit batches](transaction-design.md) after validation.
-4. Compare native and Xee behavior on their shared subset. Use conformance
-   expectations to resolve disagreements. Compare optimized and scan plans
+4. Check XPath and XQuery against catalog expectations. Compare optimized and scan plans
    for result types, order, identity and errors. Measure cold and reused
    queries, allocations and peak memory.
-5. Keep Xee out of production builds and test the owned `XPath` API
+5. Test the owned `XPath` API
    alongside borrowed sessions.
    Document conformance gaps and verify performance and API compatibility.

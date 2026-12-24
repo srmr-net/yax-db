@@ -288,18 +288,30 @@ impl<'a> Plan<'a> {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/xee.rs"]
-mod xee;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
+    fn scan(doc: &Document, expr: &str, bindings: &[(&str, &str)]) -> Vec<String> {
+        let mut context = StaticContext::default();
+        for &(prefix, uri) in bindings {
+            context.namespace(prefix, uri);
+        }
+        let mut focus = DynamicContext::document(doc);
+        focus.use_indexes(false);
+        context
+            .compile(Language::XPath, expr)
+            .unwrap()
+            .evaluate(&focus)
+            .unwrap()
+            .iter()
+            .map(Item::string_value)
+            .collect()
+    }
+
     #[test]
-    fn specialized_plans_match_explicit_xee_queries() {
+    fn specialized_plans_match_scan_evaluation() {
         let doc=Document::from_xml(r#"<r id="0"><a id="1">before<a id="2">inner</a>after<b><a id="3">long external text</a></b></a><a id="4"/><!--ignored--></r>"#).unwrap();
         let mut queries = doc.queries();
-        let mut xee = xee::Reference::new(&doc);
         for expr in [
             "/r",
             "//a",
@@ -321,7 +333,7 @@ mod tests {
         ] {
             assert_eq!(
                 queries.query(expr).unwrap(),
-                xee.query(expr).unwrap(),
+                scan(&doc, expr, &[]),
                 "{expr}"
             );
             assert!(Plan::parse(expr, &[]).is_some(), "{expr}");
@@ -334,7 +346,6 @@ mod tests {
             Document::from_xml(r#"<r xmlns="u" xmlns:p="v"><p:a p:id="7" id="8"/><a id="9"/></r>"#)
                 .unwrap();
         let mut queries = doc.queries();
-        let mut xee = xee::Reference::new(&doc);
         for uri in ["v", "u"] {
             let bindings = [("", "u"), ("q", uri)];
             for expr in [
@@ -345,7 +356,7 @@ mod tests {
             ] {
                 assert_eq!(
                     queries.query_with_namespaces(expr, &bindings).unwrap(),
-                    xee.query_with_namespaces(expr, &bindings).unwrap(),
+                    scan(&doc, expr, &bindings),
                     "{expr}"
                 );
                 assert!(Plan::parse(expr, &bindings).is_some(), "{expr}");

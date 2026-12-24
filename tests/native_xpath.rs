@@ -1,5 +1,3 @@
-#[path = "support/xee.rs"]
-mod xee;
 use yax_db::{
     Document,
     query::{DynamicContext, Item, Language, Query, StaticContext},
@@ -7,13 +5,12 @@ use yax_db::{
 
 const XML: &str = r#"<r><g><a k="x" n="1">A</a><a k="y" n="2">B</a><a k="x" n="3">C</a></g><g><a k="x" n="4">D</a></g><!--ok--><?p data?></r>"#;
 
-fn compare(expressions: &[&str]) {
+fn compare(expressions: &[(&str, &[&str])]) {
     let doc = Document::from_xml(XML).unwrap();
-    let mut xee = xee::Reference::new(&doc);
     let indexed = DynamicContext::document(&doc);
     let mut scan = DynamicContext::document(&doc);
     scan.use_indexes(false);
-    for source in expressions {
+    for &(source, expected) in expressions {
         let query = Query::xpath(source).unwrap_or_else(|e| panic!("{source}: {e}"));
         let items = query
             .evaluate(&indexed)
@@ -25,9 +22,6 @@ fn compare(expressions: &[&str]) {
             "{source}"
         );
         let actual: Vec<_> = items.iter().map(Item::string_value).collect();
-        let expected = xee
-            .query(source)
-            .unwrap_or_else(|e| panic!("{source}: {e}"));
         assert_eq!(actual, expected, "{source}");
     }
 }
@@ -35,69 +29,78 @@ fn compare(expressions: &[&str]) {
 #[test]
 fn axes_and_proximity() {
     compare(&[
-        "/child::r/descendant::a/attribute::n",
-        "//a[1]",
-        "(//a)[1]",
-        "//a[last()]",
-        "//a[position() mod 2 = 1]",
-        "//a[@k='x'][last()]",
-        "//a[@k='x']/text()",
-        "//a[2]/preceding-sibling::*[1]",
-        "//a[3]/preceding-sibling::a[1]",
-        "(//a[3]/preceding-sibling::a)[1]",
-        "//a[1]/following-sibling::a[1]",
-        "//a[@n='3']/ancestor::*[1]",
-        "//a/ancestor-or-self::element()",
-        "//a[2]/preceding::a[1]",
-        "//a[@n='2']/following::a[1]",
-        "//@n/parent::a",
-        "//a/../self::g",
-        "//g/descendant-or-self::*",
-        "/r/node()",
-        "//comment()",
-        "//processing-instruction()",
-        "//a/@*",
-        "/r/g/a[text()='B']",
-        "/r/*[a[@n > 2]]",
-        "//a[not(@k = 'y')]",
-        "//a[@n >= 2 and @n < 4]",
-        "//a[.='A' or .='D']",
-        "(//g)[1]/a[last()-1]",
-        "let $g := //g return $g/a[1]",
-        "//a/ancestor::document-node()",
+        (
+            "/child::r/descendant::a/attribute::n",
+            &["1", "2", "3", "4"],
+        ),
+        ("//a[1]", &["A", "D"]),
+        ("(//a)[1]", &["A"]),
+        ("//a[last()]", &["C", "D"]),
+        ("//a[position() mod 2 = 1]", &["A", "C", "D"]),
+        ("//a[@k='x'][last()]", &["C", "D"]),
+        ("//a[@k='x']/text()", &["A", "C", "D"]),
+        ("//a[2]/preceding-sibling::*[1]", &["A"]),
+        ("//a[3]/preceding-sibling::a[1]", &["B"]),
+        ("(//a[3]/preceding-sibling::a)[1]", &["A"]),
+        ("//a[1]/following-sibling::a[1]", &["B"]),
+        ("//a[@n='3']/ancestor::*[1]", &["ABC"]),
+        (
+            "//a/ancestor-or-self::element()",
+            &["ABCD", "ABC", "A", "B", "C", "D", "D"],
+        ),
+        ("//a[2]/preceding::a[1]", &["A"]),
+        ("//a[@n='2']/following::a[1]", &["C"]),
+        ("//@n/parent::a", &["A", "B", "C", "D"]),
+        ("//a/../self::g", &["ABC", "D"]),
+        (
+            "//g/descendant-or-self::*",
+            &["ABC", "A", "B", "C", "D", "D"],
+        ),
+        ("/r/node()", &["ABC", "D", "ok", "data"]),
+        ("//comment()", &["ok"]),
+        ("//processing-instruction()", &["data"]),
+        ("//a/@*", &["x", "1", "y", "2", "x", "3", "x", "4"]),
+        ("/r/g/a[text()='B']", &["B"]),
+        ("/r/*[a[@n > 2]]", &["ABC", "D"]),
+        ("//a[not(@k = 'y')]", &["A", "C", "D"]),
+        ("//a[@n >= 2 and @n < 4]", &["B", "C"]),
+        ("//a[.='A' or .='D']", &["A", "D"]),
+        ("(//g)[1]/a[last()-1]", &["B"]),
+        ("let $g := //g return $g/a[1]", &["A", "D"]),
+        ("//a/ancestor::document-node()", &["ABCD"]),
     ]);
 }
 
 #[test]
 fn operators_and_precedence() {
     compare(&[
-        "1 + 2 * 3",
-        "10 - 2 - 3",
-        "-(1 + 2)",
-        "-5 idiv 2",
-        "-5 mod 2",
-        "5 div 2",
-        "1.5 + 2.5",
-        "1 to 2 + 2",
-        "(1 to 5)[position() > 2]",
-        "'a' || 'b'",
-        "true() or false() and false()",
-        "(1,2) = 2",
-        "(1,2) != 2",
-        "() eq 3",
-        "3 ge 3",
-        "4 lt 2",
-        "2 ne 3",
-        "3 le 4",
-        "(//a)[1] is (//a)[1]",
-        "(//a)[1] << (//a)[2]",
-        "(//a)[2] >> (//a)[1]",
-        "//a[1] | //a[2]",
-        "//a except //a[1]",
-        "//a intersect //a[@k='x']",
-        "count(//a[@k='x']) + 1",
-        "//a[@n = (1,3)]",
-        "//a[@n + 1 = 3]",
+        ("1 + 2 * 3", &["7"]),
+        ("10 - 2 - 3", &["5"]),
+        ("-(1 + 2)", &["-3"]),
+        ("-5 idiv 2", &["-2"]),
+        ("-5 mod 2", &["-1"]),
+        ("5 div 2", &["2.5"]),
+        ("1.5 + 2.5", &["4"]),
+        ("1 to 2 + 2", &["1", "2", "3", "4"]),
+        ("(1 to 5)[position() > 2]", &["3", "4", "5"]),
+        ("'a' || 'b'", &["ab"]),
+        ("true() or false() and false()", &["true"]),
+        ("(1,2) = 2", &["true"]),
+        ("(1,2) != 2", &["true"]),
+        ("() eq 3", &[]),
+        ("3 ge 3", &["true"]),
+        ("4 lt 2", &["false"]),
+        ("2 ne 3", &["true"]),
+        ("3 le 4", &["true"]),
+        ("(//a)[1] is (//a)[1]", &["true"]),
+        ("(//a)[1] << (//a)[2]", &["true"]),
+        ("(//a)[2] >> (//a)[1]", &["true"]),
+        ("//a[1] | //a[2]", &["A", "B", "D"]),
+        ("//a except //a[1]", &["B", "C"]),
+        ("//a intersect //a[@k='x']", &["A", "C", "D"]),
+        ("count(//a[@k='x']) + 1", &["4"]),
+        ("//a[@n = (1,3)]", &["A", "C"]),
+        ("//a[@n + 1 = 3]", &["B"]),
     ]);
 }
 

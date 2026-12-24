@@ -23,7 +23,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   exercise native execution. The XPath string API and `query` command try specialized plans,
   then the shared engine. Both report native errors directly. `Document::xpath()`
   owns a detached native copy. Use `Document::queries()` for borrowed,
-  indexed sessions. Only differential tests and benchmarks depend on Xee.
+  indexed sessions. Tests compare specialized plans with scan-only evaluation.
 - **Streaming.** Use `Query::evaluate_iter` to pull items on demand.
   [Lazy bindings](query-engine.md#lazy-sequences) capture lexical scope and
   focus. Readers share values and terminal errors. The engine skips caching
