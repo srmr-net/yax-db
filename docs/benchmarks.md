@@ -34,6 +34,49 @@ The harness checks record counts and query results outside the timer.
   execution, and string conversion. **Count** runs `count(/items/item)` in
   the reused session. Snapshot open time is excluded.
 
+## Native XPath checkpoint at `108afe0`
+
+These release measurements use the default 10,000-item fixtures on an
+Intel Core i3-8100 with Rust 1.100.1. The conformance jobs finished before
+timing began. Native session timings use `Document::queries()`. They exclude
+the independent snapshot copy made by `Document::xpath()`.
+
+| Metric | Text-heavy | Attribute-heavy |
+| --- | ---: | ---: |
+| Import time | 20.456 ms | 29.126 ms |
+| Import throughput | 125.24 MiB/s | 40.17 MiB/s |
+| Nodes per second | 1,466,682 | 3,090,144 |
+| Snapshot bytes/node | 103.00 | 34.22 |
+| Inline hit rate | 62.50% | 87.50% |
+| Name index build | 62.76 µs | 260.10 µs |
+| Native one-shot ID lookup | 201 µs | 401 µs |
+| Native first indexed ID lookup | 766 µs | 1,015 µs |
+| Native reused ID lookup | 0.583 µs | 0.639 µs |
+| Native reused count | 44 µs | 42 µs |
+| Xee fresh ID lookup including export and parse | 55.535 ms | 83.777 ms |
+| Xee reused ID lookup | 12.567 ms | 17.329 ms |
+| Xee reused count | 4.507 ms | 4.838 ms |
+
+The fresh Xee setup changed, so its timings cannot be compared directly
+with the historical baseline. Storage size and inline rates stayed unchanged.
+
+| Name lookup | Text scan / indexed (µs) | Attributes scan / indexed (µs) |
+| --- | ---: | ---: |
+| Element `item` | 96.411 / 2.237 | 382.504 / 2.320 |
+| Attribute `id` | 95.971 / 2.314 | 499.408 / 2.347 |
+| Element `items` | 72.805 / 0.057 | 365.769 / 0.059 |
+| Attribute `item` | 83.903 / 0.047 | 455.720 / 0.048 |
+
+[Streaming](#streaming-query-execution) medians over three runs are in
+million input items per second / peak RSS in MiB.
+
+| Workload | 500k | 2M |
+| --- | ---: | ---: |
+| Direct sum | 2.73 / 7.78 | 2.74 / 7.72 |
+| Single-use binding | 2.73 / 7.81 | 2.74 / 7.85 |
+| Replayed binding | 2.19 / 34.52 | 2.18 / 114.56 |
+| Scalar comparison | 2.61 / 7.72 | 2.61 / 7.74 |
+
 ## Local baseline
 
 Optimized Cargo bench profile, Rust 1.100.1, Intel Core i3-8100 at 3.60 GHz.

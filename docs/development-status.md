@@ -120,14 +120,21 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 
 ## Streaming benchmark
 
-In the [release benchmark](benchmarks.md#streaming-query-execution), peak
-RSS for a single-use binding fell from 87.58 to 7.40 MiB at 500,000 items.
-At two million items the same query used 7.42 MiB, while reading the
-binding twice used 114.21 MiB. These are local medians over three runs.
+At `108afe0`, the [release benchmarks](benchmarks.md#native-xpath-checkpoint-at-108afe0)
+measured 7.81 MiB peak RSS for a single-use binding at 500,000 items and
+7.85 MiB at two million. Reading the binding twice used 114.56 MiB at
+two million. These are medians over three runs.
 
 ## Conformance checkpoint
 
-### XQuery 3.1 on QT3
+### XQuery 3.1 on QT3 and QT4
+
+The [full indexed runs](qt-conformance.md#xquery-31-checkpoint) passed
+26,961 of 31,549 QT3 cases and 27,630 of 33,108 QT4 cases. Each run
+had one timeout. QT4 scan-only execution recorded one additional pass
+on a case with variable item order in both modes.
+
+### Focused QT3 XQuery results
 
 Six focused QT3 XQuery 3.1 sets (`prod-DirAttributeList`, `prod-DirectConstructor`,
 `prod-DirElemConstructor`, `prod-DirElemContent` and its `.namespace` and
@@ -178,7 +185,7 @@ support. The static typing set requires the optional static typing feature.
 The ordering skips cover 62 cases using a strictly validated source
 and four requiring schema imports.
 The runner skipped `group-015` because its permutation assertion includes
-an `xs:QName` literal. The local function in `group-020` now passes. A full XQuery baseline remains pending.
+an `xs:QName` literal. The local function in `group-020` now passes.
 
 ### XPath 3.1 on QT3 and QT4
 
@@ -187,22 +194,23 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 20,427 (90.87%) | 106 | 1,927 | 14 | 6 |
-| QT4 | 23,232 | 20,939 (90.13%) | 110 | 2,162 | 14 | 7 |
+| QT3 | 22,480 | 20,454 (90.99%) | 91 | 1,918 | 14 | 3 |
+| QT4 | 23,232 | 20,966 (90.25%) | 95 | 2,153 | 14 | 4 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
 of 100 billion integers. The [runner guide](qt-conformance.md#current-state)
 records earlier milestones for functions, collections and XML assertions.
 
-Five mismatches occur in both catalogs. They are `K-ErrorFunc-4a`,
-`CastableAs664`, `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
-`K-FunctionCallExpr-8`. QT3 also reports `format-date-011`. QT4 also reports
+Both catalogs gained 27 passes at `108afe0` compared with `537a5d2`,
+including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
+`K-FunctionCallExpr-8`. Two mismatches remain in both catalogs,
+`K-ErrorFunc-4a` and `CastableAs664`. QT3 also reports `format-date-011`. QT4 also reports
 `analyzeString-041` and `predicate-530`. Check the pinned expectations
 before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 19,109 with no lost passes. A green
+1,318 passes. The checkpoint gained 19,136 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -211,7 +219,8 @@ categories and suite revisions.
 ## Immediate next steps
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
-2. Establish a full XQuery 3.1 baseline separately from the XPath checkpoint.
+2. Investigate variable XQuery result order in `app-FunctxFunctx` and
+   `fold-left-009` and the `same-key-023` timeout before freezing a baseline.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large

@@ -14,16 +14,48 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,427 | 20,939 |
-| Compilation rejected | 106 | 110 |
-| Unverified or skipped | 1,927 | 2,162 |
+| Passed | 20,454 | 20,966 |
+| Compilation rejected | 91 | 95 |
+| Unverified or skipped | 1,918 | 2,153 |
 | Unsupported during evaluation | 14 | 14 |
-| Explicit mismatches | 6 | 7 |
-| Passes / in scope | 90.87% | 90.13% |
+| Explicit mismatches | 3 | 4 |
+| Passes / in scope | 90.99% | 90.25% |
+
+At `108afe0`, each XPath catalog gained 27 passes over the reports from
+`537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
+now pass in each suite. No passes were lost. Indexed and scan-only outcomes
+and diagnostics matched for every case. The tracked QT3 baseline remains
+unchanged.
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
 establish W3C conformance. Both suites overlap, so keep their counts separate.
+
+### XQuery 3.1 checkpoint
+
+The full catalogs ran at `108afe0` with the XQuery 3.1 profile. Each row
+includes the timeout in the denominator. No panics were recorded.
+
+| Catalog and mode | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches | Timed out |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| QT3 indexed and scan, each | 31,549 | 26,961 (85.46%) | 770 | 3,660 | 21 | 136 | 1 |
+| QT4 indexed | 33,108 | 27,630 (83.45%) | 780 | 4,533 | 21 | 143 | 1 |
+| QT4 scan | 33,108 | 27,631 (83.46%) | 780 | 4,533 | 21 | 142 | 1 |
+
+A temporary runner isolated `op-same-key/same-key-023` in a subprocess
+with a 60-second limit. It timed out in all four runs. The standard runner
+has no such limit. This case builds 421,875 string keys and tests map
+lookup, removal and replacement for every key.
+
+QT3 statuses agreed throughout. The only QT4 status difference was
+`app-FunctxFunctx/functx-functx-get-matches-1`. It passed 12 of 12 times
+in isolation in each mode. Across eight repeats of the whole set, it passed
+five times indexed and twice scan-only. Both modes produced variable
+result order. The diagnostics for `functx-functx-get-matches-2` and
+`fold-left-009` also showed different item orders in both catalogs.
+Treat these counts as a checkpoint until ordering is reproducible.
+
+### XPath progress
 
 The first QT3 run passed 1,299 cases. Restricting text merging to siblings
 raised the initial baseline to 1,318. Standard error checks and schema
