@@ -43,8 +43,8 @@ return `Rust` for `/books/book/text()` in an integration test.
 
 ## 5. Build a shared native XPath 3.1 and XQuery 3.1 engine
 
-Follow the [query engine design](docs/query-engine.md). Keep Xee as a
-fallback for unsupported standalone XPath expressions during migration.
+Follow the [query engine design](docs/query-engine.md). Use Xee explicitly
+for differential testing.
 
 ### Shared foundations
 
@@ -115,7 +115,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`. Add streaming and measure peak memory on large inputs.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 
-### Optimize and retire the runtime fallback
+### Optimize native execution and retire the Xee dependency
 
 - [ ] Add logical and physical plans, predicate pushdown and index selection. Compare optimized results with scans.
 - [x] Add [lazy sequences](docs/query-engine.md#lazy-sequences) and a pull iterator for typed results.
@@ -124,6 +124,7 @@ fallback for unsupported standalone XPath expressions during migration.
 - [x] Avoid caching provably single-use bindings and [benchmark throughput and peak memory](docs/benchmarks.md#streaming-query-execution).
 - [ ] Introduce compiled plan caching. Add CLI commands to explain plans and profile execution.
 - [ ] Benchmark cold and reused queries, allocations and peak memory against Xee.
+- [x] Remove automatic Xee fallback from the XPath string API and CLI.
 - [ ] Verify public API compatibility and conformance coverage without fallback. Move Xee to test-only use once the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria) are met.
 
 ## 6. Longer-term milestones

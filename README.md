@@ -232,7 +232,7 @@ Use `Document::open_mapped` for immutable snapshots. It returns a regular
 `Document` with file-backed records and blob bytes. Opening still scans the
 whole snapshot for validation and allocates the name and prefix dictionaries.
 The reader also verifies SHA-256 and builds an in-memory ID-to-PRE map.
-Only XPath expressions outside the native subset require a separate Xee tree.
+Native XPath queries run directly on the snapshot.
 
 ```rust,no_run
 use yax_db::Document;
@@ -307,10 +307,10 @@ axes, predicates, arithmetic, comparisons and node sets. For example,
 one book in document order. `//book[@id='7']/preceding-sibling::book[1]`
 finds the closest earlier book sibling of each matching book.
 
-If native evaluation cannot complete, the string API sends the original
-expression to Xee. The session builds its Xee tree on first use.
-Call `doc.xpath()?` to explicitly use Xee for all expressions. Xee uses
-the stored namespace declarations and expanded names.
+The string API returns `QueryError::Native` for unsupported expressions
+and evaluation errors. The CLI prints the diagnostic and exits unsuccessfully.
+To use Xee explicitly, call `doc.xpath()?`. This builds a separate tree
+from the stored namespace declarations and expanded names.
 
 ## Try the record API
 
@@ -383,8 +383,8 @@ See [lazy sequences](docs/query-engine.md#lazy-sequences) for operations
 that still buffer their inputs.
 
 The [typed subset](docs/query-engine.md#current-typed-subset) reports an
-error for unsupported syntax. Use `Document::query` or the CLI for string
-results with the existing Xee fallback.
+error for unsupported syntax. Use `Document::query` or the CLI for native
+string results.
 
 Named [function items](docs/query-engine.md#named-function-items) can be
 passed between queries. For example, `let $f := upper-case#1 return $f('xml')`
@@ -411,8 +411,6 @@ assert_eq!(error.code, ErrorCode::FORG0001);
 ```
 
 See [constructor support and limits](docs/query-engine.md#xml-schema-constructors).
-When both native and fallback evaluation fail, the string API preserves
-standard native errors in `QueryError::Native`.
 
 ## Experimental batch edits
 

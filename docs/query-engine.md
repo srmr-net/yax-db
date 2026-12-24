@@ -1,8 +1,7 @@
 # A shared native XPath and XQuery engine
 
 **Incremental implementation.** Build one engine with XPath 3.1 and XQuery 3.1
-entry points. Keep Xee available for unsupported XPath queries during the
-transition. Track implementation progress in the [roadmap](../TODO.md).
+entry points. Xee remains available through the explicit `Document::xpath()` API. Track implementation progress in the [roadmap](../TODO.md).
 
 ## Current typed subset
 
@@ -768,9 +767,8 @@ such as `//a[1]` retains the separate child lists for each parent.
 Call `context.use_indexes(false)` to compare typed results against traversal.
 
 The string API first tries specialized plans, then the shared evaluator.
-It delegates the entire original expression to Xee if native evaluation
-fails. The typed API returns a diagnostic instead of inferring types from
-Xee strings.
+Compilation and evaluation errors return directly as `QueryError::Native`,
+including `Unsupported`. Reusable sessions retain their indexes after errors.
 
 ### Verification
 
@@ -797,11 +795,10 @@ adapter only and provides no W3C conformance score.
 ## Why own the evaluator?
 
 [The specialized fast path](../src/native.rs) recognizes common indexed
-queries. Expressions beyond both native paths go to [the Xee adapter](../src/xpath.rs),
-which builds a separate Xot tree from the snapshot. Reusing a session
-amortizes construction, but the tree still consumes memory. Both original
-query paths return strings, losing the distinction between a node, its
-string value and a typed atomic value.
+queries. Calling `Document::xpath()` explicitly invokes [the Xee adapter](../src/xpath.rs)
+and builds a separate Xot tree. Reusing that tree amortizes construction,
+but it still consumes memory. Use the typed API to distinguish nodes
+from strings and other atomic values.
 
 A native evaluator can navigate mapped 32-byte records using parent
 distances and contiguous subtree ranges. It can borrow stored strings,
@@ -819,7 +816,7 @@ separately before projecting gains to other workloads.
 
 ## Costs and correctness risks
 
-Keeping Xee gives us broader initial coverage and less maintenance.
+The explicit Xee adapter provides an independent comparison for shared expressions.
 Owning evaluation means taking responsibility for parsing, diagnostics,
 type conversions, numeric precision, Unicode, collations, date arithmetic
 and the standard function library. Building those features competes with
@@ -906,10 +903,8 @@ context, such as namespace bindings, in cache keys.
 
 1. Build the shared XDM, parser, contexts and typed API. Start a W3C QT3
    test harness and record supported features, failures and skips.
-2. Port the existing native paths and expand XPath coverage. Delegate an
-   unsupported standalone XPath expression to Xee as a whole. Avoid
-   passing stringified intermediate results between engines. Report
-   unsupported XQuery features explicitly.
+2. Expand native XPath coverage. Report unsupported XPath and XQuery
+   features explicitly and test diagnostics through the public APIs.
 3. Expand support for library annotations and schema imports. Keep
    updates separate from read evaluation. Translate supported updates
    into [atomic edit batches](transaction-design.md) after validation.
@@ -917,8 +912,6 @@ context, such as namespace bindings, in cache keys.
    expectations to resolve disagreements. Compare optimized and scan plans
    for result types, order, identity and errors. Measure cold and reused
    queries, allocations and peak memory.
-5. Retire the runtime fallback only after the supported public XPath surface
-   passes regression tests without it, conformance gaps are documented,
-   and performance has been reviewed. Account for the public `XPath` type
-   and Xee-specific error variants before changing dependencies. Keep Xee
-   available for differential tests while useful.
+5. Before moving Xee to development dependencies, review the public
+   `XPath` type, `Document::xpath()` and Xee-specific error variants.
+   Document conformance gaps and verify performance and API compatibility.

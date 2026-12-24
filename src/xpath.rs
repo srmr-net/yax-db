@@ -35,11 +35,6 @@ fn bind(xot: &mut Xot, element: Node, prefix: &str, uri: &str) {
 }
 
 impl Document {
-    /// Evaluate a single expression. For repeated queries use [Document::queries].
-    pub fn query(&self, expression: &str) -> Result<Vec<String>, QueryError> {
-        self.query_with_namespaces(expression, &[])
-    }
-
     /// Build Xee's tree directly from preorder records, without XML serialization.
     pub fn xpath(&self) -> Result<XPath, QueryError> {
         let mut documents = Documents::new();

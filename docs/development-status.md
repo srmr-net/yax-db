@@ -21,8 +21,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - **Queries.** XPath and XQuery share the [typed engine](query-engine.md)
   in `src/query/`. Use `Document::query_typed` or `Query::evaluate` to
   exercise native execution. The XPath string API and `query` command try specialized plans,
-  then the shared engine, then Xee. Keep Xee available for fallback and
-  differential testing. Never count fallback results as native passes.
+  then the shared engine. Both report native errors directly. Only explicit
+  `Document::xpath()` calls build an Xee tree. Differential tests and
+  benchmarks still use this API.
 - **Streaming.** Use `Query::evaluate_iter` to pull items on demand.
   [Lazy bindings](query-engine.md#lazy-sequences) capture lexical scope and
   focus. Readers share values and terminal errors. The engine skips caching
@@ -218,7 +219,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **279 tests with two ignored**.
+The latest serial workspace run passed **280 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

@@ -1,5 +1,5 @@
 //! Experimental shared XPath and XQuery subset. Unsupported expressions
-//! return diagnostics. Use [Document::query] for the string API with Xee fallback.
+//! return diagnostics. Use [Document::query] for native XPath string results.
 mod axes;
 mod collation;
 mod construct;

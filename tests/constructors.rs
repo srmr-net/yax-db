@@ -154,13 +154,25 @@ fn standard_codes_are_structured_and_located() {
 }
 
 #[test]
-fn string_api_retains_native_error_and_fallback() {
+fn string_api_preserves_native_diagnostics() {
     let doc = Document::from_xml("<r/>").unwrap();
     assert_eq!(doc.query("translate('ok', 'o', 'O')").unwrap(), ["Ok"]);
-    let yax_db::QueryError::Native(e) = doc.query("xs:int('bad')").unwrap_err() else {
-        panic!()
-    };
-    assert_eq!(e.code, FORG0001);
+    let mut session = doc.queries();
+    for (expr, code) in [
+        ("xs:int('bad')", FORG0001),
+        ("//*[", XPST0003),
+        ("fn:unimplemented-function()", Unsupported),
+    ] {
+        let expected = doc.query_typed(expr).unwrap_err();
+        assert_eq!(expected.code, code);
+        for result in [doc.query(expr), session.query(expr)] {
+            let Err(yax_db::QueryError::Native(error)) = result else {
+                panic!("expected native error for {expr}: {result:?}");
+            };
+            assert_eq!(error.phase, expected.phase);
+            assert_eq!(error.to_string(), expected.to_string());
+        }
+    }
 }
 
 #[test]

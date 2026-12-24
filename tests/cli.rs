@@ -94,6 +94,13 @@ fn stdin_and_failures() {
         .write_all(b"<books><book>Rust</book></books>")
         .unwrap();
     assert!(child.wait().unwrap().success());
+    let out = w
+        .cmd(&["query", "books.yax", "fn:unimplemented-function()"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Unsupported at 1:1"));
     let original = fs::read(w.0.join("books.yax")).unwrap();
     fs::write(w.0.join("bad.xml"), "<unfinished>").unwrap();
     for args in [
