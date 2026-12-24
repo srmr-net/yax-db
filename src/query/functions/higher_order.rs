@@ -54,7 +54,12 @@ pub(in crate::query) fn invoke<'a>(
             let Ok(n) = usize::try_from(integer(&args[1]).map_err(error)?) else {
                 return Ok(vec![]);
             };
-            if signatures::available(&q, n) != Some(true) {
+            if signatures::available(&q, n) != Some(true)
+                && !ctx
+                    .module
+                    .as_ref()
+                    .is_some_and(|m| m.query.declarations.functions.contains_key(&(q.clone(), n)))
+            {
                 return Ok(vec![]);
             }
             return Ok(vec![Item::Function(FunctionItem::new(

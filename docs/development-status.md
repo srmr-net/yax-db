@@ -61,6 +61,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   against its document node. `Query::evaluate_xml` buffers the complete
   result before writing XML. The [CLI tests](../tests/cli.rs) compare
   constructed output with Rust evaluation on an immutable memory map.
+- **[Declared functions](query-engine.md#declared-xquery-functions).** Resolve
+  expanded names and arities after parsing the prolog. Direct calls and
+  named references share the typed closure evaluator. Each evaluation gets
+  its own global bindings. Named calls allow 128 levels of nesting.
 - **Bindings.** [Chained `for` and `let` clauses](query-engine.md#chained-xquery-bindings)
   preserve lexical scope. `where` filters tuples. A [positional variable](query-engine.md#positional-variables-and-empty-inputs)
   starts at one for each input sequence and takes zero for the tuple
@@ -95,7 +99,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   to the shorter input.
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
-- XQuery still lacks local function declarations, module compilation,
+- XQuery still lacks library modules, imports,
   window and `count` clauses, and XQuery Update. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
@@ -128,24 +132,28 @@ All four modes passed both `nscons-031` through `nscons-034` and
 `Constr-cont-nsmode-1` through `Constr-cont-nsmode-4`. All 36 cases in
 `prod-CopyNamespacesDecl` and all 32 in `prod-EmptyOrderDecl` passed.
 
-The six FLWOR sets below had **434 passes and zero mismatches** at
-`8f3fdab`. One out-of-scope `prod-LetClause` case is excluded.
+All **155 in-scope `prod-FunctionDecl` cases passed**. The other function
+sets had no mismatches. `prod-FunctionCall` passed 53 of 127 in scope,
+`prod-NamedFunctionRef` passed 529 of 556 and `prod-InlineFunctionExpr`
+passed 28 of 36. The remaining cases were skipped or rejected.
+
+The six FLWOR sets gained 39 passes over `8f3fdab` with no mismatches.
+One out-of-scope `prod-LetClause` case is excluded.
 
 | QT3 set | In scope | Passed | Rejected | Skipped |
 | --- | ---: | ---: | ---: | ---: |
-| `prod-ForClause` | 189 | 137 | 26 | 26 |
-| `prod-LetClause` | 88 | 71 | 8 | 9 |
+| `prod-ForClause` | 189 | 166 | 1 | 22 |
+| `prod-LetClause` | 88 | 80 | 5 | 3 |
 | `prod-PositionalVar` | 34 | 34 | 0 | 0 |
 | `prod-AllowingEmpty` | 19 | 19 | 0 | 0 |
 | `prod-OrderByClause` | 205 | 139 | 0 | 66 |
-| `prod-GroupByClause` | 36 | 34 | 1 | 1 |
-| **Total** | **571** | **434** | **35** | **102** |
+| `prod-GroupByClause` | 36 | 35 | 0 | 1 |
+| **Total** | **571** | **473** | **6** | **92** |
 
 The ordering skips cover 62 cases using a strictly validated source
 and four requiring schema imports.
 The runner skipped `group-015` because its permutation assertion includes
-an `xs:QName` literal. The engine rejected the local function declaration
-in `group-020`. A full XQuery baseline remains pending.
+an `xs:QName` literal. The local function in `group-020` now passes. A full XQuery baseline remains pending.
 
 ### XPath 3.1 on QT3 and QT4
 
@@ -178,8 +186,8 @@ categories and suite revisions.
 ## Immediate next steps
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
-2. Add user-defined functions and revisit the rejected `group-020` and `prod-ForClause`
-   cases. Track XQuery conformance separately from the XPath checkpoint.
+2. Add FLWOR `count` clauses and windowing. Track XQuery conformance
+   separately from the XPath checkpoint.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large
@@ -187,7 +195,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **257 tests with two ignored**.
+The latest serial workspace run passed **263 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
@@ -201,14 +209,15 @@ Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test cli --test xquery_constructors --test xquery_flwor --test lazy_sequences --test standard_library
+cargo test --locked --test cli --test xquery_constructors --test xquery_flwor --test xquery_functions --test lazy_sequences --test standard_library
 cargo test --workspace --locked -- --test-threads=1
 cargo bench --locked -p yax-db --bench streaming
 cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 
 git submodule update --init tests/suites/qt3 tests/suites/qt4
-for set in ForClause LetClause PositionalVar AllowingEmpty OrderByClause GroupByClause; do
+for set in FunctionDecl FunctionCall NamedFunctionRef InlineFunctionExpr \
+           ForClause LetClause PositionalVar AllowingEmpty OrderByClause GroupByClause; do
   cargo run --locked -p qt-runner -- --language xquery31 --set "prod-$set" \
     --report "target/xquery-$set-before.json"
 done

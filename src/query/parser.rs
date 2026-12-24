@@ -178,13 +178,55 @@ pub(super) struct OrderKey {
     pub collation: Collation,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct Declarations {
+    pub functions: HashMap<(QName, usize), Arc<Inline>>,
+    pub globals: Vec<(QName, Expr)>,
+}
+
+fn reserved_function_name(s: &str) -> bool {
+    matches!(
+        s,
+        "array"
+            | "attribute"
+            | "comment"
+            | "document-node"
+            | "element"
+            | "empty-sequence"
+            | "function"
+            | "if"
+            | "item"
+            | "map"
+            | "namespace-node"
+            | "node"
+            | "processing-instruction"
+            | "schema-attribute"
+            | "schema-element"
+            | "switch"
+            | "text"
+            | "typeswitch"
+    )
+}
+
+fn user_namespace(name: &QName) -> bool {
+    !matches!(
+        name.uri.as_str(),
+        FN | XS
+            | MAP_NS
+            | ARRAY_NS
+            | MATH_NS
+            | "http://www.w3.org/XML/1998/namespace"
+            | "http://www.w3.org/2001/XMLSchema-instance"
+    )
+}
+
 pub(super) type Externals = Vec<(QName, usize)>;
 
 pub(super) fn parse(
     source: &str,
     context: &StaticContext,
     language: Language,
-) -> Result<(Expr, StaticContext, Externals), Error> {
+) -> Result<(Expr, StaticContext, Externals, Declarations), Error> {
     let mut p = Parser::new(source, context, language)?;
     if language == Language::XQuery && p.peek() == "xquery" && p.next_is("version") {
         p.pos += 2;
@@ -201,6 +243,7 @@ pub(super) fn parse(
             .entry("local".into())
             .or_insert_with(|| "http://www.w3.org/2005/xquery-local-functions".into());
     }
+    let mut seen_function_namespace = false;
     let mut seen_base = false;
     let mut seen_empty = false;
     let mut seen_copy = false;
@@ -282,6 +325,29 @@ pub(super) fn parse(
             compiled.copy_namespaces = CopyNamespaces { preserve, inherit };
             continue;
         }
+        if p.next_is("default")
+            && p.tokens
+                .get(p.pos + 2)
+                .is_some_and(|t| t.text == "function")
+        {
+            if seen_function_namespace {
+                return Err(p.coded(XQST0066, "duplicate default function namespace"));
+            }
+            seen_function_namespace = true;
+            p.pos += 3;
+            p.expect("namespace")?;
+            let literal = p.peek();
+            if !literal.starts_with(['\'', '"']) {
+                return Err(p.coded(XPST0003, "expected namespace URI"));
+            }
+            let uri = p.string_literal(literal)?;
+            if !crate::storage::valid_declaration("", &uri) {
+                return Err(p.coded(XQST0070, "reserved namespace binding"));
+            }
+            compiled.function_namespace = uri;
+            p.expect(";")?;
+            continue;
+        }
         if p.namespace_declaration(&mut compiled, &mut declared)? {
             continue;
         }
@@ -303,11 +369,54 @@ pub(super) fn parse(
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
         p.expect(";")?;
     }
+    let mut declarations = Declarations::default();
     let mut bindings = Vec::new();
     if language == Language::XQuery {
         p.context = &compiled;
         // Initialized prolog variables share the lexical binding machinery used by let.
-        while p.peek() == "declare" && p.next_is("variable") {
+        while p.peek() == "declare" && (p.next_is("variable") || p.next_is("function")) {
+            if p.next_is("function") {
+                p.pos += 2;
+                let offset = p.tokens[p.pos].start;
+                if reserved_function_name(p.peek()) {
+                    return Err(p.coded(XPST0003, "reserved function name"));
+                }
+                let name = p.name(&compiled.function_namespace)?;
+                if name.uri.is_empty() {
+                    return Err(Error::new(
+                        source,
+                        offset,
+                        XQST0060,
+                        "function requires a namespace",
+                    ));
+                }
+                if !user_namespace(&name) {
+                    return Err(Error::new(
+                        source,
+                        offset,
+                        XQST0045,
+                        "reserved function namespace",
+                    ));
+                }
+                if !p.take("(") {
+                    return Err(p.coded(XPST0003, "expected function parameter list"));
+                }
+                let definition = p.function_body()?;
+                p.expect(";")?;
+                if declarations
+                    .functions
+                    .insert((name, definition.params.len()), definition)
+                    .is_some()
+                {
+                    return Err(Error::new(
+                        source,
+                        offset,
+                        XQST0034,
+                        "duplicate function name and arity",
+                    ));
+                }
+                continue;
+            }
             if bindings.len() >= 64 {
                 return Err(p.error("variable declaration limit exceeded"));
             }
@@ -356,6 +465,21 @@ pub(super) fn parse(
         }
         return Err(p.error("unexpected trailing input"));
     }
+    // Resolve after the entire prolog, including recursive and forward calls.
+    for (key, offset) in p.pending {
+        if !declarations.functions.contains_key(&key) {
+            return Err(Error::new(
+                source,
+                offset,
+                XPST0017,
+                "unknown function or wrong arity",
+            ));
+        }
+    }
+    if !declarations.functions.is_empty() {
+        p.externals.retain(|(name, _)| !p.scope.contains(name));
+        declarations.globals = std::mem::take(&mut bindings);
+    }
     for (name, value) in bindings.into_iter().rev() {
         expr = Expr {
             offset: value.offset,
@@ -363,13 +487,14 @@ pub(super) fn parse(
         };
     }
     let externals = p.externals;
-    Ok((expr, compiled, externals))
+    Ok((expr, compiled, externals, declarations))
 }
 
 struct Parser<'a, 'c> {
     preserve_space: bool,
     constructors: direct::Constructors<'a>,
     scope: Vec<QName>,
+    pending: Vec<((QName, usize), usize)>,
     externals: Externals,
     source: &'a str,
     tokens: Vec<Token<'a>>,
@@ -408,6 +533,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             context,
             depth: 0,
             scope: vec![],
+            pending: vec![],
             externals: vec![],
             language,
         })
@@ -445,7 +571,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
     fn name(&mut self, default: &str) -> Result<QName, Error> {
         let name = self.peek();
-        if name == "::" {
+        if name.starts_with(':') {
             return Err(self.coded(XPST0003, "missing axis name"));
         }
         if let Some((uri, local)) = name.strip_prefix("Q{").and_then(|n| n.split_once('}')) {
@@ -572,7 +698,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         } else {
             let mut base = self.postfix()?;
-            if matches!(self.peek(), "/" | "//") {
+            // A computed step ends the current axis path. Continue parsing
+            // from its result when another slash follows.
+            let mut paths = 0;
+            while matches!(self.peek(), "/" | "//") {
+                if paths >= 64 {
+                    return Err(self.error("path expression nesting limit exceeded"));
+                }
+                paths += 1;
                 base = Expr {
                     offset,
                     kind: self.path(Start::Input(Box::new(base)))?,
@@ -606,7 +739,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 let mut kind = if dynamic {
                     self.primary(self.peek())?
                 } else {
-                    Kind::Reference(self.name(FN)?, 0)
+                    Kind::Reference(self.name(&self.context.function_namespace)?, 0)
                 };
                 let mut args = self.arguments()?;
                 args.insert(0, Some(expr));
@@ -745,7 +878,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .get(self.pos + 2)
                 .is_some_and(|t| t.text == "collation")
     }
-    fn validate_function(&self, name: &QName, arity: usize, start: usize) -> Result<(), Error> {
+    fn validate_function(&mut self, name: &QName, arity: usize, start: usize) -> Result<(), Error> {
+        if self.language == Language::XQuery && user_namespace(name) {
+            self.pending.push(((name.clone(), arity), start));
+            return Ok(());
+        }
         match functions::signatures::available(name, arity) {
             Some(true) => Ok(()),
             Some(false) => Err(Error::new(
@@ -794,6 +931,10 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn inline(&mut self) -> Result<Kind, Error> {
         self.pos += 2;
+        Ok(Kind::Inline(self.function_body()?))
+    }
+
+    fn function_body(&mut self) -> Result<Arc<Inline>, Error> {
         let mut params = Vec::new();
         let mut names = std::collections::HashSet::new();
         if !self.take(")") {
@@ -816,7 +957,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                     break;
                 }
             }
-            self.expect(")")?;
+            if !self.take(")") {
+                return Err(self.coded(
+                    XPST0003,
+                    "expected comma or closing parenthesis after parameter",
+                ));
+            }
         }
         let result = self.annotation()?;
         if !self.take("{") {
@@ -835,11 +981,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         self.expect("}")?;
         self.scope.truncate(outer);
-        Ok(Kind::Inline(Arc::new(Inline {
+        Ok(Arc::new(Inline {
             params,
             result,
             body,
-        })))
+        }))
     }
     fn lookup(&mut self, input: Expr) -> Result<Kind, Error> {
         if self.take("*") {
@@ -1346,31 +1492,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(Kind::Literal(atomic));
         }
         if self.next_is("#") {
-            if matches!(
-                s,
-                "array"
-                    | "attribute"
-                    | "comment"
-                    | "document-node"
-                    | "element"
-                    | "empty-sequence"
-                    | "function"
-                    | "if"
-                    | "item"
-                    | "map"
-                    | "namespace-node"
-                    | "node"
-                    | "processing-instruction"
-                    | "schema-attribute"
-                    | "schema-element"
-                    | "switch"
-                    | "text"
-                    | "typeswitch"
-            ) {
+            if reserved_function_name(s) {
                 return Err(self.coded(XPST0003, "reserved function name"));
             }
             let start = self.tokens[self.pos].start;
-            let name = self.name(FN)?;
+            let name = self.name(&self.context.function_namespace)?;
             self.expect("#")?;
             let digits = self.peek();
             if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -1384,11 +1510,17 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(Kind::Reference(name, arity));
         }
         if self.function_call() {
+            if reserved_function_name(s)
+                && self.language == Language::XQuery
+                && self.context.function_namespace != FN
+            {
+                return Err(self.coded(XPST0003, "reserved function name"));
+            }
             let start = self.tokens[self.pos].start;
-            let name = self.name(FN)?;
+            let name = self.name(&self.context.function_namespace)?;
             let args = self.arguments()?;
             self.validate_function(&name, args.len(), start)?;
-            if args.iter().any(Option::is_none) {
+            if user_namespace(&name) || args.iter().any(Option::is_none) {
                 let target = Expr {
                     offset: start,
                     kind: Kind::Reference(name, args.len()),
@@ -1438,7 +1570,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 break;
             }
             if matches!(self.peek(), "$" | "?")
-                || self.language == Language::XQuery && self.peek() == "("
+                || self.language == Language::XQuery
+                    && (self.peek() == "("
+                        || self
+                            .peek()
+                            .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '\'' | '"')))
                 || self.function_call()
                     && self
                         .peek()

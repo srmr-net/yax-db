@@ -6,7 +6,45 @@ use std::sync::Mutex;
 #[derive(Clone)]
 pub(in crate::query) enum Stored<'a> {
     Items(Arc<Sequence<'a>>),
+    Global(Arc<Global<'a>>),
     Deferred(Arc<Mutex<State<'a>>>),
+}
+
+// Detect circular dependencies before re-entering a producer's mutex.
+// Independent readers on other threads still share the replay buffer.
+pub(in crate::query) struct Global<'a> {
+    value: Stored<'a>,
+    source: Arc<str>,
+    offset: usize,
+}
+
+thread_local! {
+    static ACTIVE: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct ActiveGlobal;
+impl Drop for ActiveGlobal {
+    fn drop(&mut self) {
+        ACTIVE.with_borrow_mut(|stack| stack.pop());
+    }
+}
+
+impl Global<'_> {
+    fn enter(&self) -> Result<ActiveGlobal, Error> {
+        let id = std::ptr::from_ref(self).addr();
+        ACTIVE.with_borrow_mut(|stack| {
+            if stack.contains(&id) {
+                return Err(Error::new(
+                    &self.source,
+                    self.offset,
+                    XQDY0054,
+                    "circular global variable dependency",
+                ));
+            }
+            stack.push(id);
+            Ok(ActiveGlobal)
+        })
+    }
 }
 
 pub(in crate::query) enum State<'a> {
@@ -56,13 +94,21 @@ impl<'a> DynamicContext<'a> {
 }
 
 impl<'a> Stored<'a> {
+    pub(in crate::query) fn global(q: &Query, expr: &Expr, ctx: &DynamicContext<'a>) -> Self {
+        Self::Global(Arc::new(Global {
+            value: Self::defer(q, expr, ctx, &vec![]),
+            source: q.source.clone(),
+            offset: expr.offset,
+        }))
+    }
+
     pub(in crate::query) fn items(v: Sequence<'a>) -> Self {
         Self::Items(Arc::new(v))
     }
     pub(in crate::query) fn from_stream(stream: Stream<'a>) -> Self {
         Self::Deferred(Arc::new(Mutex::new(State::ready(stream))))
     }
-    pub(super) fn defer(
+    pub(in crate::query) fn defer(
         q: &Query,
         e: &Expr,
         ctx: &DynamicContext<'a>,
@@ -98,6 +144,21 @@ impl<'a> Stored<'a> {
     pub(in crate::query) fn open(&self) -> Result<Stream<'a>, Error> {
         let shared = match self {
             Self::Items(v) => return Ok(Stream::items(v.as_ref().clone())),
+            Self::Global(global) => {
+                let _guard = global.enter()?;
+                let stream = global.value.open()?;
+                let Stream::Pull(mut source) = stream else {
+                    return Ok(stream);
+                };
+                let global = global.clone();
+                return Ok(Stream::pull(std::iter::from_fn(move || {
+                    let _guard = match global.enter() {
+                        Ok(guard) => guard,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    source.next()
+                })));
+            }
             Self::Deferred(shared) => shared,
         };
         let mut state = shared.lock().unwrap();

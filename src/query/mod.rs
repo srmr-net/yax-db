@@ -47,6 +47,10 @@ pub enum Language {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
     XQST0070,
+    XQDY0054,
+    XQST0034,
+    XQST0045,
+    XQST0060,
     XQST0032,
     XQST0033,
     XQST0049,
@@ -167,10 +171,11 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071
-            | XQST0022 | XQST0085 | XQST0089 | XQST0094 | XQST0090 | XQST0118 | XQST0070
-            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051
-            | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XQST0034 | XQST0045 | XQST0060 | XQST0032 | XQST0033 | XQST0049 | XQST0055
+            | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0089 | XQST0094
+            | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076 | XQST0038
+            | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017
+            | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -237,6 +242,7 @@ impl Default for CopyNamespaces {
 
 #[derive(Clone)]
 pub struct StaticContext {
+    function_namespace: String,
     constructor_prefixes: std::collections::BTreeSet<String>,
     empty_greatest: bool,
     copy_namespaces: CopyNamespaces,
@@ -247,6 +253,7 @@ pub struct StaticContext {
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            function_namespace: FN.into(),
             constructor_prefixes: Default::default(),
             empty_greatest: false,
             base_uri: None,
@@ -290,8 +297,9 @@ impl StaticContext {
     }
 
     pub fn compile(&self, language: Language, source: &str) -> Result<Query, Error> {
-        let (expr, compiled, externals) = parser::parse(source, self, language)?;
+        let (expr, compiled, externals, declarations) = parser::parse(source, self, language)?;
         Ok(Query {
+            declarations: Arc::new(declarations),
             base_uri: compiled.base_uri,
             expr: Arc::new(expr),
             externals: Arc::new(externals),
@@ -303,8 +311,18 @@ impl StaticContext {
     }
 }
 
+// A named function sees the module's globals, never the caller's local bindings.
+struct Module<'a> {
+    query: Query,
+    globals: Variables<'a>,
+    complete: Arc<OnceLock<std::sync::Weak<Module<'a>>>>,
+    focus: Option<(Item<'a>, usize, usize)>,
+    resolving: Vec<QName>,
+}
+
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
+    module: Option<Arc<Module<'a>>>,
     base_uri: Option<Arc<str>>,
     resources: Arc<Resources<'a>>,
     focus: Option<(Item<'a>, usize, usize)>,
@@ -477,6 +495,7 @@ impl<'a> DynamicContext<'a> {
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    declarations: Arc<parser::Declarations>,
     copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
     collation: Collation,
@@ -521,6 +540,29 @@ impl Query {
         let mut ctx = context.clone();
         ctx.base_uri = self.base_uri.clone();
         ctx.clock = Arc::default();
+        if !self.declarations.functions.is_empty() {
+            // Each initializer captures the preceding bindings. Never store a
+            // closure in its own environment, even for recursive functions.
+            let complete = Arc::new(OnceLock::new());
+            let module = |ctx: &DynamicContext<'a>| {
+                Some(Arc::new(Module {
+                    query: self.clone(),
+                    globals: ctx.variables.clone(),
+                    complete: complete.clone(),
+                    focus: ctx.focus.clone(),
+                    resolving: vec![],
+                }))
+            };
+            for (name, expr) in &self.declarations.globals {
+                ctx.module = module(&ctx);
+                let value = Stored::global(self, expr, &ctx);
+                Arc::make_mut(&mut ctx.variables).insert(name.clone(), value);
+            }
+            ctx.module = module(&ctx);
+            // A weak backlink lets early function items see the final globals
+            // without keeping their own initializer alive.
+            let _ = complete.set(Arc::downgrade(ctx.module.as_ref().unwrap()));
+        }
         Ok(ctx)
     }
 

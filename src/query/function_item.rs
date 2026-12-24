@@ -6,11 +6,18 @@ use types::{SequenceType, Signature};
 #[derive(Clone)]
 pub struct FunctionItem<'a>(Arc<Binding<'a>>);
 
+// Named recursion is stack-guarded like inline functions. Keep a bound
+// on captured environments as well as the native stack.
+fn call_limit(name: &Option<QName>) -> usize {
+    if name.is_some() { 128 } else { 64 }
+}
+
 enum Binding<'a> {
     Map(Vec<(Atomic, Sequence<'a>)>),
     Array(Vec<Sequence<'a>>),
     Random(u64, bool),
     Named {
+        module: Option<Arc<Module<'a>>>,
         name: QName,
         arity: usize,
         focus: Option<(Item<'a>, usize, usize)>,
@@ -22,6 +29,8 @@ enum Binding<'a> {
         clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
     },
     Closure {
+        name: Option<QName>,
+        module: Option<Arc<Module<'a>>>,
         definition: Arc<parser::Inline>,
         query: Query,
         variables: Variables<'a>,
@@ -92,7 +101,23 @@ impl<'a> FunctionItem<'a> {
         namespaces: &Arc<HashMap<String, String>>,
         ctx: &DynamicContext<'a>,
     ) -> Self {
+        if let Some(module) = &ctx.module
+            && let Some(definition) = module
+                .query
+                .declarations
+                .functions
+                .get(&(name.clone(), arity))
+        {
+            return Self::bind(
+                Some(name.clone()),
+                definition,
+                &module.query,
+                ctx,
+                module.globals.clone(),
+            );
+        }
         Self(Arc::new(Binding::Named {
+            module: ctx.module.clone(),
             name: name.clone(),
             arity,
             focus: if arity == 0
@@ -122,7 +147,19 @@ impl<'a> FunctionItem<'a> {
         // Inline functions have absent focus. Copy-on-write variable bindings
         // preserve lexical shadowing even after the enclosing scope exits.
         let variables = ctx.capture(locals).variables;
+        Self::bind(None, definition, query, ctx, variables)
+    }
+
+    fn bind(
+        name: Option<QName>,
+        definition: &Arc<parser::Inline>,
+        query: &Query,
+        ctx: &DynamicContext<'a>,
+        variables: Variables<'a>,
+    ) -> Self {
         Self(Arc::new(Binding::Closure {
+            name,
+            module: ctx.module.clone(),
             definition: definition.clone(),
             query: query.clone(),
             variables,
@@ -225,7 +262,10 @@ impl<'a> FunctionItem<'a> {
 
     pub fn name(&self) -> Option<&QName> {
         match self.0.as_ref() {
-            Binding::Named { name, .. } => Some(name),
+            Binding::Named { name, .. }
+            | Binding::Closure {
+                name: Some(name), ..
+            } => Some(name),
             Binding::Coerced { target, .. } => target.name(),
             _ => None,
         }
@@ -268,6 +308,7 @@ impl<'a> FunctionItem<'a> {
                 target.invoke_stream(values, depth, caller, offset)
             }
             Binding::Named {
+                module,
                 name,
                 collation,
                 namespaces,
@@ -279,6 +320,7 @@ impl<'a> FunctionItem<'a> {
                 ..
             } if name.uri != XS && lazy::handles(&functions::signatures::key(name)) => {
                 let ctx = DynamicContext {
+                    module: module.clone(),
                     focus: focus.clone(),
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),
@@ -321,6 +363,8 @@ impl<'a> FunctionItem<'a> {
                 convert_stream(out, Some(&signature.result), namespaces, caller, offset)
             }
             Binding::Closure {
+                module,
+                name,
                 definition,
                 query,
                 variables,
@@ -330,10 +374,11 @@ impl<'a> FunctionItem<'a> {
                 clock,
                 scan_only,
             } => {
-                if depth >= 64 {
+                if depth >= call_limit(name) {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }
                 let ctx = DynamicContext {
+                    module: module.clone(),
                     variables: variables.clone(),
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),
@@ -393,6 +438,7 @@ impl<'a> FunctionItem<'a> {
                 if *p { args.pop() } else { None },
             )),
             Binding::Named {
+                module,
                 name,
                 focus,
                 collation,
@@ -408,6 +454,7 @@ impl<'a> FunctionItem<'a> {
                         .map_err(|code| error(code, "XML Schema constructor failed"));
                 }
                 let ctx = DynamicContext {
+                    module: module.clone(),
                     focus: focus.clone(),
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),
@@ -459,6 +506,8 @@ impl<'a> FunctionItem<'a> {
                 )?
                 .collect_at(source, offset),
             Binding::Closure {
+                module,
+                name,
                 definition,
                 query,
                 variables,
@@ -468,10 +517,11 @@ impl<'a> FunctionItem<'a> {
                 clock,
                 scan_only,
             } => {
-                if depth >= 64 {
+                if depth >= call_limit(name) {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }
                 let ctx = DynamicContext {
+                    module: module.clone(),
                     variables: variables.clone(),
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),

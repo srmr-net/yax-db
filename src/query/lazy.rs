@@ -309,14 +309,56 @@ impl Query {
                 Some(value) => value.open(),
                 None => self.stream(default, ctx, locals),
             },
-            Kind::Variable(name) => locals
-                .iter()
-                .rev()
-                .find(|(key, _)| *key == name)
-                .map(|(_, v)| v)
-                .or_else(|| ctx.variables.get(name))
-                .ok_or_else(|| error(XPST0008, "unbound variable"))?
-                .open(),
+            Kind::Variable(name) => {
+                if let Some(value) = locals
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, v)| v)
+                    .or_else(|| ctx.variables.get(name))
+                {
+                    return value.open();
+                }
+                // A function created in a global initializer can reference a
+                // later global. Evaluate it in the module focus, never with
+                // parameters or FLWOR variables from the calling expression.
+                let Some(module) = &ctx.module else {
+                    return Err(error(XPST0008, "unbound variable"));
+                };
+                if let Some(complete) = module.complete.get().and_then(std::sync::Weak::upgrade)
+                    && let Some(value) = complete.globals.get(name)
+                {
+                    return value.open();
+                }
+                // An escaped function can outlive the evaluation that created it.
+                let Some((_, init)) = module
+                    .query
+                    .declarations
+                    .globals
+                    .iter()
+                    .find(|(n, _)| n == name)
+                else {
+                    return Err(error(XPST0008, "unbound variable"));
+                };
+                if module.resolving.contains(name) {
+                    return Err(error(XQDY0054, "circular global variable dependency"));
+                }
+                let mut resolving = module.resolving.clone();
+                resolving.push(name.clone());
+                let mut global = ctx.clone();
+                global.variables = module.globals.clone();
+                global.focus = module.focus.clone();
+                global.module = Some(Arc::new(Module {
+                    query: module.query.clone(),
+                    globals: module.globals.clone(),
+                    complete: module.complete.clone(),
+                    focus: module.focus.clone(),
+                    resolving,
+                }));
+                stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                    module.query.stream(init, &global, &mut vec![])
+                })
+            }
             Kind::Binary(op, l, r) if op == "to" => {
                 let a = self.eval(l, ctx, locals)?;
                 let b = self.eval(r, ctx, locals)?;

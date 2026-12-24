@@ -62,8 +62,8 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   General comparisons of integer ranges and singleton integers can use
   endpoints directly, including reversed ranges. Expression nesting is limited to 64 levels.
   `ConstructedTree` wraps an in-memory document with transient node identity.
-  Full FLWOR and function declarations
-  remain outside this subset.
+  [Declared functions](#declared-xquery-functions) are scoped to the main query.
+  Library modules and full FLWOR support remain pending.
 - Paths support all twelve non-namespace axes, kind tests, namespace
   wildcards and chained predicates. The deprecated namespace axis is
   unsupported. Reverse steps evaluate predicates in proximity order before
@@ -97,6 +97,32 @@ Rust callers can extract `Item::Function(f)`, inspect `f.name()` and
 `f.arity()`, and call `f.invoke(args)` with one sequence per argument.
 The string API displays named functions as `Q{uri}local#arity`. XPath
 `string()`, atomization and `deep-equal()` reject function items.
+
+### Declared XQuery functions
+
+Declare a function in the main query prolog and end the declaration with
+a semicolon. The predeclared `local` prefix is available without a namespace
+declaration. Pass the context node explicitly when a function needs it.
+
+```xquery
+declare function local:title($book as element()) as element() {
+    <title>{string($book)}</title>
+};
+<titles>{for-each(/books/book, local:title#1)}</titles>
+```
+
+Names resolve by namespace URI, local name and arity. A second declaration
+with the same name and arity raises `XQST0034`, even if its parameter types
+differ. Use a custom namespace or `declare default function namespace "urn:app";`
+to define your own names. After changing the default, qualify standard
+functions with `fn:`.
+
+Functions can call later declarations and recurse mutually. A named call
+can enter up to 128 nested call levels. Deeper calls return `Unsupported`.
+Functions see module globals and their parameters. They start without the
+caller's focus or local bindings. Type annotations use the same conversions
+as inline functions. Named references, partial application, arrow calls and
+`function-lookup()` all use the same declarations.
 
 ### Inline functions and partial application
 
