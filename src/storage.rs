@@ -114,6 +114,9 @@ impl BlobStore {
 struct Storage {
     // Transient XDM copies can have a parent without inheriting its namespaces.
     namespace_boundaries: std::collections::HashSet<usize>,
+    // Literal children and stripped subtree copies see their parent's
+    // declarations, but not prefixes inferred solely from its own names.
+    declarations_only: std::collections::HashSet<usize>,
     declarations: std::collections::BTreeMap<usize, std::collections::BTreeMap<String, String>>,
     names: NameDictionary,
     prefixes: HashMap<usize, Arc<str>>,
@@ -157,25 +160,38 @@ impl Document {
     pub(crate) fn inherits_namespaces(&self, pre: usize) -> bool {
         !self.storage.namespace_boundaries.contains(&pre)
     }
-    fn namespace_ancestors(&self, pre: usize) -> impl Iterator<Item = usize> + '_ {
-        std::iter::successors(Some(pre), move |&i| {
-            self.inherits_namespaces(i)
-                .then(|| self.table().parent(i))
-                .flatten()
-        })
+    pub(crate) fn inherits_declarations_only(&self, pre: usize) -> bool {
+        self.storage.declarations_only.contains(&pre)
     }
     // Closest binding first, including bindings required by expanded names
     // even when a copy discarded the original XML declarations.
     pub(crate) fn namespace_scope(&self, pre: usize) -> impl Iterator<Item = (&str, &str)> {
-        self.namespace_ancestors(pre)
-            .filter(move |&i| matches!(self.table().records()[i].kind(), NodeKind::Element(_)))
-            .flat_map(move |el| {
-                let names = (el..self.table().attributes(el).unwrap().end).filter_map(move |i| {
-                    let name = self.name(i)?;
-                    (i == el || !name.prefix.is_empty()).then_some((name.prefix, name.uri))
-                });
-                self.declarations(el).chain(names)
-            })
+        self.namespace_scope_with_names(pre, true)
+    }
+    pub(crate) fn namespace_scope_with_names(
+        &self,
+        pre: usize,
+        own_names: bool,
+    ) -> impl Iterator<Item = (&str, &str)> {
+        std::iter::successors(Some((pre, own_names)), move |&(i, _)| {
+            if !self.inherits_namespaces(i) {
+                return None;
+            }
+            Some((self.table().parent(i)?, !self.inherits_declarations_only(i)))
+        })
+        .filter(move |&(i, _)| matches!(self.table().records()[i].kind(), NodeKind::Element(_)))
+        .flat_map(move |(el, include_names)| {
+            let end = if include_names {
+                self.table().attributes(el).unwrap().end
+            } else {
+                el
+            };
+            let names = (el..end).filter_map(move |i| {
+                let name = self.name(i)?;
+                (i == el || !name.prefix.is_empty()).then_some((name.prefix, name.uri))
+            });
+            self.declarations(el).chain(names)
+        })
     }
     pub(crate) fn declarations(&self, pre: usize) -> impl Iterator<Item = (&str, &str)> {
         self.storage
@@ -267,6 +283,10 @@ impl DocumentBuilder {
         if self.storage.prefixes.get(&pre).map_or("", AsRef::as_ref) == old {
             self.remember_prefix(pre, new);
         }
+    }
+
+    pub(crate) fn inherit_declarations_only(&mut self, pre: usize) {
+        self.storage.declarations_only.insert(pre);
     }
 
     pub(crate) fn isolate_namespaces(&mut self, pre: usize) {

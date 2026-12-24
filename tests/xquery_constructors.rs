@@ -449,3 +449,121 @@ fn copy_namespace_prolog_errors_are_static() {
     assert_eq!(Query::xquery("declare copy-namespaces preserve, inherit; declare namespace p='u'; declare copy-namespaces no-preserve, inherit; 1").unwrap_err().code,XQST0055);
     assert!(Query::xpath("declare copy-namespaces preserve, inherit; 1").is_err());
 }
+
+#[test]
+fn base_uri_depends_on_node_parentage_and_the_creating_context() {
+    check(
+        r#"declare base-uri "https://example.org/a/query.xq";
+        let $e := <r xml:base="../b/"><s xml:base="c/" a="v">text<!--c--><?p v?></s></r>
+        return (empty((attribute a {"v"}, text {"t"}, <!--c-->, <?p v?>, namespace p {"urn:p"})/base-uri()),
+                base-uri($e), ($e/s/@a, $e/s/node())/base-uri(), static-base-uri())"#,
+        &[
+            "true",
+            "https://example.org/b/",
+            "https://example.org/b/c/",
+            "https://example.org/b/c/",
+            "https://example.org/b/c/",
+            "https://example.org/b/c/",
+            "https://example.org/a/query.xq",
+        ],
+    );
+    check(
+        r#"let $e := <e xml:base="bad uri"><f xml:base="https://example.org/ok"/></e>
+           return (empty(base-uri($e)),base-uri($e/f))"#,
+        &["true", "https://example.org/ok"],
+    );
+    let mut sc = StaticContext::default();
+    sc.set_base_uri("https://example.org/app/main.xq").unwrap();
+    let q = sc
+        .compile(
+            Language::XQuery,
+            "declare base-uri '../lib/'; base-uri(<e/>)",
+        )
+        .unwrap();
+    assert_eq!(
+        q.evaluate(&DynamicContext::default()).unwrap()[0].string_value(),
+        "https://example.org/lib/"
+    );
+    assert_eq!(
+        Query::xquery("declare base-uri 'bad uri'; 1")
+            .unwrap_err()
+            .code,
+        XQST0046
+    );
+    assert_eq!(
+        Query::xquery("declare base-uri 'relative'; 1")
+            .unwrap_err()
+            .code,
+        XPST0001
+    );
+}
+
+#[test]
+fn direct_children_inherit_declarations_and_resolve_their_own_names() {
+    check(
+        r#"declare namespace a='urn:a'; declare namespace b='urn:b';
+        let $r := <a:r xmlns:q="urn:q" b:id="1"><a:x/><x/><q:x/></a:r>
+        return (namespace-uri-for-prefix('b',$r), empty(namespace-uri-for-prefix('b',$r/a:x)),
+                empty(namespace-uri-for-prefix('a',$r/x)),namespace-uri-for-prefix('q',$r/x),
+                namespace-uri-from-QName(resolve-QName("q:name",$r/x)),
+                count($r/Q{urn:a}*),count($r/Q{}*),count($r/*:x),
+                $r/attribute(b:id,xs:untypedAtomic), count($r/child::attribute()))"#,
+        &[
+            "urn:b", "true", "true", "urn:q", "urn:q", "1", "1", "3", "1", "0",
+        ],
+    );
+    check(
+        "declare namespace xs=''; <r/>/<a xmlns:xs='urn:local' xs:id='1'/>/attribute()",
+        &["1"],
+    );
+    for (source, code) in [
+        ("declare namespace xs=''; xs:integer(1)", XPST0081),
+        (
+            "declare namespace p=''; declare namespace p='x'; 1",
+            XQST0033,
+        ),
+        (
+            "declare namespace xml='http://www.w3.org/XML/1998/namespace'; 1",
+            XQST0070,
+        ),
+        ("declare namespace xmlns=''; 1", XQST0070),
+        ("<r xmlns:p=''/>", XQST0085),
+        ("<r/>/element(*,xs:unknown)", XPST0008),
+        ("<r/>/attribute(*,missing:type)", XPST0081),
+    ] {
+        assert_eq!(Query::xquery(source).unwrap_err().code, code, "{source}");
+    }
+}
+
+#[test]
+fn copies_keep_explicit_bindings_distinct_from_name_fixup() {
+    check(
+        r#"declare namespace a='urn:a';
+        let $source := <a:r xmlns:q='urn:q'><x/></a:r>
+        let $copy := <wrapper>{$source}</wrapper>/a:r
+        return (namespace-uri-for-prefix('a',$copy),
+                empty(namespace-uri-for-prefix('a',$copy/x)),
+                namespace-uri-for-prefix('q',$copy/x))"#,
+        &["urn:a", "true", "urn:q"],
+    );
+    check(
+        r#"declare copy-namespaces no-preserve, inherit;
+        let $source := parse-xml('<a xmlns:n="urn:n"><n:b><c/></n:b></a>')/*
+        let $w := <w xmlns:q="urn:q">{$source}</w>
+        return (namespace-uri-for-prefix('n',$w//*:b),
+                empty(namespace-uri-for-prefix('n',$w//c)),
+                namespace-uri-for-prefix('q',$w//c))"#,
+        &["urn:n", "true", "urn:q"],
+    );
+    for (source, code) in [
+        ("declare namespace p := 'urn:p'; 1", XPST0003),
+        (
+            "declare variable $v := 1; declare namespace p = 'urn:p'; $v",
+            XPST0003,
+        ),
+        ("<e/>/namespace-node()", XQST0134),
+        ("<e/>/processing-instruction('p:n')", XPTY0004),
+    ] {
+        assert_eq!(Query::xquery(source).unwrap_err().code, code, "{source}");
+    }
+}

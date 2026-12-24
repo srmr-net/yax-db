@@ -84,7 +84,9 @@ pub(super) fn lex<'a>(
                     }
                     i += c.len_utf8();
                 }
-                if !ncname(&source[local..i]) {
+                if rest.starts_with("Q{") && bytes.get(local) == Some(&b'*') {
+                    i += 1;
+                } else if !ncname(&source[local..i]) {
                     return Err(error("expected local name"));
                 }
             }

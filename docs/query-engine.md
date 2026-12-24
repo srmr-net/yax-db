@@ -298,9 +298,18 @@ shares the original entries. Enumeration materializes the changes in order.
 After 32 pending edits, the next update flattens the chain to bound lookup
 and cleanup costs.
 
-Use `StaticContext::set_base_uri` before compilation. Relative references resolve against that URI. For `base-uri()`, the
-document URI takes precedence and nested `xml:base` values apply in ancestor
-order. Parsed XML and JSON-derived XML retain the creating query's base URI.
+Use `StaticContext::set_base_uri` before compilation. A relative XQuery
+`declare base-uri` resolves against the supplied URI. An invalid declaration
+raises `XQST0046`. A relative declaration without a static base raises
+`XPST0001`. At runtime, `resolve-uri()` retains its own dynamic error codes.
+
+For `base-uri()`, the bound document URI takes precedence. Constructed trees
+retain the creating query’s base, even when evaluated in another context.
+Nested `xml:base` values apply from root to leaf. An unusable value leaves
+the base unknown until an absolute URI establishes it again. Detached
+attributes, text, comments, namespace nodes and processing instructions
+have no base URI. Once attached, ordinary child nodes and attributes
+inherit their parent’s base.
 No resource function performs implicit network or filesystem access.
 
 - Register snapshots with `bind_document` and lists of document URIs with
@@ -577,8 +586,19 @@ return in-scope-prefixes($tree/book)
 | `no-preserve, no-inherit` | No | No |
 
 Bindings required by element and attribute names always survive. A local
-binding shadows the same prefix on the parent. Literal child elements
-retain their own declarations. The policy applies when expressions insert
+binding shadows the same prefix on the parent. Literal children see
+explicit declarations on enclosing tags. Prefixes inferred solely from
+an enclosing name or attribute stay local to that element. For example,
+in `declare namespace p="urn:p"; <p:r><child/></p:r>`, the child has no
+binding for `p`. Writing `xmlns:p="urn:p"` on the parent makes it visible.
+
+Use `declare namespace p="";` to remove a static prefix binding. A later
+use of that prefix raises `XPST0081` unless a local declaration restores it.
+An empty prefixed binding on a direct XML tag raises `XQST0085`. In a
+path, `Q{urn:p}*` matches names in that URI regardless of prefix, and
+`Q{}*` matches names without a namespace.
+
+The copy policy applies when expressions insert
 copies, including children of document nodes. Duplicate declarations raise
 `XQST0055`.
 

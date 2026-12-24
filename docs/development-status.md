@@ -130,10 +130,12 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-26,967 of 31,549 QT3 cases and 27,636 of 33,108 QT4 cases. Indexed and
-scan-only reports matched exactly. Fixing path order and indexing string
-map keys added six passes per catalog over the previous indexed checkpoint.
-The standard runner now completes without isolating `same-key-023`.
+27,081 of 31,549 QT3 cases and 27,752 of 33,108 QT4 cases. Indexed and
+scan-only reports matched exactly. URI, namespace and related parser changes
+added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
+namespace declaration and copy-namespace cases pass. One `fn-base-uri`
+case requires `typeswitch`. Two QT4 namespace expectations remain under
+review in the [runner guide](qt-conformance.md#xquery-31-checkpoint).
 
 ### Focused QT3 XQuery results
 
@@ -195,8 +197,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 20,454 (90.99%) | 91 | 1,918 | 14 | 3 |
-| QT4 | 23,232 | 20,966 (90.25%) | 95 | 2,153 | 14 | 4 |
+| QT3 | 22,480 | 20,456 (91.00%) | 91 | 1,916 | 14 | 3 |
+| QT4 | 23,232 | 20,968 (90.25%) | 95 | 2,151 | 14 | 4 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -211,7 +213,7 @@ including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
 before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 19,136 with no lost passes. A green
+1,318 passes. The checkpoint gained 19,138 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -220,8 +222,8 @@ categories and suite revisions.
 ## Immediate next steps
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
-2. Review the full XQuery checkpoint for a tracked baseline and triage
-   base URI and namespace failures.
+2. Review the full XQuery checkpoint for a tracked baseline. Investigate
+   the remaining JSON, collection and serialization mismatches.
 3. Triage the shared mismatches above and extend serialization assertion
    coverage. Keep schema-dependent environments separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large
@@ -229,7 +231,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **282 tests with two ignored**.
+The latest serial workspace run passed **286 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

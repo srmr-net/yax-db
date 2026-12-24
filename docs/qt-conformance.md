@@ -14,18 +14,19 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,454 | 20,966 |
+| Passed | 20,456 | 20,968 |
 | Compilation rejected | 91 | 95 |
-| Unverified or skipped | 1,918 | 2,153 |
+| Unverified or skipped | 1,916 | 2,151 |
 | Unsupported during evaluation | 14 | 14 |
 | Explicit mismatches | 3 | 4 |
-| Passes / in scope | 90.99% | 90.25% |
+| Passes / in scope | 91.00% | 90.25% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
 now pass in each suite. No passes were lost. Indexed and scan-only outcomes
 and diagnostics matched for every case. The tracked QT3 baseline remains
-unchanged.
+unchanged. The subsequent name-test and parser changes added two more
+XPath passes per catalog.
 
 These are development measurements. The denominator includes unsupported
 language features and incomplete harness support. The percentages do not
@@ -39,10 +40,27 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 26,967 (85.48%) | 770 | 3,660 | 21 | 131 |
-| QT4 | 33,108 | 27,636 (83.47%) | 780 | 4,533 | 21 | 138 |
+| QT3 | 31,549 | 27,081 (85.84%) | 749 | 3,644 | 21 | 54 |
+| QT4 | 33,108 | 27,752 (83.82%) | 759 | 4,517 | 21 | 59 |
 
-Each catalog gained six XQuery passes over the indexed run at `108afe0`
+Base URI, namespace and related parser changes added 114 QT3 passes and
+116 QT4 passes over the previous indexed reports. All 38 base URI declaration
+cases pass in each suite. All in-scope namespace declaration and copy cases
+pass (44 and 36 in QT3, 48 and 57 in QT4). The runner now uses the test-set
+filename in the base URI for inline expressions and the query file for
+external expressions. Explicit environment overrides still take priority.
+
+Three cases merit separate attention.
+
+- `K2-BaseURIFunc-21` in both catalogs requires `typeswitch`. The other 81
+  in-scope `fn-base-uri` tests pass.
+- QT4 `default_namespace-025` expects `##any` to match elements across
+  namespaces. The 3.1 engine treats the declaration as a literal URI.
+- QT4 `fn-namespace-uri-for-prefix-24` wraps a missing binding in
+  `fn:string()` and expects an empty sequence. The lookup returns an empty
+  sequence and the wrapper converts it to one empty string.
+
+The earlier ordering and map changes gained six passes per catalog over `108afe0`
 with no losses. All four `functx-functx-get-matches` cases and
 `fold-left-009` passed eight consecutive runs of their containing sets
 in each mode and catalog. The final atomic path step now preserves its

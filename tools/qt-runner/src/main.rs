@@ -120,6 +120,11 @@ fn main() -> Result<()> {
             root: &root,
             set: &tree,
             dir: file.parent().unwrap(),
+            filename: file
+                .file_name()
+                .unwrap()
+                .to_str()
+                .ok_or("non-UTF8 catalog path")?,
             lang,
             scan: opt.scan,
         };

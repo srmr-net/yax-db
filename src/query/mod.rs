@@ -48,6 +48,9 @@ pub enum Language {
 /// reserved for implementation gaps and is never a standard error match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
+    XPST0001,
+    XQST0046,
+    XQST0134,
     XQST0070,
     XQDY0054,
     XQST0047,
@@ -181,12 +184,12 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XQST0047 | XQST0048 | XQST0059 | XQST0088 | XQST0106 | XQST0116 | XQST0034
-            | XQST0045 | XQST0060 | XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066
-            | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0089 | XQST0094 | XQST0110
-            | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076
-            | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008
-            | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059 | XQST0088
+            | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0032 | XQST0033
+            | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
+            | XQST0089 | XQST0094 | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070
+            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051
+            | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -278,6 +281,10 @@ impl Default for StaticContext {
                 ("map".into(), MAP_NS.into()),
                 ("array".into(), ARRAY_NS.into()),
                 ("xs".into(), XS.into()),
+                (
+                    "xsi".into(),
+                    "http://www.w3.org/2001/XMLSchema-instance".into(),
+                ),
                 ("err".into(), "http://www.w3.org/2005/xqt-errors".into()),
                 ("xml".into(), "http://www.w3.org/XML/1998/namespace".into()),
             ]),

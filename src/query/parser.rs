@@ -352,12 +352,21 @@ pub(super) fn parse(
             if !literal.starts_with(['\'', '"']) {
                 return Err(p.coded(XPST0003, "expected base URI"));
             }
+            let offset = p.tokens[p.pos].start;
             let uri = p.string_literal(literal)?;
-            let resolved = functions::resolve_uri(&uri, context.base_uri.as_deref())
-                .map_err(|(code, msg)| p.coded(code, msg))?;
+            let resolved = functions::resolve_uri(&uri, context.base_uri.as_deref()).map_err(
+                |(code, msg)| {
+                    Error::new(
+                        source,
+                        offset,
+                        if code == FONS0005 { XPST0001 } else { XQST0046 },
+                        msg,
+                    )
+                },
+            )?;
             compiled
                 .set_base_uri(&resolved)
-                .map_err(|code| p.coded(code, "invalid base URI"))?;
+                .map_err(|_| Error::new(source, offset, XQST0046, "invalid base URI"))?;
             p.expect(";")?;
             continue;
         }
@@ -518,6 +527,9 @@ pub(super) fn parse(
                     return Err(p.coded(XPST0003, "reserved function name"));
                 }
                 let name = p.name(&compiled.function_namespace)?;
+                if !p.take("(") {
+                    return Err(p.coded(XPST0003, "expected function parameter list"));
+                }
                 if name.uri.is_empty() {
                     return Err(Error::new(
                         source,
@@ -533,9 +545,6 @@ pub(super) fn parse(
                         XQST0045,
                         "reserved function namespace",
                     ));
-                }
-                if !p.take("(") {
-                    return Err(p.coded(XPST0003, "expected function parameter list"));
                 }
                 if target.is_some_and(|ns| ns != name.uri) {
                     return Err(p.coded(XQST0048, "function outside library namespace"));
@@ -614,6 +623,21 @@ pub(super) fn parse(
             bindings.push((name, value));
         }
     }
+    if language == Language::XQuery
+        && p.peek() == "declare"
+        && (p.next_is("namespace")
+            || p.next_is("base-uri")
+            || p.next_is("element")
+            || p.next_is("default")
+                && p.tokens
+                    .get(p.pos + 2)
+                    .is_some_and(|t| matches!(t.text, "element" | "function")))
+    {
+        return Err(p.coded(
+            XPST0003,
+            "invalid or misplaced namespace or base URI declaration",
+        ));
+    }
     let mut expr = if target.is_some() {
         if !p.peek().is_empty() {
             return Err(if matches!(p.peek(), "declare" | "import") {
@@ -634,6 +658,9 @@ pub(super) fn parse(
             && (p.peek() == "?" || p.tokens[p.pos - 1].text == "?")
         {
             return Err(p.coded(XPST0003, "parenthesize the type expression before lookup"));
+        }
+        if p.peek() == "declare" && language == Language::XQuery {
+            return Err(p.coded(XPST0003, "declaration after query body"));
         }
         if p.peek() == ":" {
             return Err(p.coded(XPST0003, "unexpected colon"));
@@ -734,24 +761,31 @@ impl<'a, 'c> Parser<'a, 'c> {
             })
         }
     }
+    fn expanded_uri(&self, uri: &str) -> Result<String, Error> {
+        let decoded;
+        let uri = if self.language == Language::XQuery && uri.contains('&') {
+            decoded = quick_xml::escape::unescape(uri)
+                .map_err(|_| self.coded(XPST0003, "invalid URI reference"))?;
+            decoded.as_ref()
+        } else {
+            uri
+        };
+        let uri = uri.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+        if uri == "http://www.w3.org/2000/xmlns/" {
+            return Err(self.coded(XQST0070, "reserved namespace URI"));
+        }
+        Ok(uri)
+    }
     fn name(&mut self, default: &str) -> Result<QName, Error> {
         let name = self.peek();
         if name.starts_with(':') {
             return Err(self.coded(XPST0003, "missing axis name"));
         }
         if let Some((uri, local)) = name.strip_prefix("Q{").and_then(|n| n.split_once('}')) {
-            let decoded;
-            let uri = if self.language == Language::XQuery && uri.contains('&') {
-                decoded = quick_xml::escape::unescape(uri)
-                    .map_err(|_| self.coded(XPST0003, "invalid URI reference"))?;
-                decoded.as_ref()
-            } else {
-                uri
-            };
-            let uri = uri.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-            if uri == "http://www.w3.org/2000/xmlns/" {
-                return Err(self.coded(XQST0070, "reserved namespace URI"));
+            if local == "*" {
+                return Err(self.coded(XPST0003, "wildcard is not a qualified name"));
             }
+            let uri = self.expanded_uri(uri)?;
             self.pos += 1;
             return Ok(QName {
                 uri,
@@ -1043,7 +1077,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(self.coded(XPST0003, "expected namespace prefix"));
             }
             self.pos += 1;
-            self.expect("=")?;
+            if !self.take("=") {
+                return Err(self.coded(XPST0003, "expected = in namespace declaration"));
+            }
             prefix
         } else if self.next_is("default")
             && self
@@ -1072,14 +1108,22 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Err(self.coded(XPST0003, "expected namespace URI"));
         }
         let uri = self.string_literal(literal)?;
+        if matches!(prefix, "xml" | "xmlns") {
+            return Err(self.coded(XQST0070, "reserved namespace prefix"));
+        }
         if !prefix.is_empty() && uri.is_empty() {
-            return Err(self.coded(XQST0085, "empty prefixed namespace"));
+            // Prolog declarations can unbind predefined prefixes. Keep the
+            // declaration in the duplicate check even after removing it.
+            context.namespaces.remove(prefix);
+        } else {
+            if !crate::storage::valid_declaration(prefix, &uri) {
+                return Err(self.coded(XQST0070, "reserved namespace binding"));
+            }
+            context.namespace(prefix, &uri);
         }
-        if !crate::storage::valid_declaration(prefix, &uri) {
-            return Err(self.coded(XQST0070, "reserved namespace binding"));
+        if !self.take(";") {
+            return Err(self.coded(XPST0003, "expected semicolon after namespace declaration"));
         }
-        context.namespace(prefix, &uri);
-        self.expect(";")?;
         Ok(true)
     }
 
@@ -1241,24 +1285,28 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(expr)
     }
 
-    fn computed_constructor(&mut self, keyword: &str) -> Result<Option<Kind>, Error> {
-        let named = matches!(
+    fn named_constructor(keyword: &str) -> bool {
+        matches!(
             keyword,
             "element" | "attribute" | "processing-instruction" | "namespace"
-        );
-        if !named && !matches!(keyword, "text" | "comment" | "document") {
-            return Ok(None);
-        }
-        // Leave kind tests and ordinary path steps to the XPath parser.
-        if !self.next_is("{")
-            && !(named
-                && self.tokens.get(self.pos + 2).is_some_and(|t| t.text == "{")
-                && !self.next_is("("))
-        {
+        )
+    }
+
+    fn starts_computed_constructor(&self, keyword: &str) -> bool {
+        let named = Self::named_constructor(keyword);
+        (named || matches!(keyword, "text" | "comment" | "document"))
+            && (self.next_is("{")
+                || named
+                    && self.tokens.get(self.pos + 2).is_some_and(|t| t.text == "{")
+                    && !self.next_is("("))
+    }
+
+    fn computed_constructor(&mut self, keyword: &str) -> Result<Option<Kind>, Error> {
+        if !self.starts_computed_constructor(keyword) {
             return Ok(None);
         }
         self.pos += 1;
-        let constructor = if named {
+        let constructor = if Self::named_constructor(keyword) {
             let name = if self.peek() == "{" {
                 self.enclosed()?
             } else {
@@ -1916,6 +1964,9 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             if matches!(self.peek(), "$" | "?" | "(")
                 || self.language == Language::XQuery
+                    && (self.constructors.contains_key(&self.tokens[self.pos].start)
+                        || self.starts_computed_constructor(self.peek()))
+                || self.language == Language::XQuery
                     && self
                         .peek()
                         .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '\'' | '"'))
@@ -1965,6 +2016,16 @@ impl<'a, 'c> Parser<'a, 'c> {
                     };
                     self.pos += 2;
                     axis
+                } else if self.peek() == "attribute" && self.next_is("(") {
+                    Attribute
+                } else if self.language == Language::XQuery
+                    && self.peek() == "namespace-node"
+                    && self.next_is("(")
+                {
+                    return Err(self.coded(
+                        XQST0134,
+                        "namespace-node() requires an explicit axis in XQuery",
+                    ));
                 } else {
                     Child
                 };
@@ -2011,7 +2072,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 || schema::known(local) && !matches!(local, "NMTOKENS" | "IDREFS" | "ENTITIES")
         };
         if name.uri != XS || !known {
-            let code = if usage == TypeUse::Cast && self.language == Language::XQuery {
+            let code = if usage == TypeUse::Annotation {
+                XPST0008
+            } else if usage == TypeUse::Cast && self.language == Language::XQuery {
                 XQST0052
             } else {
                 XPST0051
@@ -2230,12 +2293,30 @@ impl<'a, 'c> Parser<'a, 'c> {
                     let target = if self.peek() == ")" {
                         None
                     } else {
-                        let target = self.peek().trim_matches(['\'', '"']);
-                        if !ncname(target) {
-                            return Err(self.error("invalid instruction target"));
+                        let token = self.peek();
+                        let offset = self.tokens[self.pos].start;
+                        let target = if token.starts_with(['\'', '"']) {
+                            self.string_literal(token)?
+                                .trim_matches([' ', '\t', '\r', '\n'])
+                                .to_owned()
+                        } else {
+                            if !ncname(token) {
+                                return Err(
+                                    self.coded(XPST0003, "expected processing instruction target")
+                                );
+                            }
+                            self.pos += 1;
+                            token.to_owned()
+                        };
+                        if !ncname(&target) {
+                            return Err(Error::new(
+                                self.source,
+                                offset,
+                                XPTY0004,
+                                "instruction target must be an NCName",
+                            ));
                         }
-                        self.pos += 1;
-                        Some(target.to_owned())
+                        Some(target)
                     };
                     Test::Pi(target)
                 }
@@ -2247,6 +2328,14 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.take("*") {
             return Ok(Test::Wildcard {
                 uri: None,
+                local: None,
+            });
+        }
+        if let Some(uri) = token.strip_prefix("Q{").and_then(|s| s.strip_suffix("}*")) {
+            let uri = self.expanded_uri(uri)?;
+            self.pos += 1;
+            return Ok(Test::Wildcard {
+                uri: Some(uri),
                 local: None,
             });
         }

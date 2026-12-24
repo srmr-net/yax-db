@@ -24,6 +24,7 @@ pub struct Set<'a> {
     pub root: &'a Path,
     pub set: &'a Element,
     pub dir: &'a Path,
+    pub filename: &'a str,
     pub lang: Language,
     pub scan: bool,
 }
@@ -50,13 +51,16 @@ impl Set<'_> {
         let mut sc = StaticContext::default();
         // A deterministic, hierarchical URI for inline catalog expressions.
         // Only suite-local text files and explicit bindings are accessible.
-        let default_base = format!(
-            "https://suite.invalid/{}/",
-            self.dir
-                .strip_prefix(self.root)
-                .unwrap_or(self.dir)
-                .display()
-        );
+        let relative = self
+            .dir
+            .strip_prefix(self.root)
+            .map_err(|_| skip("test outside suite"))?;
+        let mut directory = String::from("https://suite.invalid/");
+        if !relative.as_os_str().is_empty() {
+            directory.push_str(&relative.to_string_lossy());
+            directory.push('/');
+        }
+        let default_base = format!("{directory}{}", test.attr("file").unwrap_or(self.filename));
         let mut base = Some(default_base.as_str());
         for (prefix, uri) in [
             ("xs", "http://www.w3.org/2001/XMLSchema"),
@@ -79,7 +83,7 @@ impl Set<'_> {
                 let location = module
                     .attr("location")
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{default_base}{file}"));
+                    .unwrap_or_else(|| format!("{directory}{file}"));
                 sc.register_module(module.get("uri"), &location, &text)
                     .map_err(|_| skip("invalid catalog module"))?;
             }
@@ -336,11 +340,16 @@ mod tests {
             catalog: &catalog,
             set: &catalog,
             dir: root,
+            filename: "test-set.xml",
             root,
             lang: Language::XPath,
             scan: false,
         }
         .run(&case)
+    }
+    #[test]
+    fn inline_query_base_includes_the_catalog_filename() {
+        outcome("<test>static-base-uri()</test><result><assert-string-value>https://suite.invalid/test-set.xml</assert-string-value></result>").unwrap();
     }
     #[test]
     fn atomic_environment_parameter_and_base_uri() {

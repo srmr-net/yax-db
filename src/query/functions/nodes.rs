@@ -183,7 +183,13 @@ pub(super) fn call<'a>(
             };
             text_type("anyURI", uri.clone())
         }
-        "base-uri" if matches!(n.kind(), NodeKind::Value(ValueKind::Namespace(_))) => {
+        // A detached leaf has no parent from which to inherit a base URI.
+        // The owner of a computed attribute is only a storage detail.
+        "base-uri"
+            if matches!(n.kind(), NodeKind::Value(_))
+                && (p == n.root_pre()
+                    || matches!(n.kind(), NodeKind::Value(ValueKind::Namespace(_)))) =>
+        {
             return Ok(vec![]);
         }
         "base-uri" => {
@@ -194,14 +200,22 @@ pub(super) fn call<'a>(
                 .filter(|(_, doc)| std::ptr::eq(**doc, d))
                 .map(|(u, _)| u.clone())
                 .min()
-                .or_else(|| n.base().or(ctx.base_uri.as_deref()).map(str::to_owned));
+                .or_else(|| {
+                    match n.borrowed() {
+                        Some(_) => ctx.base_uri.as_deref(),
+                        None => n.base(),
+                    }
+                    .map(str::to_owned)
+                });
             for uri in ancestors(d, p)
                 .filter_map(|i| attribute(d, i, "base"))
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
             {
-                base = Some(resolve_uri(uri, base.as_deref())?);
+                // An unusable xml:base leaves the property unknown. An
+                // absolute declaration further down can still establish it.
+                base = resolve_uri(uri, base.as_deref()).ok();
             }
             let Some(base) = base else { return Ok(vec![]) };
             text_type("anyURI", base)

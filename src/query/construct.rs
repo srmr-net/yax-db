@@ -138,6 +138,9 @@ impl Query {
         q.namespaces = namespaces.clone();
         let element = resolve(name, false, namespaces).unwrap();
         let pre = b.start_element(element).map_err(build)?;
+        if pre != 1 {
+            b.inherit_declarations_only(pre);
+        }
         let mut content = Content {
             owner: pre,
             ..Default::default()
@@ -359,9 +362,16 @@ fn copy_subtree(
                 if !inherit {
                     b.isolate_namespaces(pre);
                 }
+                if i != root && (!mode.preserve || d.inherits_declarations_only(i)) {
+                    b.inherit_declarations_only(pre);
+                }
                 if mode.preserve && i == root {
-                    for (prefix, uri) in functions::nodes::bindings(d, i) {
-                        if prefix != "xml" {
+                    // Copy inherited and explicit declarations. Names on
+                    // the root supply their own bindings without promoting
+                    // those bindings to declarations on literal children.
+                    let mut visible = functions::nodes::bindings(d, i);
+                    for (prefix, uri) in d.namespace_scope_with_names(i, false) {
+                        if prefix != "xml" && visible.remove(prefix) == Some(uri) {
                             b.declare(pre, prefix, uri)?;
                         }
                     }
