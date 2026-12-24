@@ -1,3 +1,5 @@
+#[path = "support/xee.rs"]
+mod xee;
 use yax_db::{
     Document,
     query::{DynamicContext, Item, Language, Query, StaticContext},
@@ -7,7 +9,7 @@ const XML: &str = r#"<r><g><a k="x" n="1">A</a><a k="y" n="2">B</a><a k="x" n="3
 
 fn compare(expressions: &[&str]) {
     let doc = Document::from_xml(XML).unwrap();
-    let mut xee = doc.xpath().unwrap();
+    let mut xee = xee::Reference::new(&doc);
     let indexed = DynamicContext::document(&doc);
     let mut scan = DynamicContext::document(&doc);
     scan.use_indexes(false);

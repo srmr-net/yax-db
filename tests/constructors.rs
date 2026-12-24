@@ -158,6 +158,7 @@ fn string_api_preserves_native_diagnostics() {
     let doc = Document::from_xml("<r/>").unwrap();
     assert_eq!(doc.query("translate('ok', 'o', 'O')").unwrap(), ["Ok"]);
     let mut session = doc.queries();
+    let mut owned = doc.xpath().unwrap();
     for (expr, code) in [
         ("xs:int('bad')", FORG0001),
         ("//*[", XPST0003),
@@ -165,7 +166,7 @@ fn string_api_preserves_native_diagnostics() {
     ] {
         let expected = doc.query_typed(expr).unwrap_err();
         assert_eq!(expected.code, code);
-        for result in [doc.query(expr), session.query(expr)] {
+        for result in [doc.query(expr), session.query(expr), owned.query(expr)] {
             let Err(yax_db::QueryError::Native(error)) = result else {
                 panic!("expected native error for {expr}: {result:?}");
             };

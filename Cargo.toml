@@ -26,14 +26,15 @@ quick-xml = "0.42.0"
 xmlparser = "0.13"
 regexml = "0.2.2"
 rust_decimal = { version = "1", default-features = false, features = ["std"] }
-xot = "0.31.2"
 thiserror = "2"
-xee-xpath = "0.1.5"
 memmap2 = "0.9.12"
 rustix = { version = "1.1", features = ["fs"] }
 sha2 = "0.10.9"
 stacker = "0.1"
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+xee-xpath = "0.1.5"
 
 [build-dependencies]
 cc = "1"

@@ -1,3 +1,5 @@
+#[path = "support/xee.rs"]
+mod xee;
 use yax_db::{
     Document,
     NameKind::{Attribute, Element},
@@ -58,7 +60,7 @@ fn exact_attribute_values_match_in_document_order() {
 fn indexed_predicates_respect_parent_names_and_nested_contexts() {
     let doc = Document::from_xml(r#"<r xmlns:p="urn:a"><a id="0" p:k="x"><a id="1" p:k="x"/><b id="2" p:k="x"/></a><a id="3" p:k=""/><a id="4" p:k="long external café"/></r>"#).unwrap();
     let mut session = doc.queries();
-    let mut xee = doc.xpath().unwrap();
+    let mut xee = xee::Reference::new(&doc);
     let bindings = [("k", "urn:a")];
     for expr in [
         "//a[@k:k='x']/@id",

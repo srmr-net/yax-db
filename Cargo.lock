@@ -2258,7 +2258,6 @@ dependencies = [
  "uuid",
  "xee-xpath",
  "xmlparser",
- "xot",
 ]
 
 [[package]]

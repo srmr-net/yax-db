@@ -1,3 +1,5 @@
+#[path = "../tests/support/xee.rs"]
+mod xee;
 use std::{env, fmt::Write, fs, hint::black_box, time::Instant};
 use yax_db::{Document, NameKind, Value};
 
@@ -175,10 +177,10 @@ fn benchmark(workload: Workload, rows: usize) {
         native * 1000.0
     );
     let once = median_ms(
-        || doc.xpath().unwrap().query(black_box(&lookup)).unwrap(),
+        || xee::Reference::new(&doc).query(black_box(&lookup)).unwrap(),
         check,
     );
-    let mut xp = doc.xpath().unwrap();
+    let mut xp = xee::Reference::new(&doc);
     let reused = median_ms(|| xp.query(black_box(&lookup)).unwrap(), check);
     let count = rows.to_string();
     let native_count = median_ms(

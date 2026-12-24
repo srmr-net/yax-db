@@ -288,6 +288,10 @@ impl<'a> Plan<'a> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/xee.rs"]
+mod xee;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -295,7 +299,7 @@ mod tests {
     fn specialized_plans_match_explicit_xee_queries() {
         let doc=Document::from_xml(r#"<r id="0"><a id="1">before<a id="2">inner</a>after<b><a id="3">long external text</a></b></a><a id="4"/><!--ignored--></r>"#).unwrap();
         let mut queries = doc.queries();
-        let mut xee = doc.xpath().unwrap();
+        let mut xee = xee::Reference::new(&doc);
         for expr in [
             "/r",
             "//a",
@@ -330,7 +334,7 @@ mod tests {
             Document::from_xml(r#"<r xmlns="u" xmlns:p="v"><p:a p:id="7" id="8"/><a id="9"/></r>"#)
                 .unwrap();
         let mut queries = doc.queries();
-        let mut xee = doc.xpath().unwrap();
+        let mut xee = xee::Reference::new(&doc);
         for uri in ["v", "u"] {
             let bindings = [("", "u"), ("q", uri)];
             for expr in [

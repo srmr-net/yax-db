@@ -1,3 +1,5 @@
+#[path = "support/xee.rs"]
+mod xee;
 use xee_xpath::{Documents, Queries, Query};
 use yax_db::{Document, DocumentBuilder, Name};
 
@@ -84,7 +86,7 @@ fn adjacent_builder_text_matches_xee() {
     for expr in ["/r/text()", "count(/r/text())"] {
         assert_eq!(
             doc.query(expr).unwrap(),
-            doc.xpath().unwrap().query(expr).unwrap()
+            xee::Reference::new(&doc).query(expr).unwrap()
         );
     }
 }

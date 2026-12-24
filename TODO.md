@@ -125,7 +125,8 @@ for differential testing.
 - [ ] Introduce compiled plan caching. Add CLI commands to explain plans and profile execution.
 - [ ] Benchmark cold and reused queries, allocations and peak memory against Xee.
 - [x] Remove automatic Xee fallback from the XPath string API and CLI.
-- [ ] Verify public API compatibility and conformance coverage without fallback. Move Xee to test-only use once the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria) are met.
+- [x] Replace `Document::xpath()` with an owned native snapshot. Keep Xee as a development dependency for tests and benchmarks.
+- [ ] Verify conformance coverage against the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria).
 
 ## 6. Longer-term milestones
 

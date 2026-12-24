@@ -82,7 +82,12 @@ fn mapped_records_and_blobs_survive_replacement() -> Result<(), Box<dyn std::err
     assert_ne!(old_inode, fs::metadata(&path)?.ino());
     assert_eq!(doc.query("//e/text()")?, [text]);
     assert_eq!(Document::open(&path)?.name(1).unwrap().local, "r");
+    let mut owned = doc.xpath()?;
     drop(doc);
+    assert_eq!(
+        owned.query_with_namespaces("/q:r/e/text()", &[("q", "u")])?,
+        [text]
+    );
     for len in [0, 63, original.len() - 1] {
         fs::write(&path, &original[..len])?;
         // SAFETY: file is unchanged for this call and the result drops here.

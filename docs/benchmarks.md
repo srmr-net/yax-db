@@ -28,9 +28,9 @@ The harness checks record counts and query results outside the timer.
 - **Inline hit rate** counts inline values divided by all inline and external
   values. Structural nodes are excluded.
 - **Lookup** evaluates `/items/item[@id='5000']/@id` for the default size.
-  The ID tracks the midpoint when the size changes. Fresh Xee calls use
-  `Document::xpath` and include building and dropping the Xee tree. Reused
-  calls share a single `XPath` session. Both include expression compilation,
+  The ID tracks the midpoint when the size changes. Fresh Xee calls now
+  export XML and parse it into an Xee tree. Historical numbers below used
+  direct tree construction. Reused calls share one Xee tree. Both include expression compilation,
   execution, and string conversion. **Count** runs `count(/items/item)` in
   the reused session. Snapshot open time is excluded.
 

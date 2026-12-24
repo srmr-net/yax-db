@@ -1,3 +1,5 @@
+#[path = "support/xee.rs"]
+mod xee;
 use yax_db::{
     Document,
     query::{
@@ -8,7 +10,7 @@ use yax_db::{
 #[test]
 fn shared_subset_matches_xee() {
     let doc = Document::from_xml("<r><a id='1'>a<a id='2'>b</a>c</a><a id='3'/></r>").unwrap();
-    let mut xee = doc.xpath().unwrap();
+    let mut xee = xee::Reference::new(&doc);
     for source in [
         "/",
         "/r",

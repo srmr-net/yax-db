@@ -19,7 +19,7 @@ impl<'a> Name<'a> {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Namespace {
     id: u16,
     locals: HashMap<Arc<str>, u32>,
@@ -27,7 +27,7 @@ struct Namespace {
 
 /// Expanded names are keyed by URI and local name. Zero is reserved for
 /// unnamed nodes and namespace zero represents the empty URI.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct NameDictionary {
     namespaces: HashMap<Arc<str>, Namespace>,
     names: Vec<(Arc<str>, Arc<str>)>,
@@ -89,7 +89,7 @@ impl NameDictionary {
 }
 
 /// Append-only UTF-8 buffer. Offsets and lengths count bytes.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct BlobStore(String);
 
 impl BlobStore {
@@ -110,7 +110,7 @@ impl BlobStore {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Storage {
     // Transient XDM copies can have a parent without inheriting its namespaces.
     namespace_boundaries: std::collections::HashSet<usize>,
@@ -129,6 +129,19 @@ pub struct Document {
 }
 
 impl Document {
+    pub(crate) fn detached_snapshot(&self) -> Self {
+        let mut storage = self.storage.clone();
+        if let Some(bytes) = self.table.mapped_blobs() {
+            storage.blobs =
+                BlobStore(String::from_utf8(bytes.to_vec()).expect("validated UTF-8 blobs"));
+        }
+        Self {
+            identity: self.identity.clone(),
+            table: NodeTable::owned(self.table.records().to_vec()),
+            storage,
+        }
+    }
+
     pub fn table(&self) -> &NodeTable {
         &self.table
     }

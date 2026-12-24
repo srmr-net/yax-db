@@ -30,7 +30,7 @@ pub struct NodeRef {
     pub node_id: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Identity {
     pub(super) metadata: SnapshotMetadata,
     pub(super) positions: HashMap<u64, u32>,
