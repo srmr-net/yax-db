@@ -43,7 +43,12 @@ pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
     if ncname(prev.text) && matches!(previous, Some("$" | "@" | "/" | "//" | "::" | "?")) {
         return false;
     }
-    precedence(prev.text) > 0
+    (matches!(prev.text, "node" | "nodes")
+        && matches!(
+            previous,
+            Some("insert" | "delete" | "rename" | "replace" | "of")
+        ))
+        || precedence(prev.text) > 0
         || matches!(
             prev.text,
             "(" | "["
@@ -54,6 +59,11 @@ pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
                 | ":"
                 | "case"
                 | "return"
+                | "with"
+                | "into"
+                | "before"
+                | "after"
+                | "as"
                 | "then"
                 | "else"
                 | "in"
@@ -398,6 +408,7 @@ impl<'a> Parser<'a, '_> {
             Part::Pi(n, s) => Part::Pi(n, s),
             Part::Hole(tokens) => {
                 let mut nested = Parser {
+                    updates: Default::default(),
                     preserve_space: self.preserve_space,
                     scope: self.scope.clone(),
                     pending: vec![],
@@ -421,6 +432,7 @@ impl<'a> Parser<'a, '_> {
                 if !nested.peek().is_empty() {
                     return Err(nested.coded(XPST0003, "unexpected token in enclosed expression"));
                 }
+                self.updates.extend(nested.updates);
                 self.pending.extend(nested.pending);
                 self.externals.extend(nested.externals);
                 self.constructors = nested.constructors;

@@ -70,6 +70,30 @@ cargo run -- xquery books.yax 'declare option output:method "json"; array { /boo
 The CLI resolves `output:parameter-document` within the query directory,
 or the working directory for an inline query or standard input.
 
+### Plan XQuery updates in Rust
+
+Compile update syntax with `Query::xquery` and inspect the resulting pending
+updates with `plan_updates`. Every selector reads the original snapshot.
+
+```rust
+use yax_db::{Document, query::{DynamicContext, Query}};
+
+let doc = Document::from_xml("<books><book id='1'>Rust</book></books>").unwrap();
+let query = Query::xquery(r#"
+    insert node <book>XML</book> as last into /books,
+    replace value of node /books/book/@id with 2,
+    rename node /books/book as "title"
+"#).unwrap();
+let plan = query.plan_updates(&doc, &DynamicContext::default()).unwrap();
+assert_eq!(plan.entries().len(), 3);
+assert_eq!(doc.query("count(/books/book)").unwrap(), ["1"]);
+```
+
+Use `delete nodes /books/book` to select multiple deletion targets or
+`replace node /books/book[1] with <book/>` to replace a subtree. Inserts
+support `into`, `as first into`, `as last into`, `before` and `after`.
+Planning is read-only. Ordinary evaluation and the CLI reject updating queries.
+
 ### Import an XQuery library
 
 Save this library as `titles.xqm` beside `report.xq`.

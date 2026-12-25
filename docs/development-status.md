@@ -133,7 +133,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Date and time pictures use ICU for geographic zones and short names.
   Time-only conversions use the reference date 1972-12-31.
 - The linker allows up to 256 libraries. Schema imports, custom annotation
-  handlers and XQuery Update syntax remain pending. Native XSLT 3.0 and
+  handlers and updating functions remain pending. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
@@ -141,21 +141,22 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 
 ## XQuery Update planning
 
-The Rust API in `query::update` builds a read-only pending update list.
-Use `UpdateExpr::Apply` with a compiled selector and an `Action` to plan a
-delete, rename, value replacement, node replacement or insert. Combine
-operations with `UpdateExpr::Sequence`. Strict mode rejects value-producing
-expressions alongside updates before evaluating any selector. Vacuous
-expressions such as `()` and `error()` still execute.
+[`Query::plan_updates`](../README.md#plan-xquery-updates-in-rust) evaluates
+`insert node(s)`, `delete node(s)`, `replace node`, `replace value of node`
+and `rename node`. The parser accepts updates in sequences, FLWOR returns,
+conditional branches, switch cases and try/catch bodies. A caught error
+discards the protected branch's pending updates. Strict mode rejects
+updates inside simple operands and mixtures of updates and non-vacuous
+values. The typed `UpdateExpr` API remains available for precomputed actions.
 
 All selectors see the same original document. Each target uses a stable
 `NodeRef`. Lists can merge only within the same live document instance.
 A conflicting rename, node replacement or value replacement leaves the
 receiving list intact. See `tests/query_updates.rs` for examples.
 
-Update syntax, copying inserted content, namespace fixup, final XML
+Copy-modify-return, copying inserted content, namespace fixup, final XML
 validation and publication through the storage transaction remain pending.
-The planner accepts precomputed payloads and cannot commit changes.
+The planner cannot commit changes.
 
 ## Streaming benchmark
 

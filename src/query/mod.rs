@@ -453,6 +453,7 @@ struct Module<'a> {
 
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
+    updates: Option<Arc<std::sync::Mutex<update::PendingUpdateList<'a>>>>,
     module: Option<Arc<Module<'a>>>,
     base_uri: Option<Arc<str>>,
     resources: Arc<Resources<'a>>,
@@ -744,6 +745,14 @@ impl Query {
         context: &DynamicContext<'a>,
         values: &Arc<ErrorValues<'a>>,
     ) -> Result<DynamicContext<'a>, Error> {
+        if self.declarations.updating && context.updates.is_none() {
+            return Err(Error::new(
+                &self.source,
+                self.expr.offset,
+                XUST0001,
+                "use plan_updates for an updating query",
+            ));
+        }
         let mut base = context.clone();
         base.evaluation = Arc::new(Evaluation {
             error_values: Arc::downgrade(values),
@@ -923,6 +932,10 @@ impl Query {
                 .ok_or_else(|| error(XPDY0002, "absent context item"))
         };
         let atomic = match &expr.kind {
+            Kind::Update(_, op) => {
+                self.collect_update(op, &ctx.capture(locals))?;
+                return Ok(vec![]);
+            }
             Kind::Literal(a) => a.clone(),
             Kind::StringConstructor(parts) => {
                 let mut result = String::new();

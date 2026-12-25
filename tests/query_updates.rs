@@ -173,3 +173,122 @@ fn operand_errors_and_repeatable_inserts() {
         .unwrap();
     assert_eq!(list.entries().len(), 2);
 }
+
+#[test]
+fn parse_and_plan_update_sequence() {
+    let d = doc();
+    let query = q(r#"declare namespace p="urn:book";
+        (insert node <b>{ /r/a[1]/@id }</b> as first into /r,
+         replace node /r/a[2] with (<c/>, <d/>),
+         replace value of node /r/a[1]/@id with (2, 3),
+         rename node /r/a[1] as "p:book",
+         delete nodes /r/a)"#);
+    assert_eq!(query.expression_class(), ExpressionClass::Updating);
+    assert_eq!(
+        query.evaluate(&DynamicContext::default()).unwrap_err().code,
+        XUST0001
+    );
+    let list = query.plan_updates(&d, &DynamicContext::default()).unwrap();
+    let entries = list.entries();
+    assert_eq!(entries.len(), 6);
+    let Action::Insert(Placement::First, nodes) = &entries[0].action else {
+        panic!()
+    };
+    let mut xml = vec![];
+    nodes[0].write_xml(&mut xml).unwrap();
+    assert_eq!(String::from_utf8(xml).unwrap(), r#"<b id="1"/>"#);
+    assert!(matches!(&entries[1].action,Action::ReplaceNode(n) if n.len()==2));
+    assert!(matches!(&entries[2].action,Action::ReplaceValue(v) if v=="2 3"));
+    assert!(
+        matches!(&entries[3].action,Action::RenameComputed{prefix,name} if prefix=="p" && name.uri=="urn:book" && name.local=="book")
+    );
+    assert_eq!(entries[4].target, d.node_ref(2).unwrap());
+    assert_eq!(entries[5].target, d.node_ref(5).unwrap());
+}
+#[test]
+fn update_bindings_and_content() {
+    let d = doc();
+    let ctx = DynamicContext::default();
+    let list=q("for $a at $i in /r/a return if ($i eq 1) then replace value of node $a with $i else delete node $a").plan_updates(&d,&ctx).unwrap();
+    assert_eq!(list.entries().len(), 2);
+    assert!(matches!(&list.entries()[0].action,Action::ReplaceValue(s) if s=="1"));
+    for (syntax, expected) in [
+        ("into", Placement::Into),
+        ("as last into", Placement::Last),
+        ("before", Placement::Before),
+        ("after", Placement::After),
+    ] {
+        let list = q(&format!(
+            "insert nodes (1, 2, document {{ <b/> }}) {syntax} /r/a[1]"
+        ))
+        .plan_updates(&d, &ctx)
+        .unwrap();
+        assert!(
+            matches!(&list.entries()[0].action,Action::Insert(pos,n) if pos==&expected && n.len()==2 && n[0].string_value()=="1 2")
+        );
+    }
+}
+#[test]
+fn update_syntax_errors_and_boundaries() {
+    for source in [
+        "delete node /r, 1",
+        "insert node (delete node /r) into /r",
+        "count(delete node /r)",
+        "<a>{delete node /r}</a>",
+        "if (false()) then delete node /r else 1",
+        "let $a := delete node /r return ()",
+    ] {
+        assert_eq!(
+            Query::xquery(source).unwrap_err().code,
+            XUST0001,
+            "{source}"
+        );
+    }
+    for source in [
+        "insert node <a/> as first /r",
+        "replace value node /r with 1",
+        "rename node /r with 'x'",
+        "replace node /r",
+        "delete node",
+    ] {
+        assert_eq!(
+            Query::xquery(source).unwrap_err().code,
+            XPST0003,
+            "{source}"
+        );
+    }
+    assert!(Query::xpath("delete node /r").is_err());
+    assert_eq!(
+        q("/insert/delete/rename/replace").expression_class(),
+        ExpressionClass::Simple
+    );
+    let d = doc();
+    for (source, expected) in [
+        ("delete node 42", XUTY0007),
+        ("rename node /r/a as 'x'", XUTY0012),
+        ("replace node /r/missing with ()", XUDY0027),
+        ("rename node /r as 'x', rename node /r as 'y'", XUDY0015),
+    ] {
+        assert_eq!(
+            code(
+                q(source)
+                    .plan_updates(&d, &DynamicContext::default())
+                    .unwrap_err()
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn caught_errors_discard_only_protected_updates() {
+    let d = doc();
+    let query = q(
+        "delete node /r/a[2], try { rename node /r as 'failed', error() } catch * { rename node /r as 'ok' }",
+    );
+    let list = query.plan_updates(&d, &DynamicContext::default()).unwrap();
+    assert_eq!(list.entries().len(), 2);
+    assert!(
+        matches!(&list.entries()[1].action,Action::RenameComputed{name,..} if name.local=="ok")
+    );
+}

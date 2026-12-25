@@ -31,6 +31,7 @@ pub(super) enum Computed {
 
 #[derive(Debug, Clone)]
 pub(super) enum Kind {
+    Update(usize, Arc<update::Primitive>),
     Literal(Atomic),
     StringConstructor(Vec<Expr>),
     Direct(Arc<direct::Constructor>),
@@ -207,6 +208,7 @@ pub(super) struct OrderKey {
 
 #[derive(Debug, Default)]
 pub(super) struct Declarations {
+    pub updating: bool,
     pub imports: Vec<modules::Import>,
     pub required_externals: Externals,
     pub external_names: std::collections::HashSet<QName>,
@@ -849,6 +851,18 @@ pub(super) fn parse(
     if module_uri.as_deref() != target {
         return Err(p.coded(XQST0059, "library target namespace differs from import"));
     }
+    if !p.updates.is_empty() {
+        update::check_positions(&expr, source, &mut p.updates)?;
+        if let Some(offset) = p.updates.first() {
+            return Err(Error::new(
+                source,
+                *offset,
+                XUST0001,
+                "update in a simple expression",
+            ));
+        }
+        declarations.updating = true;
+    }
     declarations.pending = p.pending;
     // Every global is in scope throughout its module, including in
     // earlier initializers. Local FLWOR bindings remain sequential.
@@ -859,6 +873,7 @@ pub(super) fn parse(
 }
 
 struct Parser<'a, 'c> {
+    updates: std::collections::BTreeSet<usize>,
     preserve_space: bool,
     constructors: direct::Constructors<'a>,
     scope: Vec<QName>,
@@ -887,6 +902,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn new(source: &'a str, context: &'c StaticContext, language: Language) -> Result<Self, Error> {
         let mut constructors = HashMap::new();
         Ok(Self {
+            updates: Default::default(),
             preserve_space: false,
             source,
             tokens: lex(
@@ -998,7 +1014,73 @@ impl<'a, 'c> Parser<'a, 'c> {
             kind: Kind::Sequence(items),
         })
     }
+    fn update_expr(&mut self) -> Result<Expr, Error> {
+        use update::{Placement, Primitive};
+        if self.depth >= 64 {
+            return Err(self.error("expression nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let offset = self.tokens[self.pos].start;
+        self.updates.insert(offset);
+        let keyword = self.peek();
+        self.pos += 1;
+        let value = keyword == "replace" && self.take("value");
+        if value {
+            self.expect("of")?;
+        }
+        if !matches!(keyword, "delete" | "insert") || !self.take("nodes") {
+            self.expect("node")?;
+        }
+        let first = self.single()?;
+        let primitive = match keyword {
+            "delete" => Primitive::Delete(first),
+            "rename" => {
+                self.expect("as")?;
+                Primitive::Rename(first, self.single()?)
+            }
+            "replace" => {
+                self.expect("with")?;
+                Primitive::Replace(first, self.single()?, value)
+            }
+            _ => {
+                let placement = if self.take("before") {
+                    Placement::Before
+                } else if self.take("after") {
+                    Placement::After
+                } else {
+                    let placement = if self.take("as") {
+                        if self.take("first") {
+                            Placement::First
+                        } else {
+                            self.expect("last")?;
+                            Placement::Last
+                        }
+                    } else {
+                        Placement::Into
+                    };
+                    self.expect("into")?;
+                    placement
+                };
+                Primitive::Insert(first, placement, self.single()?)
+            }
+        };
+        self.depth -= 1;
+        Ok(Expr {
+            offset,
+            kind: Kind::Update(offset, Arc::new(primitive)),
+        })
+    }
     fn single(&mut self) -> Result<Expr, Error> {
+        if self.language == Language::XQuery
+            && match self.peek() {
+                "insert" | "delete" => self.next_is("node") || self.next_is("nodes"),
+                "rename" => self.next_is("node"),
+                "replace" => self.next_is("node") || self.next_is("value"),
+                _ => false,
+            }
+        {
+            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.update_expr());
+        }
         if self.language == Language::XQuery
             && match self.peek() {
                 "switch" | "typeswitch" => self.next_is("("),

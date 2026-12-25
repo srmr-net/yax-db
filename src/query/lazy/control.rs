@@ -68,6 +68,10 @@ impl Query {
             }
             Control::Try(body, handlers) => {
                 // Consume the protected stream before publishing any items.
+                let checkpoint = ctx
+                    .updates
+                    .as_ref()
+                    .map(|sink| sink.lock().unwrap().entries().len());
                 let epoch = binding::begin_try();
                 let err = match self.eval(body, ctx, locals) {
                     Ok(items) => return Ok(Stream::items(items)),
@@ -80,6 +84,9 @@ impl Query {
                     }
                     Err(e) => return Err(e),
                 };
+                if let (Some(sink), Some(checkpoint)) = (&ctx.updates, checkpoint) {
+                    sink.lock().unwrap().rollback(checkpoint);
+                }
                 let name = err
                     .error_name
                     .clone()

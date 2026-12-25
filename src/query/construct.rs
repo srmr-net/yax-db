@@ -400,7 +400,7 @@ fn copy_subtree(
 }
 
 impl Query {
-    fn constructor_name(
+    pub(super) fn constructor_name(
         &self,
         expr: &Expr,
         ctx: &DynamicContext<'_>,

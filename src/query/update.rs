@@ -15,7 +15,9 @@ pub enum ExpressionClass {
 impl Query {
     /// Static classification, independent of the values in the dynamic context.
     pub fn expression_class(&self) -> ExpressionClass {
-        if vacuous(&self.expr) {
+        if self.declarations.updating {
+            ExpressionClass::Updating
+        } else if vacuous(&self.expr) {
             ExpressionClass::Vacuous
         } else {
             ExpressionClass::Simple
@@ -64,6 +66,7 @@ pub enum Placement {
 pub enum Action<'a> {
     Delete,
     Rename(Name<'a>),
+    RenameComputed { prefix: String, name: QName },
     ReplaceValue(String),
     ReplaceNode(Vec<Node<'a>>),
     Insert(Placement, Vec<Node<'a>>),
@@ -87,8 +90,7 @@ pub enum UpdateError {
 
 type Result<T> = std::result::Result<T, UpdateError>;
 
-/// Typed planning interface until update syntax is available. Query operands
-/// can only contain ordinary XPath/XQuery, so targets are simple by construction.
+/// Programmatic planning interface for precomputed actions.
 #[derive(Debug, Clone)]
 pub enum UpdateExpr<'a> {
     Value(Query),
@@ -102,6 +104,9 @@ impl<'a> UpdateExpr<'a> {
         use ExpressionClass::*;
         match self {
             Self::Value(q) => Ok(q.expression_class()),
+            Self::Apply(q, _) if q.expression_class() == Updating => {
+                Err(Error::new(&q.source, q.expr.offset, XUST0001, "updating selector").into())
+            }
             Self::Apply(..) => Ok(Updating),
             Self::Sequence(parts) => {
                 let mut class = Vacuous;
@@ -165,7 +170,11 @@ impl<'a> UpdateExpr<'a> {
                 }
             }
             Self::Value(q) => {
-                q.evaluate(context)?;
+                if q.declarations.updating {
+                    list.merge(q.plan_updates(list.base, context)?)?;
+                } else {
+                    q.evaluate(context)?;
+                }
             }
             Self::Apply(q, action) => {
                 let items = q.evaluate(context)?;
@@ -208,7 +217,7 @@ impl Action<'_> {
     fn target_error(&self) -> ErrorCode {
         match self {
             Self::Delete => XUTY0007,
-            Self::Rename(_) => XUTY0012,
+            Self::Rename(_) | Self::RenameComputed { .. } => XUTY0012,
             Self::ReplaceValue(_) | Self::ReplaceNode(_) => XUTY0008,
             Self::Insert(Placement::Before | Placement::After, _) => XUTY0006,
             Self::Insert(..) => XUTY0005,
@@ -229,7 +238,7 @@ impl Action<'_> {
         };
         match self {
             Self::Delete => (),
-            Self::Rename(_)
+            Self::Rename(_) | Self::RenameComputed { .. }
                 if matches!(
                     kind,
                     Element(_) | Value(Attribute(_) | ProcessingInstruction(_))
@@ -283,7 +292,7 @@ impl Action<'_> {
 
     fn conflict(&self) -> Option<ErrorCode> {
         match self {
-            Self::Rename(_) => Some(XUDY0015),
+            Self::Rename(_) | Self::RenameComputed { .. } => Some(XUDY0015),
             Self::ReplaceNode(_) => Some(XUDY0016),
             Self::ReplaceValue(_) => Some(XUDY0017),
             _ => None,
@@ -304,6 +313,13 @@ impl<'a> PendingUpdateList<'a> {
             base,
             entries: Vec::new(),
             conflicts: Default::default(),
+        }
+    }
+    pub(super) fn rollback(&mut self, checkpoint: usize) {
+        for entry in self.entries.drain(checkpoint..) {
+            if let Some(code) = entry.action.conflict() {
+                self.conflicts.remove(&(entry.target, code));
+            }
         }
     }
     pub fn snapshot(&self) -> SnapshotMetadata {
@@ -350,4 +366,275 @@ impl<'a> PendingUpdateList<'a> {
 }
 fn conflict(code: ErrorCode) -> UpdateError {
     Error::new("", 0, code, "duplicate update on the same target").into()
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum Primitive {
+    Delete(Expr),
+    Rename(Expr, Expr),
+    Replace(Expr, Expr, bool),
+    Insert(Expr, Placement, Expr),
+}
+
+// Each parsed update must be reachable through result positions only. An
+// update hidden in an operand, constructor, declaration or predicate leaves
+// an unmatched entry in the parser's list.
+pub(super) fn check_positions(
+    expr: &Expr,
+    source: &str,
+    pending: &mut std::collections::BTreeSet<usize>,
+) -> std::result::Result<ExpressionClass, Error> {
+    use ExpressionClass::*;
+    let mut class = Vacuous;
+    let mut add = |part: &Expr| -> std::result::Result<(), Error> {
+        let next = check_positions(part, source, pending)?;
+        if matches!((class, next), (Simple, Updating) | (Updating, Simple)) {
+            return Err(Error::new(
+                source,
+                part.offset,
+                XUST0001,
+                "cannot mix values and updates",
+            ));
+        }
+        if next != Vacuous {
+            class = next;
+        }
+        Ok(())
+    };
+    match &expr.kind {
+        Kind::Update(offset, _) => {
+            pending.remove(offset);
+            return Ok(Updating);
+        }
+        Kind::Sequence(parts) => {
+            for part in parts {
+                add(part)?;
+            }
+        }
+        Kind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            add(then_branch)?;
+            add(else_branch)?;
+        }
+        Kind::Let(_, _, body) | Kind::For(_, _, body) => add(body)?,
+        Kind::Flwor(_, body) => add(body)?,
+        Kind::Control(control) => match control.as_ref() {
+            Control::Switch(_, cases, last) => {
+                for (_, body) in cases {
+                    add(body)?;
+                }
+                add(last)?;
+            }
+            Control::Typeswitch(_, cases, last) => {
+                for case in cases {
+                    add(&case.body)?;
+                }
+                add(&last.body)?;
+            }
+            Control::Try(body, catches) => {
+                add(body)?;
+                for (_, handler) in catches {
+                    add(handler)?;
+                }
+            }
+        },
+        _ => return Ok(if vacuous(expr) { Vacuous } else { Simple }),
+    }
+    Ok(class)
+}
+
+impl Query {
+    /// Evaluate an updating XQuery without changing the supplied document.
+    pub fn plan_updates<'a>(
+        &self,
+        base: &'a Document,
+        context: &DynamicContext<'a>,
+    ) -> Result<PendingUpdateList<'a>> {
+        if self.expression_class() == ExpressionClass::Simple {
+            return Err(Error::new(
+                &self.source,
+                self.expr.offset,
+                XUST0002,
+                "expected an updating or vacuous expression",
+            )
+            .into());
+        }
+        let mut context = context.clone();
+        context
+            .set_focus(
+                Item::Node(Node::stored(base, 0).expect("document root")),
+                1,
+                1,
+            )
+            .expect("singleton focus");
+        let sink = Arc::new(std::sync::Mutex::new(PendingUpdateList::new(base)));
+        context.updates = Some(sink.clone());
+        self.evaluate(&context)?;
+        let mut list = sink.lock().unwrap();
+        Ok(std::mem::replace(&mut *list, PendingUpdateList::new(base)))
+    }
+
+    pub(super) fn collect_update<'a>(
+        &self,
+        op: &Primitive,
+        ctx: &DynamicContext<'a>,
+    ) -> std::result::Result<(), Error> {
+        use Primitive::*;
+        let (target, code) = match op {
+            Delete(e) => (e, XUTY0007),
+            Rename(e, _) => (e, XUTY0012),
+            Replace(e, ..) => (e, XUTY0008),
+            Insert(_, Placement::Before | Placement::After, e) => (e, XUTY0006),
+            Insert(_, _, e) => (e, XUTY0005),
+        };
+        let fail = |code, msg| Error::new(&self.source, target.offset, code, msg);
+        let sink = ctx
+            .updates
+            .as_ref()
+            .ok_or_else(|| fail(XUST0001, "missing update context"))?;
+        let base = sink.lock().unwrap().base;
+        let mut insert = if let Insert(source, position, _) = op {
+            Some(Action::Insert(*position, self.update_content(source, ctx)?))
+        } else {
+            None
+        };
+        let items = self.eval(target, ctx, &mut vec![])?;
+        if !matches!(op, Delete(_)) && items.len() != 1 {
+            return Err(fail(
+                if items.is_empty() { XUDY0027 } else { code },
+                "expected one update target",
+            ));
+        }
+        for item in items {
+            let Item::Node(node) = item else {
+                return Err(fail(code, "expected a node"));
+            };
+            let kind = node.kind();
+            let action = match op {
+                Delete(_) => Action::Delete,
+                Insert(..) => insert.take().unwrap(),
+                Rename(_, name) => {
+                    if !matches!(
+                        kind,
+                        Element(_) | Value(Attribute(_) | ProcessingInstruction(_))
+                    ) {
+                        return Err(fail(code, "invalid rename target"));
+                    }
+                    let (prefix, name) = self.constructor_name(
+                        name,
+                        ctx,
+                        matches!(kind, Value(Attribute(_))),
+                        matches!(kind, Value(ProcessingInstruction(_))),
+                    )?;
+                    Action::RenameComputed { prefix, name }
+                }
+                Replace(_, source, true) => {
+                    let value = self.simple_content(source, ctx)?.unwrap_or_default();
+                    match kind {
+                        Value(ValueKind::Comment)
+                            if value.contains("--") || value.ends_with('-') =>
+                        {
+                            return Err(fail(XQDY0072, "invalid comment content"));
+                        }
+                        Value(ProcessingInstruction(_)) if value.contains("?>") => {
+                            return Err(fail(XQDY0026, "invalid instruction content"));
+                        }
+                        _ => (),
+                    }
+                    Action::ReplaceValue(value)
+                }
+                Replace(_, source, false) => Action::ReplaceNode(self.update_content(source, ctx)?),
+            };
+            let reference = node
+                .reference()
+                .filter(|_| std::ptr::eq(node.document(), base))
+                .ok_or_else(|| {
+                    fail(
+                        Unsupported,
+                        "updates require a stored target in this snapshot",
+                    )
+                })?;
+            sink.lock()
+                .unwrap()
+                .push(PendingUpdate {
+                    target: reference,
+                    action,
+                })
+                .map_err(|e| match e {
+                    UpdateError::Query(e) => {
+                        Error::new(&self.source, target.offset, e.code, &e.message)
+                    }
+                    _ => fail(Unsupported, "invalid snapshot target"),
+                })?;
+        }
+        Ok(())
+    }
+
+    fn update_content<'a>(
+        &self,
+        expr: &Expr,
+        ctx: &DynamicContext<'a>,
+    ) -> std::result::Result<Vec<Node<'a>>, Error> {
+        let mut nodes = vec![];
+        let mut text = String::new();
+        let mut atomic = false;
+        let flush =
+            |text: &mut String, nodes: &mut Vec<Node<'a>>| -> std::result::Result<(), Error> {
+                if !text.is_empty() {
+                    let mut b = crate::DocumentBuilder::fragment();
+                    let doc = b.text(text).and_then(|_| b.finish()).map_err(|_| {
+                        Error::new(&self.source, expr.offset, XPTY0004, "invalid text content")
+                    })?;
+                    nodes.push(Node::generated(doc, 1));
+                    text.clear();
+                }
+                Ok(())
+            };
+        for item in self.stream(expr, ctx, &mut vec![])?.expanded() {
+            match item? {
+                Item::Atomic(a) => {
+                    if atomic {
+                        text.push(' ');
+                    }
+                    text.push_str(&a.string_value());
+                    atomic = true;
+                }
+                Item::Node(n) => {
+                    atomic = false;
+                    let mut append = |node: Node<'a>| -> std::result::Result<(), Error> {
+                        if node.kind() == Value(ValueKind::Text) {
+                            text.push_str(&node.string_value());
+                        } else {
+                            flush(&mut text, &mut nodes)?;
+                            nodes.push(node);
+                        }
+                        Ok(())
+                    };
+                    if n.kind() == Root {
+                        let table = n.document().table();
+                        for p in std::iter::successors(table.first_child(n.pre()), |&p| {
+                            table.next_sibling(p)
+                        }) {
+                            append(n.at(p))?;
+                        }
+                    } else {
+                        append(n)?;
+                    }
+                }
+                Item::Function(_) => {
+                    return Err(Error::new(
+                        &self.source,
+                        expr.offset,
+                        XQTY0105,
+                        "function in update content",
+                    ));
+                }
+            }
+        }
+        flush(&mut text, &mut nodes)?;
+        Ok(nodes)
+    }
 }
