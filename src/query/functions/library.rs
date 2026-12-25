@@ -57,7 +57,6 @@ pub(super) fn call<'a>(
         | "json-to-xml"
         | "parse-json"
         | "serialize" => return data::call(name, input, args, ctx),
-        n if n.starts_with("format-") => return picture::call(n, input, args, ctx),
         "parse-xml" | "parse-xml-fragment" => {
             if input.is_empty() {
                 return Ok(vec![]);

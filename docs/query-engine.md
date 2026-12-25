@@ -409,8 +409,25 @@ Numeric pictures support grouping, decimal scaling, exponents, negative
 subpictures and half-even rounding. Integer pictures include Unicode decimal
 families, Roman and alphabetic forms, and ICU spellout. Gregorian date/time
 pictures include ISO week fields, localized names, fractional seconds and
-numeric or military time zones. Named decimal formats, geographic time
-zone conversion and schema-derived IDREFs remain pending.
+numeric, military and named time zones. Named decimal formats and
+schema-derived IDREFs remain pending.
+
+Pass an IANA zone as the fifth argument to convert a zoned value using
+ICU rules at that instant. For example, the following returns
+`03:00 EDT -04:00` just after the spring transition.
+
+```xquery
+format-dateTime(xs:dateTime('2024-03-10T07:00:00Z'),
+                '[H01]:[m] [ZN] [Z]', 'en', (), 'America/New_York')
+```
+
+A two-letter territory selects a short name for the supplied offset and
+keeps the local time. Abbreviations depend on the installed ICU data.
+Time-only values use the XML Schema reference date (1972-12-31).
+Unknown zones leave the original offset intact, and unzoned values stay
+unzoned. Prefixed calendar names resolve against the static namespaces.
+Unsupported namespaced calendars fall back to Gregorian with a
+`[Calendar: AD]` prefix. Unknown unqualified calendars raise `FOFD1340`.
 
 ### Map and array lookup
 

@@ -902,3 +902,76 @@ fn json_normalizes_keys_and_strings_before_ascii_escaping() {
         &[r#"{"\u00E9":["\u00E9\uD834\uDD1E",null]}"#],
     );
 }
+
+#[test]
+fn geographic_pictures_use_the_instant_and_preserve_fractional_seconds() {
+    check(
+        r#"for $t in ('2024-03-10T06:59:59.875Z','2024-03-10T07:00:00Z',
+                      '2024-11-03T05:30:00Z','2024-11-03T06:30:00Z')
+           return format-dateTime(xs:dateTime($t),'[H01]:[m]:[s].[f001] [ZN] [Z]', 'en', (), 'America/New_York')"#,
+        &[
+            "01:59:59.875 EST -05:00",
+            "03:00:00.000 EDT -04:00",
+            "01:30:00.000 EDT -04:00",
+            "01:30:00.000 EST -05:00",
+        ],
+    );
+    check(
+        r#"format-dateTime(xs:dateTime('2024-01-01T00:30:00+05:30'),'[Y]-[M01]-[D01] [H01]:[m] [ZN]',(),(),'Europe/Paris'),
+           format-time(xs:time('12:00:00+13:00'),'[H01]:[m] [ZN]',(),(),'America/New_York'),
+           format-dateTime(xs:dateTime('2024-01-01T00:30:00'),'[H01]:[m][Z]',(),(),'America/New_York'),
+           format-time(xs:time('12:00:00+05:45'),'[H01]:[m] [Z]',(),(),'Invalid/Zone')"#,
+        &["2023-12-31 20:00 CET", "18:00 EST", "00:30", "12:00 +05:45"],
+    );
+}
+
+#[test]
+fn territory_labels_preserve_the_supplied_local_time() {
+    check(
+        r#"for $z in ('-10:00','-05:00','Z','+05:30','+13:00')
+           return format-dateTime(xs:dateTime('2018-07-01T12:00:00' || $z),'[H01]:[m] [ZN]',(),(),'us')"#,
+        &[
+            "12:00 HST",
+            "12:00 CDT",
+            "12:00 UTC",
+            "12:00 IST",
+            "12:00 +13:00",
+        ],
+    );
+}
+
+#[test]
+fn calendar_names_resolve_in_the_static_context() {
+    let mut sc = StaticContext::default();
+    sc.namespace("cal", "urn:custom");
+    for lang in [Language::XPath, Language::XQuery] {
+        for (calendar, expected) in [
+            ("cal:CB", "[Calendar: AD]03"),
+            ("Q{urn:custom}CB", "[Calendar: AD]03"),
+            ("Q{}ISO", "03"),
+        ] {
+            let query = sc
+                .compile(
+                    lang,
+                    &format!("format-date#5(xs:date('2006-03-01'),'[M01]',(),'{calendar}',())"),
+                )
+                .unwrap();
+            assert_eq!(
+                query.evaluate(&DynamicContext::default()).unwrap()[0].string_value(),
+                expected
+            );
+        }
+        for bad in ["unknown:CB", "cal:bad:name", "Q{}CB", "Q{urn:x}"] {
+            let query = sc
+                .compile(
+                    lang,
+                    &format!("format-date(xs:date('2006-03-01'),'[M01]',(),'{bad}',())"),
+                )
+                .unwrap();
+            assert_eq!(
+                query.evaluate(&DynamicContext::default()).unwrap_err().code,
+                FOFD1340
+            );
+        }
+    }
+}

@@ -357,15 +357,47 @@ fn width(s: &str) -> Result<Option<usize>> {
         .map(Some)
         .ok_or(BAD_DATE)
 }
-fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str) -> Result<String> {
+fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Result<String> {
     use chrono::Datelike;
     use rust_decimal::prelude::ToPrimitive;
     let Atomic::Schema(v) = value else {
         return Err(TYPE);
     };
-    let (year, cal) = schema::temporal::Calendar::for_picture(v).map_err(|_| BAD_DATE)?;
-    let day = cal.day;
-    let time = cal.seconds.to_i64().ok_or(TYPE)?;
+    let (mut year, cal) = schema::temporal::Calendar::for_picture(v).map_err(|_| BAD_DATE)?;
+    let mut day = cal.day;
+    let mut time = cal.seconds.to_i64().ok_or(TYPE)?;
+    let mut zone = std::borrow::Cow::Borrowed(cal.zone);
+    let mut short_name = None;
+    if !zone.is_empty() && !place.is_empty() {
+        let utc = cal.utc_seconds(0).map_err(|_| BAD_DATE)?;
+        let offset = ((cal.seconds - utc).to_i64().ok_or(TYPE)? / 60) as i16;
+        let instant = day
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+            + (time - i64::from(offset) * 60) * 1000;
+        if let Some((target, name)) = icu::zone(place, instant, offset) {
+            time += i64::from(target - offset) * 60;
+            let shifted = day
+                .checked_add_signed(chrono::TimeDelta::days(time.div_euclid(86400)))
+                .ok_or(BAD_DATE)?;
+            year = year
+                .checked_add(shifted.year() - day.year())
+                .ok_or(BAD_DATE)?;
+            day = shifted;
+            time = time.rem_euclid(86400);
+            zone = schema::temporal::zone_name(target).into();
+            short_name = Some(name);
+        } else if place.len() == 2 {
+            // Use conventional labels for UTC and Indian Standard Time when no local zone matches.
+            short_name = match offset {
+                0 => Some("UTC".into()),
+                330 => Some("IST".into()),
+                _ => None,
+            };
+        }
+    }
     let invalid = BAD_DATE;
     let mut out = String::new();
     let mut chars = p.chars().peekable();
@@ -441,13 +473,23 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str) -> Result<String> {
             _ => pic,
         };
         if matches!(tag, 'Z' | 'z') {
-            if cal.zone.is_empty() {
+            if zone.is_empty() {
                 if pic == "Z" {
                     out.push('J')
                 }
                 continue;
             }
-            let zone = if cal.zone == "Z" { "+00:00" } else { cal.zone };
+            if matches!(pic, "N" | "n" | "Nn")
+                && let Some(name) = &short_name
+            {
+                match pic {
+                    "N" => out.push_str(&name.to_uppercase()),
+                    "n" => out.push_str(&name.to_lowercase()),
+                    _ => out.push_str(name),
+                }
+                continue;
+            }
+            let zone = if zone == "Z" { "+00:00" } else { zone.as_ref() };
             if zone == "+00:00" && pic.ends_with('t') {
                 out.push('Z');
                 continue;
@@ -586,7 +628,7 @@ pub(super) fn call<'a>(
     name: &str,
     input: Sequence<'a>,
     args: Vec<Sequence<'a>>,
-    _ctx: &DynamicContext<'a>,
+    namespaces: &HashMap<String, String>,
 ) -> Result<Sequence<'a>> {
     let p = strings::string(&args[0])?;
     let lang = args
@@ -612,12 +654,30 @@ pub(super) fn call<'a>(
                 .map(|a| strings::string(a))
                 .transpose()?
                 .unwrap_or_default();
-            let calendar_name = calendar_name.strip_prefix("Q{}").unwrap_or(&calendar_name);
-            let text = calendar(name, &v, &p, lang)?;
-            match calendar_name {
-                "" | "AD" | "ISO" => text,
-                s if s.starts_with("Q{") && s.contains('}') => format!("[Calendar: AD]{text}"),
-                _ => return Err((FOFD1340, "unknown calendar")),
+            let place = args
+                .get(3)
+                .map(|a| strings::string(a))
+                .transpose()?
+                .unwrap_or_default();
+            let text = calendar(name, &v, &p, lang, &place)?;
+            let (uri, local) = if let Some(eq) = calendar_name.strip_prefix("Q{") {
+                let (uri, local) = eq.split_once('}').ok_or(BAD_DATE)?;
+                if uri.contains('{') || !crate::import::ncname(local) {
+                    return Err(BAD_DATE);
+                }
+                (uri.trim(), local)
+            } else if let Some((prefix, local)) = calendar_name.split_once(':') {
+                if prefix.is_empty() || !crate::import::ncname(local) {
+                    return Err(BAD_DATE);
+                }
+                (namespaces.get(prefix).ok_or(BAD_DATE)?.as_str(), local)
+            } else {
+                ("", calendar_name.as_str())
+            };
+            match (uri, local) {
+                ("", "" | "AD" | "ISO") => text,
+                ("", _) => return Err((FOFD1340, "unknown calendar")),
+                _ => format!("[Calendar: AD]{text}"),
             }
         }
     };

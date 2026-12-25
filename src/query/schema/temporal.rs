@@ -4,7 +4,7 @@ mod ietf;
 mod operations;
 use chrono::{Datelike, NaiveDate};
 pub(in crate::query) use operations::{
-    Calendar, add_months, arithmetic, compare, component, month_total,
+    Calendar, add_months, arithmetic, compare, component, month_total, zone_name,
 };
 
 fn digits(s: &str) -> Cast<u32> {

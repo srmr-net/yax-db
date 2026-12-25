@@ -116,6 +116,7 @@ pub fn eligible(set: &Element, case: &Element, lang: Language) -> Check<()> {
                 value,
                 "simple-uca-fallback"
                     | "advanced-uca-fallback"
+                    | "olson-timezone"
                     | "higherOrderFunctions"
                     | "non_unicode_codepoint_collation"
             )

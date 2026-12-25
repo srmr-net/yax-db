@@ -123,9 +123,9 @@ pub(super) fn matches(
     ignore: bool,
     normalize_space: bool,
 ) -> Check<bool> {
-    // A document excludes whitespace outside its document element. Keep
+    // Ignore catalog padding around a single document or element. Keep
     // fragment whitespace intact, including standalone text nodes.
-    let expected = if matches!(items,[Item::Node(n)] if n.kind()==NodeKind::Document)
+    let expected = if matches!(items,[Item::Node(n)] if matches!(n.kind(),NodeKind::Document | NodeKind::Element(_)))
         && expected.trim_start().starts_with('<')
         && expected.trim_end().ends_with('>')
     {
@@ -173,6 +173,18 @@ pub(super) fn matches(
 mod tests {
     use super::*;
     use yax_db::query::{DynamicContext, Query};
+    #[test]
+    fn catalog_padding_preserves_whitespace_inside_elements() {
+        let items = Query::xquery("<out> a </out>")
+            .unwrap()
+            .evaluate(&DynamicContext::default())
+            .unwrap();
+        assert!(matches(&items, "\n<out> a </out>\n", false, false).unwrap());
+        assert!(!matches(&items, "<out>a</out>", false, false).unwrap());
+        let text = vec![Item::Atomic(Atomic::String(" a ".into()))];
+        assert!(!matches(&text, "a", false, false).unwrap());
+    }
+
     #[test]
     fn compares_structure_and_mixed_content() {
         let items=Query::xpath(r#"parse-xml-fragment('<a xmlns:p="urn:p" b="2" p:x="1">a<![CDATA[b]]><!--c--><?t x?></a><b/>'), 1, 2"#).unwrap().evaluate(&DynamicContext::default()).unwrap();

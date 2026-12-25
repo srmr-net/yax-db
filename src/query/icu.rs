@@ -6,6 +6,14 @@ use std::{
     ptr::NonNull,
 };
 unsafe extern "C" {
+    fn yax_zone(
+        id: *const u16,
+        len: i32,
+        instant: f64,
+        minutes: *mut i32,
+        out: *mut u16,
+        cap: i32,
+    ) -> i32;
     fn yax_date_name(lang: *const c_char, month: i32, index: i32, out: *mut u16, cap: i32) -> i32;
     fn yax_open(locale: *const c_char, numeric: *mut i32) -> *mut c_void;
     fn yax_close(c: *mut c_void);
@@ -119,4 +127,28 @@ pub(super) fn date_name(lang: &str, month: bool, index: u32) -> Option<String> {
         )
     };
     String::from_utf16(buf.get(..len as usize)?).ok()
+}
+
+pub(super) fn zone(place: &str, instant: i64, offset: i16) -> Option<(i16, String)> {
+    let place = if place.len() == 2 {
+        place.to_ascii_uppercase()
+    } else {
+        place.to_owned()
+    };
+    let id: Vec<u16> = place.encode_utf16().collect();
+    let mut out = [0u16; 64];
+    let mut minutes = i32::from(offset);
+    // SAFETY: ICU borrows the input and writes at most out.len() UTF-16 units.
+    let n = unsafe {
+        yax_zone(
+            id.as_ptr(),
+            id.len().try_into().ok()?,
+            instant as f64,
+            &mut minutes,
+            out.as_mut_ptr(),
+            out.len() as i32,
+        )
+    };
+    let name = String::from_utf16(out.get(..usize::try_from(n).ok()?)?).ok()?;
+    Some((minutes.try_into().ok()?, name))
 }

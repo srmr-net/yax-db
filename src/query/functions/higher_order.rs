@@ -50,6 +50,10 @@ pub(in crate::query) fn invoke<'a>(
         n if n.starts_with("map:") || n.starts_with("array:") => {
             return collections::call(name, args, ctx, collation, source, offset);
         }
+        n if n.starts_with("format-") => {
+            let input = args.remove(0);
+            return picture::call(n, input, args, namespaces).map_err(error);
+        }
         "sort" => return super::library::sort(args, ctx, collation, source, offset),
         "function-lookup" => {
             let q = match single(&args[0]).map_err(error)?.map(Atomic::into_primitive) {

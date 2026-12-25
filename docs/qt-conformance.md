@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,456 | 20,968 |
+| Passed | 20,464 | 20,976 |
 | Compilation rejected | 91 | 95 |
-| Unverified or skipped | 1,916 | 2,151 |
+| Unverified or skipped | 1,908 | 2,143 |
 | Unsupported during evaluation | 14 | 14 |
 | Explicit mismatches | 3 | 4 |
-| Passes / in scope | 91.00% | 90.25% |
+| Passes / in scope | 91.03% | 90.29% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -40,8 +40,15 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 27,387 (86.81%) | 536 | 3,568 | 21 | 37 |
-| QT4 | 33,108 | 28,060 (84.75%) | 545 | 4,439 | 21 | 43 |
+| QT3 | 31,549 | 27,404 (86.86%) | 536 | 3,560 | 21 | 28 |
+| QT4 | 33,108 | 28,074 (84.80%) | 545 | 4,431 | 21 | 37 |
+
+Date and time formatting gained 17 QT3 and 14 QT4 XQuery passes.
+Eight previously skipped `olson-timezone` cases also pass in each XPath
+catalog. The runner ignores surrounding XML whitespace in expectations
+for single elements while retaining whitespace inside the element.
+The only remaining formatting mismatch is QT3 `format-date-011`, whose
+week-of-month expectation was corrected in QT4.
 
 The control-flow and document-root changes added 292 passes on QT3
 and 295 on QT4 over the JSON checkpoint. Neither catalog lost a pass.

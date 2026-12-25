@@ -137,7 +137,7 @@ impl<'a> Calendar<'a> {
         })
     }
 
-    fn utc_seconds(&self, tz: i16) -> Cast<Decimal> {
+    pub(in crate::query) fn utc_seconds(&self, tz: i16) -> Cast<Decimal> {
         let minutes = match self.zone {
             "" => i64::from(tz),
             "Z" => 0,
@@ -319,7 +319,7 @@ pub(in crate::query) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> C
     }
 }
 
-fn zone_name(minutes: i16) -> String {
+pub(in crate::query) fn zone_name(minutes: i16) -> String {
     if minutes == 0 {
         return "Z".into();
     }
