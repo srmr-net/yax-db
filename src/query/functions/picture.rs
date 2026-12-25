@@ -646,7 +646,7 @@ pub(super) fn call<'a>(
     if name == "format-number" {
         let format = if let Some(name) = third {
             let unknown = (FODF1280, "unknown decimal format");
-            let key = decimal_format::resolve(&name, namespaces).map_err(|_| unknown)?;
+            let key = resolve_eqname(&name, namespaces).map_err(|_| unknown)?;
             formats.named.get(&key).ok_or(unknown)?
         } else {
             &formats.default

@@ -208,7 +208,7 @@ pub(super) struct Declarations {
     pub pending: Vec<((QName, usize), usize)>,
     pub imported_functions: HashMap<(QName, usize), usize>,
     pub imported_variables: HashMap<QName, usize>,
-    pub indent: Option<bool>,
+    pub output: HashMap<String, String>,
     pub functions: HashMap<(QName, usize), Arc<Inline>>,
     pub globals: Vec<(QName, Expr)>,
 }
@@ -271,6 +271,10 @@ pub(super) fn parse(
     }
     let mut compiled = context.clone();
     if language == Language::XQuery {
+        compiled
+            .namespaces
+            .entry("output".into())
+            .or_insert_with(|| "http://www.w3.org/2010/xslt-xquery-serialization".into());
         compiled
             .namespaces
             .entry("local".into())
@@ -509,7 +513,7 @@ pub(super) fn parse(
         let invalid = |code| Error::new(source, offset, code, "invalid decimal format declaration");
         let name = name
             .as_deref()
-            .map(|s| decimal_format::resolve(s, &compiled.namespaces))
+            .map(|s| resolve_eqname(s, &compiled.namespaces))
             .transpose()
             .map_err(invalid)?;
         if !seen_formats.insert(name.clone()) {
@@ -524,7 +528,7 @@ pub(super) fn parse(
     if language == Language::XQuery {
         p.context = &compiled;
         // Initialized prolog variables share the lexical binding machinery used by let.
-        let mut xml_method = false;
+
         while p.peek() == "declare"
             && (p.next_is("variable")
                 || p.next_is("function")
@@ -542,22 +546,14 @@ pub(super) fn parse(
                     return Err(p.coded(XPST0003, "expected output option string"));
                 }
                 let value = p.string_literal(literal)?;
-                match option.local.as_str() {
-                    "method" if xml_method => {
-                        return Err(p.coded(XQST0110, "duplicate output method"));
-                    }
-                    "method" if value.trim() == "xml" => xml_method = true,
-                    "indent" if declarations.indent.is_some() => {
-                        return Err(p.coded(XQST0110, "duplicate output indentation"));
-                    }
-                    "indent" => {
-                        declarations.indent = Some(match value.trim() {
-                            "yes" | "true" | "1" => true,
-                            "no" | "false" | "0" => false,
-                            _ => return Err(p.coded(SEPM0016, "invalid output indentation")),
-                        })
-                    }
-                    _ => return Err(p.error("unsupported output option or method")),
+                if target.is_some() {
+                    return Err(p.coded(XQST0108, "output options require a main module"));
+                }
+                if !functions::output_option(&option.local) {
+                    return Err(p.coded(XQST0109, "unknown output option"));
+                }
+                if declarations.output.insert(option.local, value).is_some() {
+                    return Err(p.coded(XQST0110, "duplicate output option"));
                 }
                 p.expect(";")?;
                 continue;

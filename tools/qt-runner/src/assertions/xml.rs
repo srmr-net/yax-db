@@ -217,7 +217,7 @@ mod tests {
             assert_eq!(path, "expected.xml");
             Ok("<a></a>".to_owned())
         };
-        assert!(check(&result, &items, &load, &mut |_| unreachable!()).unwrap());
+        assert!(check(None, &result, &items, &load, &mut |_| unreachable!()).unwrap());
     }
 
     #[test]

@@ -3,7 +3,7 @@ use super::*;
 use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 pub(super) mod collections;
 mod data;
-pub(super) use data::serialize;
+pub(super) use data::{output_option, serialize_bytes, serialize_query};
 mod equality;
 pub(super) use equality::{bucket as numeric_bucket, equal as atomic_equal};
 mod higher_order;

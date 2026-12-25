@@ -171,7 +171,15 @@ fn normalize(s: &str) -> String {
         .join(" ")
 }
 
+pub fn needs_output(a: &Element) -> bool {
+    matches!(
+        a.name.as_str(),
+        "serialization-matches" | "assert-serialization" | "assert-serialization-error"
+    ) || a.children.iter().any(needs_output)
+}
+
 pub fn check(
+    output: Option<std::result::Result<&str, &str>>,
     a: &Element,
     items: &[Item<'_>],
     load: &impl Fn(&str) -> Check<String>,
@@ -188,7 +196,7 @@ pub fn check(
             let any = kind == "any-of";
             let mut unknown = None;
             for child in &a.children {
-                match check(child, items, load, evaluate) {
+                match check(output, child, items, load, evaluate) {
                     Ok(result) if result == any => return Ok(any),
                     Err(e) => unknown = Some(e),
                     _ => {}
@@ -199,9 +207,28 @@ pub fn check(
             }
             !any
         }
-        "not" if a.children.len() == 1 => !check(&a.children[0], items, load, evaluate)?,
+        "not" if a.children.len() == 1 => !check(output, &a.children[0], items, load, evaluate)?,
         "assert-true" | "assert-false" => {
             items == [Item::Atomic(Atomic::Boolean(kind == "assert-true"))]
+        }
+        "assert-serialization-error" => {
+            matches!(output,Some(Err(code)) if a.get("code")=="*" || a.get("code")==code)
+        }
+        "serialization-matches" | "assert-serialization" => {
+            let Some(Ok(value)) = output else {
+                return Err(("FAIL", format!("unexpected serialization error {output:?}")));
+            };
+            let file = a.attr("file").map(load).transpose()?;
+            let expected = file.as_deref().unwrap_or(text);
+            if kind == "serialization-matches" {
+                regexml::Regex::xpath(expected, a.get("flags"))
+                    .map_err(|_| ("SKIP", format!("invalid serialization regex {expected:?}")))?
+                    .is_match(value)
+            } else if matches!(a.get("normalize-space"), "true" | "1") {
+                normalize(value) == normalize(expected)
+            } else {
+                value == expected
+            }
         }
         "assert" => evaluate(text)?,
         "assert-xml" if a.children.is_empty() => {
@@ -309,4 +336,25 @@ fn integer_expectations_cross_machine_boundaries() {
         literal("9223372036854775808").unwrap(),
         literal("9223372036854775809").unwrap()
     ));
+}
+
+#[test]
+fn serialized_assertions_preserve_flags_errors_and_alternatives() {
+    let result=catalog::parse(r#"<result><any-of><assert-serialization-error code="SERE0023"/><all-of><serialization-matches flags="i">^abc$</serialization-matches><assert-serialization file="value.txt"/></all-of></any-of></result>"#).unwrap();
+    let test = |value| {
+        check(
+            Some(value),
+            &result,
+            &[],
+            &|file| {
+                assert_eq!(file, "value.txt");
+                Ok("ABC".into())
+            },
+            &mut |_| unreachable!(),
+        )
+    };
+    assert!(test(Ok("ABC")).unwrap());
+    assert!(!test(Ok("abc")).unwrap());
+    assert!(test(Err("SERE0023")).unwrap());
+    assert!(test(Err("SEPM0016")).is_err());
 }

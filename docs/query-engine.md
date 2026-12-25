@@ -790,9 +790,42 @@ clauses. All window and boundary variable names must be distinct.
 
 Windows stream in start order. The engine retains overlapping input and
 limits each window to one million items. Long overlapping windows can
-require quadratic work. For XML output, the native serializer accepts
-`output:method "xml"` and `output:indent "yes"` or `"no"` in the
-`http://www.w3.org/2010/xslt-xquery-serialization` namespace.
+require quadratic work.
+
+### XQuery output
+
+The main module can set serialization parameters using the predefined
+`output` prefix or any prefix bound to
+`http://www.w3.org/2010/xslt-xquery-serialization`. Each parameter may
+appear once. Library declarations raise `XQST0108`, unknown parameters
+raise `XQST0109` and duplicate declarations raise `XQST0110`.
+
+```xquery
+declare option output:method "adaptive";
+declare option output:item-separator " | ";
+(1, [true(), ()], fn:count#1)
+```
+
+This yields `1 | [true(),()] | fn:count#1`. The item separator applies
+only to the outer sequence. Adaptive output preserves nested sequences,
+quotes strings, expands QNames and renders nodes as XML. HTML and XHTML
+support HTML 4 and 5 rules for empty elements, document types, URI
+attributes and content-type metadata. Set `output:html-version` explicitly
+to select a version. HTML defaults to 4 and XHTML to 5.
+
+`Query::evaluate` returns XDM items. Use `serialize_result` on existing
+items, `evaluate_serialized` for a string or `evaluate_bytes` for encoded
+output including a requested byte order mark. Supported encodings are
+UTF-8, UTF-16 (including LE and BE), ASCII and ISO-8859-1. An explicit
+XML method includes the declaration by default. The legacy `evaluate_xml`
+entry point retains fragment defaults. The same renderer handles
+`fn:serialize()` with its own parameters independently of the prolog.
+
+`output:parameter-document` resolves against the module base URI. Bind
+a document or text in the dynamic context or register a restricted
+`set_parameter_resolver` callback. The text resolver is a fallback.
+Direct declarations override document values. Specify character maps
+in a parameter document or the options passed to `fn:serialize()`.
 
 ### Ordering XQuery results
 

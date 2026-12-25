@@ -40,8 +40,15 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 28,194 (89.37%) | 418 | 2,887 | 22 | 28 |
-| QT4 | 33,108 | 28,328 (85.56%) | 419 | 4,303 | 21 | 37 |
+| QT3 | 31,549 | 28,555 (90.51%) | 287 | 2,659 | 22 | 26 |
+| QT4 | 33,108 | 28,693 (86.66%) | 288 | 4,074 | 21 | 32 |
+
+[XQuery output declarations](query-engine.md#xquery-output) and serialization
+assertions added 361 QT3 passes and 365 QT4 passes without losing a pass.
+All HTML cases pass (64 QT3, 65 QT4), as do all 49 XHTML cases in each
+catalog. Each adaptive set passes 88 cases and skips one XSD 1.1 dependency.
+The two cases requiring serialization to be disabled are excluded from
+the 37 passes in each `prod-OptionDecl.serialization` set.
 
 All 41 in-scope `prod-DecimalFormatDecl` cases pass in each catalog.
 Decimal formats and QT environment support added 504 XPath and 628 XQuery
@@ -285,6 +292,11 @@ matter unless `ignore-prefixes` is true. Text whitespace is significant
 unless the assertion requests normalization. Invalid expected fragments
 and missing files remain unverified.
 
+For serialization assertions the runner serializes the evaluated sequence
+once with the main module's output parameters. It compares exact text or
+applies XPath regex flags. Only errors from this step can satisfy
+`assert-serialization-error`. Other assertions retain the original XDM items.
+
 The runner also checks boolean, count,
 empty, string, basic type, literal equality, sequence and compound
 assertions. For `assert`, the runner binds the original XDM sequence to
@@ -345,6 +357,9 @@ An expected error is also a successful outcome when the code matches.
 | `assert-true`, `assert-false` | Boolean value |
 | `assert-string-value` | String representation and requested normalization |
 | `assert-xml` | XML result comparison |
+| `assert-serialization` | Inline or file-backed serialized text |
+| `serialization-matches` | XPath regex and flags applied to serialized text |
+| `assert-serialization-error` | Serialization error code or wildcard |
 | `assert-permutation` | Order-independent comparison preserving multiplicity |
 | `error` | Expected error code |
 | `all-of`, `any-of`, `not` | Recursive combinations of assertions |

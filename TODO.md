@@ -56,7 +56,8 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Implement native calendar and duration arithmetic and comparisons.
 - [x] Evaluate QT XPath `assert` expressions against typed `$result` values, including maps and arrays.
 - [x] Compare inline and file-backed QT XML result assertions structurally.
-- [ ] Extend QT serialization assertions and schema-dependent environments.
+- [x] Check serialized strings, regular expressions and serialization errors in the QT runner.
+- [ ] Support schema-dependent QT environments.
 - [ ] Add isolated workers, timeouts and automated CI comparison against the QT3 baseline.
 
 ### Native XPath
@@ -83,6 +84,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Implement `xml-to-json()` for stored and constructed nodes, including indentation, escape validation and duplicate keys.
 - [x] Apply JSON duplicate-key policies in `parse-json`, `json-doc` and `json-to-xml`.
 - [x] Add serialization parameters and XML, HTML, XHTML, JSON, text and adaptive output.
+- [x] Share serialization between `fn:serialize()` and XQuery `declare option output:*` declarations.
 - [x] Extend numeric and Gregorian date/time pictures and generate ICU locale sort keys.
 - [x] Preserve namespace declarations and resolve resource URIs and inherited XML bases.
 - [x] Support [named and default decimal formats](docs/query-engine.md#decimal-formats) in queries and QT environments.

@@ -33,6 +33,7 @@ mod xdm;
 use crate::{Document, NameKind};
 use parser::{Expr, Kind, Step};
 use std::collections::HashMap;
+
 pub use xdm::*;
 
 const MATH_NS: &str = "http://www.w3.org/2005/xpath-functions/math";
@@ -80,7 +81,15 @@ pub enum ErrorCode {
     XQST0111,
     XQST0114,
     XQST0103,
+    XQST0108,
+    XQST0109,
+    XQST0119,
     XQST0110,
+    SEPM0004,
+    SESU0007,
+    SERE0014,
+    SERE0015,
+    SERE0008,
     XQST0090,
     XQST0118,
     XQDY0025,
@@ -196,10 +205,10 @@ impl ErrorCode {
             XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059 | XQST0088
             | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0032 | XQST0033
             | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
-            | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0110
-            | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076
-            | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008
-            | XPST0017 | XPST0081 => ErrorPhase::Static,
+            | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0108
+            | XQST0109 | XQST0119 | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070
+            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051
+            | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -307,6 +316,34 @@ impl Default for StaticContext {
         }
     }
 }
+fn resolve_eqname(name: &str, ns: &HashMap<String, String>) -> Result<QName, ErrorCode> {
+    let name = name.trim_matches([' ', '\t', '\r', '\n']);
+    let (uri, local) = if let Some(eq) = name.strip_prefix("Q{") {
+        let (uri, local) = eq.split_once('}').ok_or(XPST0003)?;
+        if uri.contains('{') {
+            return Err(XPST0003);
+        }
+        (
+            uri.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
+            local,
+        )
+    } else if let Some((prefix, local)) = name.split_once(':') {
+        if !crate::import::ncname(prefix) {
+            return Err(XPST0003);
+        }
+        (ns.get(prefix).ok_or(XPST0081)?.clone(), local)
+    } else {
+        (String::new(), name)
+    };
+    if !crate::import::ncname(local) {
+        return Err(XPST0003);
+    }
+    Ok(QName {
+        uri,
+        local: local.into(),
+    })
+}
+
 impl StaticContext {
     /// Set an absolute base URI for subsequently compiled queries.
     pub fn set_base_uri(&mut self, uri: &str) -> Result<(), ErrorCode> {
@@ -411,6 +448,7 @@ struct Resources<'a> {
     documents: HashMap<String, &'a Document>,
     texts: HashMap<String, String>,
     text_resolver: Option<Arc<TextResolver>>,
+    parameter_resolver: Option<Arc<TextResolver>>,
     entity_resolver: Option<Arc<TextResolver>>,
     collections: HashMap<String, Vec<String>>,
 }
@@ -504,6 +542,13 @@ impl<'a> DynamicContext<'a> {
     ) {
         Arc::make_mut(&mut self.resources).text_resolver = Some(Arc::new(resolver));
     }
+    /// Resolve output parameter documents without granting unparsed-text() file access.
+    pub fn set_parameter_resolver(
+        &mut self,
+        resolver: impl Fn(&str) -> Result<String, ErrorCode> + Send + Sync + 'static,
+    ) {
+        Arc::make_mut(&mut self.resources).parameter_resolver = Some(Arc::new(resolver));
+    }
     /// Opt into external general entities in parse-xml(). The callback must
     /// restrict allowed absolute URIs and bound its own I/O. External subsets
     /// and parameter entities are never fetched.
@@ -593,17 +638,30 @@ impl Query {
         Ok(items)
     }
 
-    /// Serialize the complete result as XML, honoring declared indentation.
-    /// The result may be an XML fragment or an empty string.
+    /// Serialize an evaluated sequence with this main module's output parameters.
+    pub fn serialize_result(
+        &self,
+        items: &[Item<'_>],
+        context: &DynamicContext<'_>,
+    ) -> Result<String, Error> {
+        functions::serialize_query(items, self, context, false)
+            .map_err(|(code, message)| Error::new(&self.source, self.expr.offset, code, message))
+    }
+
+    /// Evaluate and serialize using the declared method (XML by default).
+    pub fn evaluate_serialized(&self, context: &DynamicContext<'_>) -> Result<String, Error> {
+        self.serialize_result(&self.evaluate(context)?, context)
+    }
+
+    /// Evaluate with the declared output encoding and byte order mark.
+    pub fn evaluate_bytes(&self, context: &DynamicContext<'_>) -> Result<Vec<u8>, Error> {
+        functions::serialize_bytes(&self.evaluate(context)?, self, context)
+            .map_err(|(code, message)| Error::new(&self.source, self.expr.offset, code, message))
+    }
+
+    /// Legacy fragment output omits the XML declaration by default.
     pub fn evaluate_xml(&self, context: &DynamicContext<'_>) -> Result<String, Error> {
-        let items = self.evaluate(context)?;
-        let options = self.declarations.indent.map(|indent| {
-            vec![Item::Function(FunctionItem::map(vec![(
-                Atomic::String("indent".into()),
-                vec![Item::Atomic(Atomic::Boolean(indent))],
-            )]))]
-        });
-        functions::serialize(&items, options.as_ref())
+        functions::serialize_query(&self.evaluate(context)?, self, context, true)
             .map_err(|(code, message)| Error::new(&self.source, self.expr.offset, code, message))
     }
 

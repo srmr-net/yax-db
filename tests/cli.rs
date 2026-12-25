@@ -439,3 +439,23 @@ fn xquery_module_imports_stay_in_the_query_directory() {
         );
     }
 }
+
+#[test]
+fn xquery_declared_encoding_and_local_parameter_document() {
+    let w = Workspace::new("xquery-output");
+    fs::write(w.0.join("in.xml"), "<r>café</r>").unwrap();
+    w.run(&["import", "in.xml", "db.yax"]);
+    fs::write(w.0.join("output.xml"),r#"<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization"><method value="text"/><encoding value="UTF-16LE"/></serialization-parameters>"#).unwrap();
+    fs::write(w.0.join("q.xq"),"declare option output:parameter-document 'output.xml'; declare option output:byte-order-mark 'yes'; /r").unwrap();
+    assert_eq!(
+        w.run(&["xquery", "db.yax", "--file", "q.xq"]),
+        b"\xff\xfec\0a\0f\0\xe9\0"
+    );
+    assert!(
+        !w.cmd(&["xquery", "db.yax", "unparsed-text('output.xml')"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

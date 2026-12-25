@@ -54,12 +54,21 @@ The first command writes `<titles><title>Rust</title></titles>` for the
 snapshot above. Declare namespace prefixes in the XQuery prolog. A query
 file supplies its own base URI for relative URI resolution.
 
-The CLI uses `Query::evaluate_xml` to buffer the result and apply the default
-XML serialization rules. Return nodes directly. Calling `serialize()` inside
-the query produces a string whose markup will be escaped. Adjacent atomic
-values are space-separated. Output can be a fragment, with no added newline.
-An empty result writes nothing. Query and serialization errors go to stderr
-with a nonzero exit status and leave stdout empty.
+The CLI uses `Query::evaluate_bytes` to buffer the result before writing it.
+By default, it writes an XML fragment without an added newline. Adjacent
+atomic values are space-separated. Return nodes directly to avoid escaping
+the markup a second time. Errors go to stderr and leave stdout empty.
+
+Use [output declarations](docs/query-engine.md#xquery-output) to select XML,
+HTML, XHTML, text, JSON or adaptive output. For example, this command
+writes a JSON array of titles.
+
+```sh
+cargo run -- xquery books.yax 'declare option output:method "json"; array { /books/book/string() }'
+```
+
+The CLI resolves `output:parameter-document` within the query directory,
+or the working directory for an inline query or standard input.
 
 ### Import an XQuery library
 

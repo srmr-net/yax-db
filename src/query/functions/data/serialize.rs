@@ -119,9 +119,15 @@ impl Params {
             if matches!(key, "cdata-section-elements" | "suppress-indentation") {
                 let ns = nodes::bindings(d, i);
                 for name in value.split_whitespace() {
+                    if let Some((uri, local)) =
+                        name.strip_prefix("Q{").and_then(|s| s.split_once('}'))
+                    {
+                        self.names(key).push((uri.into(), local.into()));
+                        continue;
+                    }
                     let (prefix, local) = name.split_once(':').unwrap_or(("", name));
                     let uri = if prefix.is_empty() {
-                        ""
+                        ns.get("").copied().unwrap_or("")
                     } else {
                         *ns.get(prefix).ok_or(BAD)?
                     };
@@ -232,6 +238,10 @@ impl Params {
             [Item::Function(f)] => p.map(f.as_map().ok_or(TYPE)?)?,
             _ => return Err(TYPE),
         }
+        p.finish()
+    }
+    fn finish(mut self) -> Result<Self> {
+        let p = &mut self;
         let method = p.get("method", "xml");
         if !matches!(
             method,
@@ -264,7 +274,56 @@ impl Params {
             }
         }
         p.xml.method = node_method.into();
-        if p.xml.method == "html" && p.get("include-content-type", "yes") == "yes" {
+        use icu_normalizer::{ComposingNormalizer as C, DecomposingNormalizer as D};
+        p.xml.normalize = match p.get("normalization-form", "none") {
+            "none" => None,
+            "NFC" => Some(|s| C::new_nfc().normalize(s)),
+            "NFD" => Some(|s| D::new_nfd().normalize(s)),
+            "NFKC" => Some(|s| C::new_nfkc().normalize(s)),
+            "NFKD" => Some(|s| D::new_nfkd().normalize(s)),
+            _ => return Err((SESU0011, "unknown normalization form")),
+        };
+        if p.values.get("doctype-public").is_some_and(|s| {
+            !s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || " \r\n-'()+,./:=?;!*#@$_%".contains(c))
+        }) || p
+            .values
+            .get("doctype-system")
+            .is_some_and(|s| s.contains('"') && s.contains('\''))
+            || p.values.get("media-type").is_some_and(|s| {
+                s.split(';')
+                    .skip(1)
+                    .any(|p| p.trim().to_ascii_lowercase().starts_with("charset"))
+            })
+        {
+            return Err((SEPM0016, "invalid serialization parameter"));
+        }
+        let web = matches!(p.xml.method.as_str(), "html" | "xhtml");
+        if web {
+            let version = p.get(
+                "html-version",
+                if p.xml.method == "html" {
+                    p.get("version", "4.0")
+                } else {
+                    "5.0"
+                },
+            );
+            let number = version
+                .parse::<f64>()
+                .map_err(|_| (SEPM0016, "invalid HTML version"))?;
+            if !matches!(number, 4.0 | 4.01 | 5.0) {
+                return Err((SESU0013, "unsupported HTML version"));
+            }
+            p.xml.html5 = number == 5.;
+        }
+        p.xml.max_char = match p.get("encoding", "UTF-8").to_ascii_lowercase().as_str() {
+            "us-ascii" | "ascii" => Some(127),
+            "iso-8859-1" => Some(255),
+            "utf-8" | "utf8" | "utf-16" | "utf-16le" | "utf-16be" => None,
+            _ => return Err((SESU0007, "unsupported output encoding")),
+        };
+        if web && p.get("include-content-type", "yes") == "yes" {
+            p.xml.media_type = p.get("media-type", "text/html").into();
             p.xml.html_encoding = Some(p.get("encoding", "UTF-8").into());
         }
         p.xml.escape_uri_attributes = matches!(p.xml.method.as_str(), "html" | "xhtml")
@@ -285,10 +344,14 @@ impl Params {
             } else {
                 format!(" SYSTEM {}", literal(system)?)
             });
-        } else if p.xml.method == "html" && p.get("html-version", "").starts_with('5') {
+        } else if p.xml.method == "html"
+            && let Some(public) = p.values.get("doctype-public")
+        {
+            p.xml.doctype = Some(format!(" PUBLIC \"{public}\""));
+        } else if p.xml.html5 {
             p.xml.doctype = Some(String::new())
         }
-        Ok(p)
+        Ok(self)
     }
     fn node(&self, n: &Node<'_>, adaptive: bool) -> Result<String> {
         if matches!(n.kind(), NodeKind::Value(ValueKind::Namespace(_))) {
@@ -325,6 +388,27 @@ impl Params {
         if self.xml.method == "text" {
             return Ok(n.string_value());
         }
+        if self.xml.method == "html" {
+            let doc = n.document();
+            let records = doc.table().records();
+            for (pre, record) in records
+                .iter()
+                .enumerate()
+                .skip(n.pre())
+                .take(records[n.pre()].subtree_size() as usize)
+            {
+                if let Some(value) = doc.value(pre) {
+                    if matches!(
+                        record.kind(),
+                        NodeKind::Value(ValueKind::ProcessingInstruction(_))
+                    ) && value.contains('>')
+                    {
+                        return Err((SERE0015, "HTML processing instruction contains >"));
+                    }
+                    check_html(value)?;
+                }
+            }
+        }
         let mut out = Vec::new();
         n.document()
             .write_output(n.pre(), &mut out, &self.xml)
@@ -332,8 +416,21 @@ impl Params {
         String::from_utf8(out).map_err(|_| WRITE)
     }
     fn quote(&self, s: &str) -> Result<String> {
-        let s = normalize(s.to_owned(), self.get("normalization-form", "none"))?;
-        let quoted = serde_json::Value::String(s).to_string().replace('/', "\\/");
+        let normalized = self.xml.normalize.map(|f| f(s));
+        let s = normalized.as_deref().unwrap_or(s);
+        // Character map replacements bypass JSON quoting.
+        let mut quoted = String::from("\"");
+        let mut start = 0;
+        for (i, c) in s.char_indices() {
+            if let Some(value) = self.xml.replacements.get(&c) {
+                let part = serde_json::Value::String(s[start..i].into()).to_string();
+                quoted.push_str(&part[1..part.len() - 1].replace('/', "\\/"));
+                quoted.push_str(value);
+                start = i + c.len_utf8();
+            }
+        }
+        let part = serde_json::Value::String(s[start..].into()).to_string();
+        quoted.push_str(&part[1..].replace('/', "\\/"));
         let max = match self.get("encoding", "").to_ascii_lowercase().as_str() {
             "iso-8859-1" => 255,
             "us-ascii" | "ascii" => 127,
@@ -388,7 +485,7 @@ impl Params {
                         };
                         if !adaptive
                             && self.get("allow-duplicate-names", "no") != "yes"
-                            && !names.insert(key.clone())
+                            && !names.insert(k.string_value())
                         {
                             return Err((SERE0022, "duplicate JSON name"));
                         }
@@ -405,6 +502,17 @@ impl Params {
                     }
                     ("[", "]")
                 } else if adaptive {
+                    if let Some(name) = f.name() {
+                        let prefix = match name.uri.as_str() {
+                            FN => "fn",
+                            XS => "xs",
+                            MAP_NS => "map",
+                            ARRAY_NS => "array",
+                            MATH_NS => "math",
+                            _ => return Ok(x.string_value()),
+                        };
+                        return Ok(format!("{prefix}:{}#{}", name.local, f.arity()));
+                    }
                     return Ok(x.string_value());
                 } else {
                     return Err(WRITE);
@@ -425,7 +533,17 @@ impl Params {
                 Atomic::Double(d) if !d.is_finite() && !adaptive => {
                     return Err((SERE0020, "non-finite number"));
                 }
-                Atomic::Double(d) if adaptive && d.is_finite() => format!("{d:e}"),
+                Atomic::Double(_) if adaptive && v.type_name() == "float" => {
+                    format!("xs:float(\"{}\")", v.string_value())
+                }
+                Atomic::Double(d) if adaptive && d.is_finite() => {
+                    let s = format!("{d:e}");
+                    if s.contains('.') {
+                        s
+                    } else {
+                        s.replace('e', ".0e")
+                    }
+                }
                 Atomic::Boolean(_)
                 | Atomic::Double(_)
                 | Atomic::Integer(_)
@@ -434,10 +552,19 @@ impl Params {
                 Atomic::QName(q) if adaptive => format!("Q{{{}}}{}", q.uri, q.local),
                 _ if adaptive => {
                     let s = format!("\"{}\"", v.string_value().replace('"', "\"\""));
-                    if matches!(v.type_name(), "string" | "untypedAtomic" | "anyURI") {
+                    if matches!(v.primitive(), Atomic::String(_) | Atomic::UntypedAtomic(_))
+                        || v.type_name() == "anyURI"
+                    {
                         s
                     } else {
-                        format!("xs:{}({s})", v.type_name())
+                        format!(
+                            "xs:{}({s})",
+                            match v.type_name() {
+                                "dateTimeStamp" => "dateTime",
+                                "yearMonthDuration" | "dayTimeDuration" => "duration",
+                                t => t,
+                            }
+                        )
                     }
                 }
                 _ => self.quote(&v.string_value())?,
@@ -449,8 +576,16 @@ pub(in crate::query) fn serialize(
     input: &[Item<'_>],
     options: Option<&Sequence<'_>>,
 ) -> Result<String> {
-    let p = Params::parse(options)?;
-    let method = p.get("method", "xml");
+    render(input, Params::parse(options)?)
+}
+fn check_html(text: &str) -> Result<()> {
+    if text.chars().any(|c| matches!(c, '\u{7f}'..='\u{9f}')) {
+        return Err((SERE0014, "control character in HTML output"));
+    }
+    Ok(())
+}
+fn render(input: &[Item<'_>], mut p: Params) -> Result<String> {
+    let method = p.values.get("method").map_or("xml", String::as_str);
     let mut out = Vec::new();
     if method == "json" {
         return p.member(input, false, 0);
@@ -483,8 +618,37 @@ pub(in crate::query) fn serialize(
         }
         out.extend_from_slice(b"?>");
     }
+    let flattened = collections::flatten(input);
+    if matches!(method, "xml" | "xhtml")
+        && (p.get("standalone", "omit") != "omit" || p.values.contains_key("doctype-system"))
+    {
+        let mut roots = 0;
+        let mut check = |kind: NodeKind| match kind {
+            NodeKind::Element(_) => roots += 1,
+            NodeKind::Value(ValueKind::Text) => roots += 2,
+            _ => (),
+        };
+        for x in flattened.iter() {
+            match x {
+                Item::Node(n) if n.pre() == 0 => {
+                    let d = n.document();
+                    for i in std::iter::successors(d.table().first_child(0), |&i| {
+                        d.table().next_sibling(i)
+                    }) {
+                        check(d.table().records()[i].kind());
+                    }
+                }
+                Item::Node(n) => check(n.kind()),
+                Item::Atomic(_) => check(NodeKind::Value(ValueKind::Text)),
+                _ => return Err(WRITE),
+            }
+        }
+        if roots != 1 {
+            return Err((SEPM0004, "expected a single document element"));
+        }
+    }
     let mut atomic = false;
-    for (i, x) in collections::flatten(input).iter().enumerate() {
+    for (i, x) in flattened.iter().enumerate() {
         if i > 0
             && let Some(sep) = p.values.get("item-separator")
         {
@@ -504,31 +668,169 @@ pub(in crate::query) fn serialize(
                 return Err(WRITE);
             }
             Item::Node(n) if method != "text" => {
-                out.extend_from_slice(p.node(n, false)?.as_bytes())
+                out.extend_from_slice(p.node(n, false)?.as_bytes());
+                if matches!(n.kind(), NodeKind::Element(_) | NodeKind::Document) {
+                    p.xml.doctype = None;
+                }
             }
             Item::Node(n)
                 if matches!(
                     n.kind(),
                     NodeKind::Value(ValueKind::Comment | ValueKind::ProcessingInstruction(_))
                 ) => {}
-            _ => p
-                .xml
-                .text(&mut out, &x.string_value(), false)
-                .map_err(|_| WRITE)?,
+            _ => {
+                let value = x.string_value();
+                if method == "html" {
+                    check_html(&value)?;
+                }
+                p.xml.text(&mut out, &value, false).map_err(|_| WRITE)?;
+            }
         }
     }
-    let s = String::from_utf8(out).map_err(|_| WRITE)?;
-    normalize(s, p.get("normalization-form", "none"))
+    String::from_utf8(out).map_err(|_| WRITE)
 }
 
-fn normalize(s: String, form: &str) -> Result<String> {
-    use icu_normalizer::{ComposingNormalizer as C, DecomposingNormalizer as D};
-    Ok(match form {
-        "none" => s,
-        "NFC" => C::new_nfc().normalize(&s),
-        "NFD" => D::new_nfd().normalize(&s),
-        "NFKC" => C::new_nfkc().normalize(&s),
-        "NFKD" => D::new_nfkd().normalize(&s),
-        _ => return Err((SESU0011, "unknown normalization form")),
-    })
+pub(in crate::query) fn output_option(key: &str) -> bool {
+    boolean(key)
+        || matches!(
+            key,
+            "parameter-document"
+                | "standalone"
+                | "method"
+                | "json-node-output-method"
+                | "encoding"
+                | "version"
+                | "html-version"
+                | "media-type"
+                | "doctype-system"
+                | "doctype-public"
+                | "item-separator"
+                | "normalization-form"
+                | "suppress-indentation"
+                | "cdata-section-elements"
+        )
+}
+
+pub(in crate::query) fn serialize_query(
+    input: &[Item<'_>],
+    query: &Query,
+    ctx: &DynamicContext<'_>,
+    legacy: bool,
+) -> Result<String> {
+    render(input, query_params(query, ctx, legacy)?)
+}
+
+pub(in crate::query) fn serialize_bytes(
+    input: &[Item<'_>],
+    query: &Query,
+    ctx: &DynamicContext<'_>,
+) -> Result<Vec<u8>> {
+    let p = query_params(query, ctx, false)?;
+    let encoding = p.get("encoding", "UTF-8").to_ascii_lowercase();
+    let bom = p.get("byte-order-mark", "no") == "yes";
+    let s = render(input, p)?;
+    match encoding.as_str() {
+        "utf-16" | "utf-16be" | "utf-16le" => {
+            let little = encoding == "utf-16le";
+            let mark = (bom || encoding == "utf-16").then_some(0xfeff);
+            Ok(mark
+                .into_iter()
+                .chain(s.encode_utf16())
+                .flat_map(|u| {
+                    if little {
+                        u.to_le_bytes()
+                    } else {
+                        u.to_be_bytes()
+                    }
+                })
+                .collect())
+        }
+        "iso-8859-1" | "ascii" | "us-ascii" => {
+            let max = if encoding == "iso-8859-1" { 255 } else { 127 };
+            s.chars()
+                .map(|c| {
+                    if c as u32 <= max {
+                        Ok(c as u8)
+                    } else {
+                        Err((SERE0008, "unrepresentable character"))
+                    }
+                })
+                .collect()
+        }
+        _ if bom => Ok([b"\xef\xbb\xbf", s.as_bytes()].concat()),
+        _ => Ok(s.into_bytes()),
+    }
+}
+
+fn query_params(query: &Query, ctx: &DynamicContext<'_>, legacy: bool) -> Result<Params> {
+    let options = &query.declarations.output;
+    let mut p = Params::default();
+    if let Some(location) = options.get("parameter-document") {
+        let missing = (XQST0119, "cannot load serialization parameters");
+        let uri = resolve_uri(location.trim(), query.base_uri.as_deref()).map_err(|_| missing)?;
+        let resources = &ctx.resources;
+        let owned;
+        let doc = if let Some(d) = resources.documents.get(&uri) {
+            *d
+        } else {
+            let text = if let Some(text) = resources.texts.get(&uri) {
+                text.clone()
+            } else {
+                resources
+                    .parameter_resolver
+                    .as_ref()
+                    .or(resources.text_resolver.as_ref())
+                    .ok_or(missing)?(&uri)
+                .map_err(|_| missing)?
+            };
+            owned = Document::from_xml(&text).map_err(|_| missing)?;
+            &owned
+        };
+        let root = elements(doc, 0).next().ok_or(missing)?;
+        p.element(&Node::stored(doc, root).ok_or(missing)?)
+            .map_err(|_| missing)?;
+    }
+    let invalid = (SEPM0016, "invalid output parameter");
+    for (key, value) in options {
+        let k = key.as_str();
+        let v = if k == "item-separator" {
+            value.as_str()
+        } else {
+            value.trim()
+        };
+        let v = match k {
+            "parameter-document" => continue,
+            "suppress-indentation" | "cdata-section-elements" => {
+                p.names(k).clear();
+                for name in v.split_whitespace() {
+                    let mut q = resolve_eqname(name, &query.namespaces).map_err(|_| invalid)?;
+                    if !name.contains(':')
+                        && !name.starts_with("Q{")
+                        && let Some(uri) = query.namespaces.get("")
+                    {
+                        q.uri.clone_from(uri);
+                    }
+                    p.names(k).push((q.uri, q.local));
+                }
+                continue;
+            }
+            k if boolean(k) || k == "standalone" => match v {
+                "true" | "yes" | "1" => "yes",
+                "false" | "no" | "0" => "no",
+                "omit" if k == "standalone" => "omit",
+                _ => return Err(invalid),
+            },
+            "method" | "json-node-output-method" => v.strip_prefix("Q{}").unwrap_or(v),
+            _ => v,
+        };
+        p.values.insert(key.clone(), v.into());
+    }
+    if p.get("method", "xml") == "xml"
+        && (p.values.contains_key("standalone") || p.values.contains_key("method") && !legacy)
+    {
+        p.values
+            .entry("omit-xml-declaration".into())
+            .or_insert("no".into());
+    }
+    p.finish()
 }

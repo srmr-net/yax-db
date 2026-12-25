@@ -74,7 +74,7 @@ fn read_library(root: &Path, location: &str) -> Result<String, String> {
     fs::read_to_string(file).map_err(|e| e.to_string())
 }
 
-fn xquery(input: &str, args: &[String]) -> Result<String, Box<dyn Error>> {
+fn xquery(input: &str, args: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut context = StaticContext::default();
     let mut source = String::new();
     let mut query_path = None;
@@ -103,10 +103,15 @@ fn xquery(input: &str, args: &[String]) -> Result<String, Box<dyn Error>> {
     context
         .set_base_uri(&base)
         .map_err(|_| "invalid query base URI")?;
-    context.set_module_resolver(move |_, uri| read_library(&root, uri));
+    let module_root = root.clone();
+    context.set_module_resolver(move |_, uri| read_library(&module_root, uri));
     let query = context.compile(Language::XQuery, expression)?;
     let doc = Document::open(input)?;
-    Ok(query.evaluate_xml(&DynamicContext::document(&doc))?)
+    let mut ctx = DynamicContext::document(&doc);
+    ctx.set_parameter_resolver(move |uri| {
+        read_library(&root, uri).map_err(|_| yax_db::query::ErrorCode::FOUT1170)
+    });
+    Ok(query.evaluate_bytes(&ctx)?)
 }
 
 fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
@@ -138,7 +143,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             writeln!(out, "generation {}", next.metadata().generation)?;
         }
         [cmd, input, args @ ..] if cmd == "xquery" => {
-            out.write_all(xquery(input, args)?.as_bytes())?;
+            out.write_all(&xquery(input, args)?)?;
         }
         [cmd, input, expr, bindings @ ..] if cmd == "query" => {
             let namespaces = bindings

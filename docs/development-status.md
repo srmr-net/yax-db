@@ -67,8 +67,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 ### XQuery execution
 
 - **CLI.** `xquery` opens a snapshot with `Document::open` and evaluates
-  against its document node. `Query::evaluate_xml` buffers the complete
-  result before writing XML. The [CLI tests](../tests/cli.rs) compare
+  against its document node. `Query::evaluate_bytes` buffers the complete
+  result using [XQuery output declarations](query-engine.md#xquery-output)
+  and the same renderer as `fn:serialize()`. The [CLI tests](../tests/cli.rs) compare
   constructed output with Rust evaluation on an immutable memory map.
 - **[Declared functions](query-engine.md#declared-xquery-functions).** Resolve
   expanded names and arities after parsing the prolog. Direct calls and
@@ -106,8 +107,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 
 - Integer-key merges use a temporary hash index. Ordinary map lookups and
   mixed-key merges still scan entries. Updates copy collection entries.
-- Schema-aware serialization, complete HTML
-  output rules and nonstandard JSON syntax extensions
+- Schema-aware serialization and nonstandard JSON syntax extensions
   remain open. Stored imports reject DTDs. Query-time `parse-xml` permits
   limited non-recursive general entities. External entities require an
   explicit resolver. Existing snapshots need
@@ -140,7 +140,7 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-28,194 of 31,549 QT3 cases and 28,328 of 33,108 QT4 cases. Indexed and
+28,555 of 31,549 QT3 cases and 28,693 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -234,15 +234,15 @@ categories and suite revisions.
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
 2. Review the full XQuery checkpoint for a tracked baseline. Investigate
-   the remaining collection and serialization mismatches.
-3. Triage the shared mismatches above and extend serialization assertion
-   coverage. Keep schema-dependent environments separate from untyped tests.
+   the remaining collection and global variable mismatches.
+3. Triage the shared mismatches above. Keep schema-dependent environments
+   separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large
    computed inputs. Retain the benchmark as a regression check.
 
 ## Resume development
 
-The latest serial workspace run passed **312 tests with two ignored**.
+The latest serial workspace run passed **319 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

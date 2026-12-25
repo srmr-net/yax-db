@@ -302,6 +302,11 @@ impl Set<'_> {
         };
         // Bind the original XDM sequence once, only for cases with XPath assertions.
         // Assertion errors cannot satisfy an expected error on the query itself.
+        let output = assertions::needs_output(result).then(|| {
+            query
+                .serialize_result(&items, &ctx)
+                .map_err(|e| e.code_name().to_string())
+        });
         let mut bound = false;
         let mut evaluate = |source: &str| {
             if !bound {
@@ -325,11 +330,23 @@ impl Set<'_> {
                 .ok_or_else(|| skip("undefined effective boolean value in assert"))
         };
         if !assertions::check(
+            output
+                .as_ref()
+                .map(|r| r.as_ref().map(String::as_str).map_err(String::as_str)),
             result,
             &items,
             &|file| read(self.dir, file, self.root),
             &mut evaluate,
         )? {
+            if let Some(output) = output {
+                return Err((
+                    "FAIL",
+                    format!(
+                        "serialized: {:?}",
+                        output.map(|v| v.chars().take(350).collect::<String>())
+                    ),
+                ));
+            }
             let sample: Vec<_> = items
                 .iter()
                 .take(3)

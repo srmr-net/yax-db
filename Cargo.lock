@@ -590,6 +590,7 @@ dependencies = [
  "iri-string",
  "percent-encoding",
  "quick-xml",
+ "regexml",
  "serde_json",
  "sha2",
  "yax-db",

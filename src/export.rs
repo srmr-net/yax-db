@@ -53,6 +53,10 @@ fn escaped(out: &mut (impl Write + ?Sized), s: &str, attribute: bool) -> io::Res
 #[derive(Default)]
 pub(crate) struct Output {
     pub method: String,
+    pub normalize: Option<fn(&str) -> String>,
+    pub html5: bool,
+    pub media_type: String,
+    pub max_char: Option<u32>,
     pub html_encoding: Option<String>,
     pub escape_uri_attributes: bool,
     pub indent: bool,
@@ -64,16 +68,102 @@ pub(crate) struct Output {
 fn listed(list: &[(String, String)], n: Name<'_>) -> bool {
     list.iter().any(|(u, l)| u == n.uri && l == n.local)
 }
+const XHTML: &str = "http://www.w3.org/1999/xhtml";
 impl Output {
+    fn html_element(&self, n: Name<'_>) -> bool {
+        match self.method.as_str() {
+            "html" => n.uri.is_empty() || self.html5 && n.uri == XHTML,
+            "xhtml" => n.uri == XHTML || self.html5 && n.uri.is_empty(),
+            _ => false,
+        }
+    }
+    fn output_name<'a>(&self, mut n: Name<'a>) -> Name<'a> {
+        if self.html5
+            && matches!(
+                n.uri,
+                XHTML | "http://www.w3.org/2000/svg" | "http://www.w3.org/1998/Math/MathML"
+            )
+        {
+            n.prefix = "";
+        }
+        n
+    }
+    fn phrasing(&self, n: Name<'_>) -> bool {
+        self.html_element(n)
+            && matches!(
+                n.local.to_ascii_lowercase().as_str(),
+                "script"
+                    | "a"
+                    | "span"
+                    | "b"
+                    | "i"
+                    | "mark"
+                    | "em"
+                    | "strong"
+                    | "small"
+                    | "code"
+                    | "label"
+                    | "sup"
+                    | "sub"
+                    | "abbr"
+                    | "bdi"
+                    | "bdo"
+                    | "cite"
+                    | "data"
+                    | "dfn"
+                    | "kbd"
+                    | "q"
+                    | "s"
+                    | "samp"
+                    | "time"
+                    | "u"
+                    | "var"
+            )
+    }
+    fn void(&self, n: Name<'_>) -> bool {
+        self.html_element(n)
+            && match n.local.to_ascii_lowercase().as_str() {
+                "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link"
+                | "meta" | "param" => true,
+                "source" | "track" | "wbr" | "keygen" => self.html5,
+                "frame" | "isindex" | "basefont" => !self.html5,
+                _ => false,
+            }
+    }
+    fn reference(&self, c: char) -> bool {
+        self.max_char.is_some_and(|max| c as u32 > max)
+            || matches!(self.method.as_str(), "xml" | "xhtml")
+                && matches!(c, '\u{7f}'..='\u{9f}' | '\u{2028}')
+    }
+    fn write_cdata(&self, out: &mut impl Write, text: &str) -> io::Result<()> {
+        let mut start = 0;
+        let chunk = |out: &mut dyn Write, s: &str| {
+            if s.is_empty() {
+                Ok(())
+            } else {
+                write!(out, "<![CDATA[{}]]>", s.replace("]]>", "]]]]><![CDATA[>"))
+            }
+        };
+        for (i, c) in text.char_indices() {
+            if self.reference(c) || self.replacements.contains_key(&c) {
+                chunk(out, &text[start..i])?;
+                start = i + c.len_utf8();
+                self.text(out, &text[i..start], false)?;
+            }
+        }
+        chunk(out, &text[start..])
+    }
     pub fn text(&self, out: &mut impl Write, s: &str, attr: bool) -> io::Result<()> {
         let plain = |out: &mut dyn Write, s: &str| {
+            let normalized = self.normalize.map(|f| f(s));
+            let s = normalized.as_deref().unwrap_or(s);
             if self.method == "text" {
                 out.write_all(s.as_bytes())
             } else {
                 escaped(out, s, attr)
             }
         };
-        if self.replacements.is_empty() {
+        if self.replacements.is_empty() && self.method.is_empty() {
             return plain(out, s);
         }
         let mut start = 0;
@@ -81,6 +171,10 @@ impl Output {
             if let Some(replacement) = self.replacements.get(&c) {
                 plain(out, &s[start..i])?;
                 out.write_all(replacement.as_bytes())?;
+                start = i + c.len_utf8();
+            } else if self.method != "text" && self.reference(c) {
+                plain(out, &s[start..i])?;
+                write!(out, "&#{};", c as u32)?;
                 start = i + c.len_utf8();
             }
         }
@@ -110,10 +204,20 @@ impl Document {
         let name = |pre| self.name(pre).ok_or_else(invalid);
         let value = |pre| self.value(pre).ok_or_else(invalid);
         let mut stack: Vec<(usize, Name<'_>, &str, bool, bool)> = Vec::new();
+        // Track only changed prefix bindings so lookup stays constant-time on deep trees.
+        let mut prefixes = HashMap::<&str, &str>::new();
+        let mut scopes = Vec::<Vec<(&str, Option<&str>)>>::new();
         let mut pre = root.max(1);
         loop {
             while stack.last().is_some_and(|entry| entry.0 == pre) {
                 let (_, n, _, indent, _) = stack.pop().unwrap();
+                for (prefix, old) in scopes.pop().unwrap() {
+                    if let Some(uri) = old {
+                        prefixes.insert(prefix, uri);
+                    } else {
+                        prefixes.remove(prefix);
+                    }
+                }
                 if indent {
                     write!(out, "\n{}", "  ".repeat(stack.len()))?;
                 }
@@ -129,8 +233,42 @@ impl Document {
             };
             match record.kind() {
                 NodeKind::Element(_) => {
-                    let n = name(pre)?;
-                    if first && let Some(id) = &options.doctype {
+                    let original = name(pre)?;
+                    let n = options.output_name(original);
+                    let local = n.local.to_ascii_lowercase();
+                    let html_tag = html && options.html_element(n);
+                    let raw = html
+                        && stack.last().is_some_and(|e| {
+                            options.html_element(e.1)
+                                && matches!(
+                                    e.1.local.to_ascii_lowercase().as_str(),
+                                    "script" | "style"
+                                )
+                        });
+                    if options.html_encoding.is_some()
+                        && options.html_element(n)
+                        && local == "meta"
+                        && stack.last().is_some_and(|e| {
+                            options.html_element(e.1) && e.1.local.eq_ignore_ascii_case("head")
+                        })
+                        && self.table().attributes(pre).ok_or_else(invalid)?.any(|i| {
+                            name(i).is_ok_and(|q| {
+                                q.uri.is_empty()
+                                    && (q.local.eq_ignore_ascii_case("charset")
+                                        || q.local.eq_ignore_ascii_case("http-equiv")
+                                            && self.value(i).is_some_and(|v| {
+                                                v.eq_ignore_ascii_case("content-type")
+                                            }))
+                            })
+                        })
+                    {
+                        pre += record.subtree_size() as usize;
+                        continue;
+                    }
+                    if first
+                        && let Some(id) = &options.doctype
+                        && (!id.is_empty() || local == "html" && options.html_element(n))
+                    {
                         write!(out, "<!DOCTYPE ")?;
                         qualified(&mut out, n)?;
                         writeln!(out, "{id}>")?;
@@ -156,7 +294,18 @@ impl Document {
                         .then(|| self.namespace_scope(pre))
                         .into_iter()
                         .flatten();
+                    let inherited_prefix = |prefix: &str, uri: &str| {
+                        !prefix.is_empty() && prefixes.get(prefix).is_some_and(|v| *v == uri)
+                    };
                     for (prefix, uri) in self.declarations(pre).chain(scope) {
+                        if original.prefix != n.prefix
+                            && (prefix == original.prefix || prefix.is_empty())
+                        {
+                            continue;
+                        }
+                        if inherited_prefix(prefix, uri) {
+                            continue;
+                        }
                         if prefix == "xml" || bindings.contains_key(prefix) {
                             continue;
                         }
@@ -184,7 +333,10 @@ impl Document {
                         write!(out, " xmlns=\"\"")?;
                     }
                     for pos in pre..attrs.end {
-                        let q = name(pos)?;
+                        let q = if pos == pre { n } else { name(pos)? };
+                        if inherited_prefix(q.prefix, q.uri) {
+                            continue;
+                        }
                         if pos != pre && q.prefix.is_empty() {
                             if !q.uri.is_empty() || q.local == "xmlns" {
                                 return Err(invalid());
@@ -220,10 +372,50 @@ impl Document {
                     for pos in attrs.clone() {
                         write!(out, " ")?;
                         qualified(&mut out, name(pos)?)?;
-                        write!(out, "=\"")?;
                         let attr = name(pos)?;
                         let text = value(pos)?;
-                        if options.escape_uri_attributes
+                        if html_tag
+                            && attr.uri.is_empty()
+                            && text.eq_ignore_ascii_case(attr.local)
+                            && matches!(
+                                attr.local.to_ascii_lowercase().as_str(),
+                                "selected"
+                                    | "checked"
+                                    | "disabled"
+                                    | "multiple"
+                                    | "readonly"
+                                    | "defer"
+                                    | "ismap"
+                                    | "nohref"
+                                    | "noshade"
+                                    | "compact"
+                                    | "declare"
+                                    | "nowrap"
+                                    | "noresize"
+                                    | "required"
+                                    | "autofocus"
+                                    | "autoplay"
+                                    | "controls"
+                                    | "hidden"
+                                    | "loop"
+                                    | "muted"
+                                    | "open"
+                                    | "reversed"
+                                    | "async"
+                                    | "allowfullscreen"
+                                    | "formnovalidate"
+                                    | "novalidate"
+                                    | "default"
+                                    | "itemscope"
+                            )
+                        {
+                            continue;
+                        }
+                        write!(out, "=\"")?;
+                        if raw {
+                            out.write_all(text.as_bytes())?;
+                        } else if options.escape_uri_attributes
+                            && options.html_element(n)
                             && attr.uri.is_empty()
                             && matches!(
                                 attr.local.to_ascii_lowercase().as_str(),
@@ -247,7 +439,14 @@ impl Document {
                                 percent_encoding::CONTROLS,
                             )
                             .to_string();
-                            options.text(&mut out, &uri, true)?;
+                            escaped(&mut out, &uri, true)?;
+                        } else if html_tag {
+                            for (i, part) in text.split("&{").enumerate() {
+                                if i != 0 {
+                                    write!(out, "&{{")?;
+                                }
+                                options.text(&mut out, part, true)?;
+                            }
                         } else {
                             options.text(&mut out, text, true)?;
                         }
@@ -256,38 +455,24 @@ impl Document {
                     let head = options
                         .html_encoding
                         .as_deref()
-                        .filter(|_| n.uri.is_empty() && n.local.eq_ignore_ascii_case("head"));
+                        .filter(|_| options.html_element(n) && local == "head");
                     let meta = |out: &mut dyn Write| -> io::Result<()> {
                         if let Some(encoding) = head {
-                            write!(out, "<meta charset=\"")?;
+                            write!(out, "<meta http-equiv=\"Content-Type\" content=\"")?;
+                            escaped(out, &options.media_type, true)?;
+                            write!(out, "; charset=")?;
                             escaped(out, encoding, true)?;
-                            write!(out, "\">")?;
+                            write!(out, "\"{}>", if xhtml { " /" } else { "" })?;
                         }
                         Ok(())
                     };
                     if attrs.end == end {
-                        let void = matches!(
-                            n.local.to_ascii_lowercase().as_str(),
-                            "area"
-                                | "base"
-                                | "br"
-                                | "col"
-                                | "embed"
-                                | "hr"
-                                | "img"
-                                | "input"
-                                | "link"
-                                | "meta"
-                                | "param"
-                                | "source"
-                                | "track"
-                                | "wbr"
-                        );
-                        if html && n.uri.is_empty() && void {
+                        let void = options.void(n);
+                        if html && void {
                             write!(out, ">")?
                         } else if xhtml && void {
                             write!(out, " />")?
-                        } else if html && n.uri.is_empty() || xhtml {
+                        } else if html_tag || xhtml {
                             write!(out, ">")?;
                             meta(&mut out)?;
                             write!(out, "</")?;
@@ -302,16 +487,39 @@ impl Document {
                         let suppress = options.indent
                             && (stack.last().is_some_and(|e| e.4)
                                 || listed(&options.suppress, n)
+                                || html
+                                    && options.suppress.iter().any(|(uri, l)| {
+                                        uri == n.uri && l.eq_ignore_ascii_case(n.local)
+                                    })
+                                || options.html_element(n)
+                                    && matches!(
+                                        local.as_str(),
+                                        "pre" | "textarea" | "script" | "style"
+                                    )
                                 || attrs.clone().any(|i| {
                                     name(i).is_ok_and(|q| q.prefix == "xml" && q.local == "space")
                                         && self.value(i) == Some("preserve")
                                 }));
                         let indent = options.indent
                             && !suppress
+                            && std::iter::successors(self.table().first_child(pre), |&i| {
+                                self.table().next_sibling(i)
+                            })
+                            .any(|i| matches!(records[i].kind(), NodeKind::Element(_)))
                             && !std::iter::successors(self.table().first_child(pre), |&i| {
                                 self.table().next_sibling(i)
                             })
-                            .any(|i| matches!(records[i].kind(), NodeKind::Value(ValueKind::Text)));
+                            .any(|i| {
+                                matches!(records[i].kind(), NodeKind::Value(ValueKind::Text))
+                                    || (html || xhtml) && name(i).is_ok_and(|q| options.phrasing(q))
+                            });
+                        scopes.push(
+                            bindings
+                                .into_iter()
+                                .filter(|(k, _)| !k.is_empty())
+                                .map(|(k, v)| (k, prefixes.insert(k, v)))
+                                .collect(),
+                        );
                         stack.push((end, n, default, indent, suppress));
                     }
                     pre = attrs.end;
@@ -319,15 +527,17 @@ impl Document {
                 }
                 NodeKind::Value(ValueKind::Text) => {
                     let text = value(pre)?;
-                    if stack.last().is_some_and(|e| listed(&options.cdata, e.1)) {
-                        write!(
-                            out,
-                            "<![CDATA[{}]]>",
-                            text.replace("]]>", "]]]]><![CDATA[>")
-                        )?;
+                    if stack.last().is_some_and(|e| {
+                        listed(&options.cdata, e.1) && !(html && options.html_element(e.1))
+                    }) {
+                        options.write_cdata(&mut out, text)?;
                     } else if html
-                        && stack.last().is_some_and(|e| {
-                            e.1.uri.is_empty() && matches!(e.1.local, "style" | "script")
+                        && stack.iter().rev().any(|e| {
+                            options.html_element(e.1)
+                                && matches!(
+                                    e.1.local.to_ascii_lowercase().as_str(),
+                                    "style" | "script"
+                                )
                         })
                     {
                         out.write_all(text.as_bytes())?;
@@ -354,8 +564,9 @@ impl Document {
                     }
                     write!(
                         out,
-                        "<?{target}{}{s}?>",
-                        if s.is_empty() { "" } else { " " }
+                        "<?{target}{}{s}{}>",
+                        if s.is_empty() { "" } else { " " },
+                        if html { "" } else { "?" }
                     )?;
                 }
                 _ => return Err(invalid()),

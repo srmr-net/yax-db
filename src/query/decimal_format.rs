@@ -1,6 +1,5 @@
 //! Decimal formats belong to the static context of the defining module.
 use super::*;
-use crate::import::ncname;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -112,34 +111,6 @@ pub(super) struct DecimalFormats {
     pub named: HashMap<QName, DecimalFormat>,
 }
 
-pub(super) fn resolve(name: &str, ns: &HashMap<String, String>) -> Result<QName, ErrorCode> {
-    let name = name.trim_matches([' ', '\t', '\r', '\n']);
-    let (uri, local) = if let Some(eq) = name.strip_prefix("Q{") {
-        let (uri, local) = eq.split_once('}').ok_or(XPST0003)?;
-        if uri.contains('{') {
-            return Err(XPST0003);
-        }
-        (
-            uri.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
-            local,
-        )
-    } else if let Some((prefix, local)) = name.split_once(':') {
-        if !ncname(prefix) {
-            return Err(XPST0003);
-        }
-        (ns.get(prefix).ok_or(XPST0081)?.clone(), local)
-    } else {
-        (String::new(), name)
-    };
-    if !ncname(local) {
-        return Err(XPST0003);
-    }
-    Ok(QName {
-        uri,
-        local: local.into(),
-    })
-}
-
 impl StaticContext {
     /// Configure the default (None) or a named decimal format for future
     /// compilations. Accepts a lexical QName or EQName and XQuery property names.
@@ -148,7 +119,9 @@ impl StaticContext {
         name: Option<&str>,
         properties: &[(&str, &str)],
     ) -> Result<(), ErrorCode> {
-        let name = name.map(|s| resolve(s, &self.namespaces)).transpose()?;
+        let name = name
+            .map(|s| resolve_eqname(s, &self.namespaces))
+            .transpose()?;
         self.install_decimal_format(name, properties)
     }
 

@@ -9,5 +9,6 @@ yax-db = { path = "../.." }
 quick-xml = "0.42.0"
 iri-string = "0.7"
 serde_json = "1"
+regexml = "0.2.2"
 percent-encoding = "2"
 sha2 = "0.10"
