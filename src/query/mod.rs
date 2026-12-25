@@ -66,6 +66,7 @@ pub enum ErrorCode {
     XQST0045,
     XQST0060,
     XQST0031,
+    XQST0009,
     XQST0075,
     XQST0087,
     XQST0123,
@@ -213,14 +214,14 @@ impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
             XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059 | XQST0088
-            | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0031 | XQST0075
-            | XQST0087 | XQST0123 | XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066
-            | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0097 | XQST0098 | XQST0111
-            | XQST0114 | XQST0089 | XQST0094 | XQST0108 | XQST0109 | XQST0119 | XQST0110
-            | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076
-            | XQST0038 | XQST0068 | XQST0065 | XQST0067 | XQST0079 | XQST0099 | XQST0113
-            | XQST0125 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017
-            | XPST0081 => ErrorPhase::Static,
+            | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0031 | XQST0009
+            | XQST0075 | XQST0087 | XQST0123 | XQST0032 | XQST0033 | XQST0049 | XQST0055
+            | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0097 | XQST0098
+            | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0108 | XQST0109 | XQST0119
+            | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069
+            | XQST0076 | XQST0038 | XQST0068 | XQST0065 | XQST0067 | XQST0079 | XQST0099
+            | XQST0113 | XQST0125 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008
+            | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -375,6 +376,12 @@ impl StaticContext {
     pub fn namespace(&mut self, prefix: &str, uri: &str) {
         self.namespaces.insert(prefix.into(), uri.into());
     }
+    /// Resolve a variable EQName using the static namespaces. Unprefixed
+    /// variables always belong to the empty namespace.
+    pub fn variable_name(&self, name: &str) -> Result<QName, ErrorCode> {
+        resolve_eqname(name, &self.namespaces)
+    }
+
     /// Test a sequence against an XPath SequenceType without invoking or
     /// coercing function items. Prefixes use this context's bindings.
     pub fn matches_type(&self, items: &[Item<'_>], sequence_type: &str) -> Result<bool, Error> {
@@ -451,6 +458,12 @@ struct Evaluation<'a> {
     clock: OnceLock<chrono::DateTime<chrono::Utc>>,
     error_values: std::sync::Weak<ErrorValues<'a>>,
 }
+#[derive(Clone)]
+struct Collection<'a> {
+    uris: Vec<String>,
+    items: Option<Sequence<'a>>,
+}
+
 #[derive(Default, Clone)]
 struct Resources<'a> {
     environment: std::collections::BTreeMap<String, String>,
@@ -462,7 +475,7 @@ struct Resources<'a> {
     text_resolver: Option<Arc<TextResolver>>,
     parameter_resolver: Option<Arc<TextResolver>>,
     entity_resolver: Option<Arc<TextResolver>>,
-    collections: HashMap<String, Vec<String>>,
+    collections: HashMap<String, Collection<'a>>,
 }
 /// A host-compiled stylesheet with a single principal document result.
 pub type Stylesheet = fn(&Node<'_>) -> Result<Document, ErrorCode>;
@@ -574,7 +587,23 @@ impl<'a> DynamicContext<'a> {
     pub fn bind_collection(&mut self, name: impl Into<String>, uris: Vec<String>) {
         Arc::make_mut(&mut self.resources)
             .collections
-            .insert(name.into(), uris);
+            .insert(name.into(), Collection { uris, items: None });
+    }
+
+    /// Bind an XDM collection directly, with its separate uri-collection() result.
+    pub fn bind_collection_items(
+        &mut self,
+        name: impl Into<String>,
+        items: Sequence<'a>,
+        uris: Vec<String>,
+    ) {
+        Arc::make_mut(&mut self.resources).collections.insert(
+            name.into(),
+            Collection {
+                uris,
+                items: Some(items),
+            },
+        );
     }
 
     pub(crate) fn index_for(&self, doc: &'a Document) -> Option<&NameIndex<'a>> {

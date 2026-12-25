@@ -109,11 +109,17 @@ pub(super) fn call<'a>(
         }
         "doc-available" => return scalar(Atomic::Boolean(!input.is_empty() && doc(&uri).is_ok())),
         "collection" | "uri-collection" => {
-            let uris = r
+            let collection = r
                 .collections
                 .get(&uri)
                 .ok_or((FODC0002, "collection not bound"))?;
-            return uris
+            if name == "collection"
+                && let Some(items) = &collection.items
+            {
+                return Ok(items.clone());
+            }
+            return collection
+                .uris
                 .iter()
                 .map(|u| {
                     if name == "collection" {

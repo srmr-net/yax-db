@@ -110,6 +110,8 @@ impl Set<'_> {
         ctx.set_text_resolver(local_text.clone());
         ctx.set_xml_entity_resolver(local_text);
         let mut context_select = None;
+        let mut params = vec![];
+        let mut computed_collections = vec![];
         if let Some(env) = case.child("environment") {
             let (env, dir) = if let Some(id) = env.attr("ref") {
                 if let Some(local) = self.set.named("environment").find(|e| e.get("name") == id) {
@@ -165,33 +167,7 @@ impl Set<'_> {
                     }
                     "context-item" => context_select = Some(entry.get("select")),
                     "static-base-uri" => (),
-                    // Self-contained atomic parameters can be evaluated before
-                    // binding source documents or setting the focus.
-                    "param"
-                        if entry.get("as").starts_with("xs:")
-                            && !entry.get("name").contains(':')
-                            && entry
-                                .get("select")
-                                .starts_with(&format!("{}(", entry.get("as"))) =>
-                    {
-                        let values = sc
-                            .compile(Language::XPath, entry.get("select"))
-                            .and_then(|q| q.evaluate(&ctx))
-                            .map_err(|_| skip("unsupported atomic parameter"))?;
-                        let [Item::Atomic(value)] = values.as_slice() else {
-                            return Err(skip("non-atomic parameter"));
-                        };
-                        if Some(value.type_name()) != entry.get("as").strip_prefix("xs:") {
-                            return Err(skip("parameter type"));
-                        }
-                        ctx.bind(
-                            QName {
-                                uri: String::new(),
-                                local: entry.get("name").into(),
-                            },
-                            values,
-                        );
-                    }
+                    "param" => params.push(entry),
                     "resource"
                         if matches!(
                             entry.get("encoding").to_ascii_lowercase().as_str(),
@@ -205,6 +181,23 @@ impl Set<'_> {
                         );
                     }
                     "collection" => {
+                        let name = if entry.get("uri").is_empty() {
+                            String::new()
+                        } else {
+                            resolve(entry.get("uri"))
+                        };
+                        if entry.child("query").is_some() {
+                            if entry.child("source").is_some() {
+                                return Err(skip("mixed source and query collection"));
+                            }
+                            let uris = entry
+                                .named("query")
+                                .filter_map(|q| q.attr("uri"))
+                                .map(resolve)
+                                .collect();
+                            computed_collections.push((name, entry, uris));
+                            continue;
+                        }
                         let mut uris = vec![];
                         for source in entry.named("source") {
                             if !matches!(source.get("validation"), "" | "skip") {
@@ -220,14 +213,7 @@ impl Set<'_> {
                             ));
                             uris.push(uri.to_owned());
                         }
-                        ctx.bind_collection(
-                            if entry.get("uri").is_empty() {
-                                String::new()
-                            } else {
-                                resolve(entry.get("uri"))
-                            },
-                            uris,
-                        );
+                        ctx.bind_collection(name, uris);
                     }
                     "namespace" | "decimal-format" => (),
                     "description" | "created" | "modified" => {}
@@ -261,19 +247,47 @@ impl Set<'_> {
             let node = Item::Node(Node::stored(doc, 0).unwrap());
             if *role == "." {
                 ctx.set_focus(node, 1, 1).unwrap()
-            } else if role.contains(':') {
-                return Err(skip("qualified variable"));
             } else {
-                ctx.bind(
-                    QName {
-                        uri: String::new(),
-                        local: role[1..].into(),
-                    },
-                    vec![node],
-                );
+                let name = sc
+                    .variable_name(&role[1..])
+                    .map_err(|_| skip("invalid source role"))?;
+                ctx.bind(name, vec![node]);
             }
         }
         ctx.use_indexes(!self.scan);
+        // Resolve parameters after loading documents, in declaration order.
+        // The engine accepts host bindings with or without an external prolog.
+        for param in params {
+            let name = sc
+                .variable_name(param.get("name"))
+                .map_err(|_| skip("invalid parameter name"))?;
+            let select = param
+                .attr("select")
+                .ok_or_else(|| skip("parameter without select"))?;
+            let values = sc
+                .compile(Language::XPath, select)
+                .and_then(|q| q.evaluate(&ctx))
+                .map_err(|e| skip(format!("parameter {select}: {e}")))?;
+            if let Some(ty) = param.attr("as")
+                && !sc
+                    .matches_type(&values, ty)
+                    .map_err(|e| skip(format!("parameter type {ty}: {e}")))?
+            {
+                return Err(skip(format!("parameter does not match {ty}")));
+            }
+            ctx.bind(name, values);
+        }
+        for (name, entry, uris) in computed_collections {
+            let mut items = vec![];
+            for query in entry.named("query") {
+                let values = sc
+                    .compile(Language::XQuery, &query.text)
+                    .and_then(|q| q.evaluate(&ctx))
+                    .map_err(|e| skip(format!("collection query: {e}")))?;
+                items.extend(values);
+            }
+            ctx.bind_collection_items(name, items, uris);
+        }
         if let Some(select) = context_select {
             let items = sc
                 .compile(Language::XPath, select)
@@ -334,12 +348,9 @@ impl Set<'_> {
                 );
                 bound = true;
             }
-            let values = sc
-                .compile(Language::XPath, source)
+            sc.compile(Language::XPath, source)
                 .and_then(|q| q.evaluate(&ctx))
-                .map_err(|e| skip(format!("unverified assert: {e}")))?;
-            yax_db::query::effective_boolean(&values)
-                .ok_or_else(|| skip("undefined effective boolean value in assert"))
+                .map_err(|e| skip(format!("unverified assert: {e}")))
         };
         if !assertions::check(
             output
@@ -498,9 +509,9 @@ mod tests {
                 "FAIL",
             ),
             (
-                "[1,2]",
+                "[2,1]",
                 "<assert-deep-eq>array{1 to 2}</assert-deep-eq>",
-                "SKIP",
+                "FAIL",
             ),
         ] {
             assert_eq!(
@@ -533,7 +544,7 @@ mod tests {
         outcome("<test>1 div 0</test><result><any-of><assert-empty/><error code='FOAR0001'/></any-of></result>").unwrap();
         outcome("<test>xs:int('abc')</test><result><error code='FORG0001'/></result>").unwrap();
         for (expr, result, status) in [
-            ("unsupported-example()", "<error code='*'/>", "SKIP"),
+            ("1 to 1000001", "<error code='*'/>", "SKIP"),
             ("1 div 0", "<error code='FOAR0002'/>", "FAIL"),
             ("1", "<error code='XPST0003'/>", "FAIL"),
             (
@@ -553,5 +564,76 @@ mod tests {
                 status
             )
         }
+    }
+    #[test]
+    fn environment_parameters_bind_sequences_and_expanded_names() {
+        outcome(
+            r#"<environment xmlns:p="urn:test">
+          <namespace prefix="v" uri="urn:test"/>
+          <param name="p:x" select="1 to 3" as="xs:integer+"/>
+          <param name="empty" select="()"/>
+          <param name="n" select="sum($v:x)" as="xs:integer"/>
+          <context-item select="$n"/>
+        </environment><test>empty($empty) and . eq 6</test><result><assert-true/></result>"#,
+        )
+        .unwrap();
+        for param in [
+            r#"select="'bad'" as="xs:integer""#,
+            r#"select="1 div 0""#,
+            r#"source="missing""#,
+        ] {
+            let case = format!(
+                r#"<environment><param name="x" {param}/></environment>
+                <test>$x</test><result><error code="*"/></result>"#
+            );
+            assert_eq!(outcome(&case).unwrap_err().0, "SKIP");
+        }
+    }
+
+    #[test]
+    fn expression_expectations_compare_typed_values_and_preserve_duplicates() {
+        outcome(r#"<test>'ab'</test><result><assert-eq>concat('a','b')</assert-eq></result>"#)
+            .unwrap();
+        outcome(
+            r#"<test>[1,2]</test><result><assert-deep-eq>array{1 to 2}</assert-deep-eq></result>"#,
+        )
+        .unwrap();
+        outcome(r#"<test>(xs:QName('true'), true(), 'true', xs:float('NaN'))</test>
+          <result><assert-permutation>true(), 'true', xs:double('NaN'), xs:QName('true')</assert-permutation></result>"#).unwrap();
+        for (tag, expected, status) in [
+            ("assert-permutation", "1,1,xs:integer(2)", "FAIL"),
+            ("assert-deep-eq", "reverse(1 to 3)", "FAIL"),
+            ("assert-deep-eq", "1 div 0", "SKIP"),
+        ] {
+            let case = format!(
+                "<test>1 to 3</test><result><any-of><error code='*'/><{tag}>{expected}</{tag}></any-of></result>"
+            );
+            assert_eq!(outcome(&case).unwrap_err().0, status);
+        }
+    }
+
+    #[test]
+    fn syntax_and_name_errors_have_specific_codes() {
+        for (expr, code) in [
+            ("item()", "XPST0003"),
+            ("schema-element(*)", "XPST0003"),
+            ("schema-attribute(missing)", "XPST0008"),
+            ("document-node(schema-element(p:x))", "XPST0081"),
+            ("missing-function()", "XPST0017"),
+            ("1 2", "XPST0003"),
+        ] {
+            outcome(&format!(
+                "<test>{expr}</test><result><error code='{code}'/></result>"
+            ))
+            .unwrap();
+        }
+    }
+    #[test]
+    fn collection_queries_keep_non_document_items_and_uris() {
+        outcome(r#"<environment><collection uri="">
+            <query uri="urn:a">1 to 2</query><query>map{'n':3}</query>
+            </collection></environment>
+            <test>(collection()[1], collection()[2], collection()[3]?n, string(uri-collection()))</test>
+            <result><assert-deep-eq>1,2,3,'urn:a'</assert-deep-eq></result>"#).unwrap();
     }
 }

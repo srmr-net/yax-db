@@ -7,7 +7,9 @@ entry points. Track implementation progress in the [roadmap](../TODO.md).
 
 The experimental [Rust API](../src/query/mod.rs) parses both languages into
 a shared AST. `StaticContext::compile` resolves namespace prefixes and checks
-supported function names and arities. Use `DynamicContext::bind` for external
+function names and arities. Unknown functions raise `XPST0017`. Use
+`StaticContext::variable_name` to expand a lexical variable name without
+the leading `$`. Use `DynamicContext::bind` for external
 variables and `set_focus` for an item, one-based position and size.
 Diagnostics carry an `ErrorCode`, an `ErrorPhase`, a byte offset and
 one-based line and character column. Unsupported syntax and execution gaps

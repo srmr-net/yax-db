@@ -132,7 +132,7 @@ fn standard_codes_are_structured_and_located() {
         ("1 mod 0", FOAR0001),
         ("1/child::a", XPTY0019),
         ("error()", FOER0000),
-        ("unsupported-example()", Unsupported),
+        ("unsupported-example()", XPST0017),
     ] {
         let err = Query::xpath(expr)
             .and_then(|q| q.evaluate(&DynamicContext::default()))
@@ -162,7 +162,7 @@ fn string_api_preserves_native_diagnostics() {
     for (expr, code) in [
         ("xs:int('bad')", FORG0001),
         ("//*[", XPST0003),
-        ("fn:unimplemented-function()", Unsupported),
+        ("fn:unimplemented-function()", XPST0017),
     ] {
         let expected = doc.query_typed(expr).unwrap_err();
         assert_eq!(expected.code, code);

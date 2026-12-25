@@ -151,7 +151,7 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-29,046 of 31,549 QT3 cases and 29,199 of 33,108 QT4 cases. Indexed and
+29,698 of 31,549 QT3 cases and 29,802 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -182,35 +182,34 @@ The catalog references a missing `module-urisi1-lib.xq` fixture for
 `module-URIs-4`.
 
 All **155 in-scope `prod-FunctionDecl` cases passed**. The other function
-sets had no mismatches. `prod-FunctionCall` passed 53 of 127 in scope,
-`prod-NamedFunctionRef` passed 529 of 556 and `prod-InlineFunctionExpr`
-passed 28 of 36. The remaining cases were skipped or rejected.
+sets had no mismatches. `prod-FunctionCall` passed 94 of 127 in scope,
+`prod-NamedFunctionRef` passed 552 of 556 and `prod-InlineFunctionExpr`
+passed 36 of 36. The remaining cases were skipped.
 
 The eleven FLWOR sets below had no mismatches. The counts exclude one
 out-of-scope `prod-LetClause` case and three `prod-WhereClause` cases.
 
 | QT3 set | In scope | Passed | Rejected | Skipped |
 | --- | ---: | ---: | ---: | ---: |
-| `prod-ForClause` | 189 | 170 | 1 | 18 |
-| `prod-LetClause` | 88 | 80 | 5 | 3 |
+| `prod-ForClause` | 189 | 178 | 0 | 11 |
+| `prod-LetClause` | 88 | 88 | 0 | 0 |
 | `prod-PositionalVar` | 34 | 34 | 0 | 0 |
 | `prod-AllowingEmpty` | 19 | 19 | 0 | 0 |
 | `prod-OrderByClause` | 205 | 139 | 0 | 66 |
-| `prod-GroupByClause` | 36 | 35 | 0 | 1 |
-| `prod-WhereClause` | 82 | 81 | 1 | 0 |
+| `prod-GroupByClause` | 36 | 36 | 0 | 0 |
+| `prod-WhereClause` | 82 | 82 | 0 | 0 |
 | `prod-CountClause` | 13 | 13 | 0 | 0 |
 | `prod-WindowClause` | 135 | 116 | 0 | 19 |
 | `prod-FLWORExpr` | 21 | 0 | 0 | 21 |
 | `prod-FLWORExpr.static-typing` | 28 | 0 | 0 | 28 |
-| **Total** | **850** | **687** | **7** | **156** |
+| **Total** | **850** | **705** | **0** | **145** |
 
 The 19 window skips and all 21 `prod-FLWORExpr` skips require schema
 support. The static typing set requires the optional static typing feature.
 
 The ordering skips cover 62 cases using a strictly validated source
 and four requiring schema imports.
-The runner skipped `group-015` because its permutation assertion includes
-an `xs:QName` literal. The local function in `group-020` now passes.
+The QName permutation in `group-015` and the local function in `group-020` both pass.
 
 ### XPath 3.1 on QT3 and QT4
 
@@ -219,8 +218,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,124 (93.97%) | 4 | 1,334 | 15 | 3 |
-| QT4 | 23,232 | 21,167 (91.11%) | 7 | 2,040 | 14 | 4 |
+| QT3 | 22,480 | 21,632 (96.23%) | 4 | 825 | 15 | 4 |
+| QT4 | 23,232 | 21,629 (93.10%) | 7 | 1,572 | 14 | 10 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -229,13 +228,12 @@ records earlier milestones for functions, collections and XML assertions.
 
 Both catalogs gained 27 passes at `108afe0` compared with `537a5d2`,
 including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
-`K-FunctionCallExpr-8`. Two mismatches remain in both catalogs,
-`K-ErrorFunc-4a` and `CastableAs664`. QT3 also reports `format-date-011`. QT4 also reports
-`analyzeString-041` and `predicate-530`. Check the pinned expectations
-before changing evaluator behavior.
+`K-FunctionCallExpr-8`. Shared mismatches include `K-ErrorFunc-4a`,
+`CastableAs664` and `fn-doc-37`. QT3 also reports `format-date-011`.
+Check the pinned QT4 expectations before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 19,806 with no lost passes. A green
+1,318 passes. The checkpoint gained 20,314 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -243,9 +241,10 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Support QName literals in permutation assertions and rerun `group-015`.
+1. Investigate the XML ID whitespace mismatch in `fn-doc-37` and review
+   the QT4 cases that use syntax outside the XPath 3.1 profile.
 2. Review the full XQuery checkpoint for a tracked baseline. Investigate
-   the remaining collection and numeric literal mismatches.
+   schema import error codes and numeric literal mismatches.
 3. Triage the shared mismatches above. Keep schema-dependent environments
    separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large

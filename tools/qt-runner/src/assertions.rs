@@ -178,12 +178,12 @@ pub fn needs_output(a: &Element) -> bool {
     ) || a.children.iter().any(needs_output)
 }
 
-pub fn check(
+pub fn check<'a>(
     output: Option<std::result::Result<&str, &str>>,
     a: &Element,
     items: &[Item<'_>],
     load: &impl Fn(&str) -> Check<String>,
-    evaluate: &mut impl FnMut(&str) -> Check<bool>,
+    evaluate: &mut impl FnMut(&str) -> Check<Vec<Item<'a>>>,
 ) -> Check<bool> {
     let kind = a.name.as_str();
     let text = &a.text;
@@ -230,7 +230,8 @@ pub fn check(
                 value == expected
             }
         }
-        "assert" => evaluate(text)?,
+        "assert" => yax_db::query::effective_boolean(&evaluate(text)?)
+            .ok_or_else(|| ("SKIP", "undefined effective boolean value in assert".into()))?,
         "assert-xml" if a.children.is_empty() => {
             let file = a.attr("file").map(load).transpose()?;
             xml::matches(
@@ -256,8 +257,13 @@ pub fn check(
         }
         "assert-type" => type_matches(text.trim(), items).ok_or_else(skip)?,
         "assert-eq" => {
-            let expected = literal(text).ok_or_else(skip)?;
-            items.len() == 1 && items[0].atomize().is_ok_and(|a| equal(a, expected))
+            if let Some(expected) = literal(text) {
+                items.len() == 1 && items[0].atomize().is_ok_and(|a| equal(a, expected))
+            } else {
+                items.len() == 1
+                    && evaluate(&format!("$result eq ({text})"))?
+                        == [Item::Atomic(Atomic::Boolean(true))]
+            }
         }
         "assert-deep-eq" | "assert-permutation" => {
             // Check simple integer ranges without allocating the expected sequence.
@@ -277,8 +283,22 @@ pub fn check(
                 }
                 return Ok(n > hi);
             }
-            let expected = expected::parse(text).ok_or_else(skip)?;
-            expected::matches(items, &expected, kind == "assert-permutation")
+            if let Some(expected) = expected::parse(text) {
+                expected::matches(items, &expected, kind == "assert-permutation")
+            } else if kind == "assert-deep-eq" {
+                evaluate(&format!("deep-equal($result, ({text}))"))?
+                    == [Item::Atomic(Atomic::Boolean(true))]
+            } else {
+                let expected = evaluate(text)?;
+                let atoms = expected
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Atomic(a) => Ok(expected::Expected::Atom(a.primitive().clone())),
+                        _ => Err(skip()),
+                    })
+                    .collect::<Check<Vec<_>>>()?;
+                expected::matches(items, &atoms, true)
+            }
         }
         "error" => false,
         _ => return Err(skip()),

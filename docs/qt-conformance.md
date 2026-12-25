@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,124 | 21,167 |
+| Passed | 21,632 | 21,629 |
 | Compilation rejected | 4 | 7 |
-| Unverified or skipped | 1,334 | 2,040 |
+| Unverified or skipped | 825 | 1,572 |
 | Unsupported during evaluation | 15 | 14 |
-| Explicit mismatches | 3 | 4 |
-| Passes / in scope | 93.97% | 91.11% |
+| Explicit mismatches | 4 | 10 |
+| Passes / in scope | 96.23% | 93.10% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -40,8 +40,19 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 29,046 (92.07%) | 6 | 2,456 | 22 | 19 |
-| QT4 | 33,108 | 29,199 (88.19%) | 0 | 3,863 | 21 | 25 |
+| QT3 | 31,549 | 29,698 (94.13%) | 6 | 1,802 | 22 | 21 |
+| QT4 | 33,108 | 29,802 (90.01%) | 0 | 3,257 | 21 | 28 |
+
+Environment parameters, expression assertions and more precise static errors
+added 652 QT3 and 603 QT4 XQuery passes. XPath gained 508 and
+462 passes respectively. The runner now checks QName permutations in
+`group-015` and distinguishes invalid schema tests from missing declarations.
+All previously passing cases still pass. Three collection mismatches now
+pass in each XQuery catalog. Unverified XQuery error codes fell from 173
+to 17 on QT3 and from 182 to 17 on QT4. Newly checked cases expose
+mismatches in schema import diagnostics and `fn-doc-37` in both suites. Five additional QT4
+XPath mismatches exercise XQuery function declarations or 4.0 map syntax
+under the 3.1 profile.
 
 [Grammar and binding fixes](query-engine.md#xquery-declarations-and-bindings)
 added 172 QT3 and 181 QT4 XQuery passes, including all six previous
@@ -290,9 +301,15 @@ runner files alongside the base Git revision.
 
 The runner handles inline and external UTF-8 queries, specification
 dependencies, UCA fallback features, supported collation URIs, namespace
-bindings, named and inline environments, simple typed atomic constructor
-parameters, XML context documents and document variables. A
-`context-item` selection runs as XPath after document binding and must
+bindings, named and inline environments, XML context documents and
+document variables. After loading documents, it evaluates each parameter's
+`select` as XPath in declaration order. Parameters may contain sequences,
+use qualified names and reference earlier bindings. The runner checks any
+declared `as` type before binding the value. Missing selections and invalid
+parameter values leave the case unverified. Collections can contain
+documents or the results of catalog queries, including atomic values and
+JSON maps. Mixed source and query collections are skipped. A `context-item` selection
+runs as XPath after parameter binding and must
 return exactly one item. The runner also checks named element types and
 literal entity text in string expectations. The default base
 is a virtual URI under `https://suite.invalid/` for the test set directory.
@@ -314,9 +331,12 @@ once with the main module's output parameters. It compares exact text or
 applies XPath regex flags. Only errors from this step can satisfy
 `assert-serialization-error`. Other assertions retain the original XDM items.
 
-The runner also checks boolean, count,
-empty, string, basic type, literal equality, sequence and compound
-assertions. For `assert`, the runner binds the original XDM sequence to
+The runner checks literals and integer ranges independently. For other
+`assert-eq` and `assert-deep-eq` expectations it uses native XPath value
+equality or `deep-equal`. These checks share the engine under test.
+`assert-permutation` consumes each matching item once. It accepts computed
+atomic sequences, including QNames and NaNs, plus literal maps and arrays.
+For `assert`, the runner binds the original XDM sequence to
 `$result` and evaluates the assertion as native XPath in the case environment.
 A false effective boolean value fails the assertion. An unsupported expression,
 evaluation error or undefined effective boolean value leaves it unverified.

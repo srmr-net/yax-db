@@ -57,7 +57,7 @@ pub(super) fn parse(xml: &str) -> Result<Element> {
                 }
                 // A catalog QName uses XML namespace bindings. These may
                 // differ from the query prefixes supplied by the environment.
-                if el.name == "decimal-format"
+                if matches!(el.name.as_str(), "decimal-format" | "param")
                     && let Some(name) = el.attr("name")
                     && !name.starts_with("Q{")
                     && let Some((prefix, local)) = name.split_once(':')

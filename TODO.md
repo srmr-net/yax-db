@@ -56,6 +56,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Implement native calendar and duration arithmetic and comparisons.
 - [x] Evaluate QT XPath `assert` expressions against typed `$result` values, including maps and arrays.
 - [x] Compare inline and file-backed QT XML result assertions structurally.
+- [x] Bind QT environment parameters and check XPath equality expressions and QName permutations.
 - [x] Check serialized strings, regular expressions and serialization errors in the QT runner.
 - [ ] Support schema-dependent QT environments.
 - [ ] Add isolated workers, timeouts and automated CI comparison against the QT3 baseline.

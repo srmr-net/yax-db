@@ -332,9 +332,13 @@ pub(super) fn parse(
         ));
     }
     while language == Language::XQuery
-        && (p.peek() == "declare" || p.peek() == "import" && p.next_is("module"))
+        && (p.peek() == "declare"
+            || p.peek() == "import" && (p.next_is("module") || p.next_is("schema")))
     {
         if p.take("import") {
+            if p.peek() == "schema" {
+                return Err(p.coded(XQST0009, "schema imports are unavailable"));
+            }
             let offset = p.tokens[p.pos - 1].start;
             p.expect("module")?;
             let prefix = p.take("namespace");
@@ -818,7 +822,7 @@ pub(super) fn parse(
         if matches!(p.peek(), ":" | "$" | "of" | "as") {
             return Err(p.coded(XPST0003, "unexpected token after expression"));
         }
-        return Err(p.error("unexpected trailing input"));
+        return Err(p.coded(XPST0003, "unexpected trailing input"));
     }
     if module_uri.as_deref() != target {
         return Err(p.coded(XQST0059, "library target namespace differs from import"));
@@ -904,13 +908,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.take(s) {
             Ok(())
         } else {
-            Err(
-                if matches!(self.peek(), "" | ":") || matches!(s, ":=" | ";" | "$" | "]") {
-                    self.coded(XPST0003, &format!("expected {s}"))
-                } else {
-                    self.error(&format!("expected {s}"))
-                },
-            )
+            Err(self.coded(XPST0003, &format!("expected {s}")))
         }
     }
     fn expanded_uri(&self, uri: &str) -> Result<String, Error> {
@@ -955,15 +953,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             (default, name)
         };
         if !ncname(local) {
-            return Err(
-                if matches!(name, "" | ")" | "," | "]" | ";")
-                    || name.starts_with(|c: char| c.is_ascii_digit())
-                {
-                    self.coded(XPST0003, "expected a qualified name")
-                } else {
-                    self.error("expected a qualified name")
-                },
-            );
+            return Err(self.coded(XPST0003, "expected a qualified name"));
         }
         self.pos += 1;
         Ok(QName {
@@ -1316,16 +1306,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         match functions::signatures::available(name, arity) {
             Some(true) => Ok(()),
-            Some(false) => Err(Error::new(
+            Some(false) | None => Err(Error::new(
                 self.source,
                 start,
                 XPST0017,
-                "unknown function or wrong arity",
-            )),
-            None => Err(Error::at(
-                self.source,
-                start,
-                "unsupported function or arity",
+                "unknown function or arity",
             )),
         }
     }
@@ -2225,10 +2210,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(Kind::Reference(name, arity));
         }
         if self.function_call() {
-            if reserved_function_name(s)
-                && self.language == Language::XQuery
-                && self.context.function_namespace != FN
-            {
+            if reserved_function_name(s) {
                 return Err(self.coded(XPST0003, "reserved function name"));
             }
             let start = self.tokens[self.pos].start;
@@ -2269,6 +2251,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                     | "element"
                     | "attribute"
                     | "document-node"
+                    | "schema-element"
+                    | "schema-attribute"
                     | "namespace-node"
             )
     }
@@ -2344,7 +2328,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                         "following" => Following,
                         "preceding-sibling" => PrecedingSibling,
                         "following-sibling" => FollowingSibling,
-                        _ => return Err(self.error("unsupported axis")),
+                        "namespace" if self.language == Language::XPath => {
+                            return Err(self.error("unsupported namespace axis"));
+                        }
+                        _ => return Err(self.coded(XPST0003, "unknown axis")),
                     };
                     self.pos += 2;
                     axis
@@ -2574,10 +2561,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 | "text"
                 | "comment"
                 | "namespace-node"
+                | "schema-element"
+                | "schema-attribute"
                 | "processing-instruction" => ItemType::Node(Box::new(self.test(false)?)),
-                "schema-element" | "schema-attribute" => {
-                    return Err(self.error("unsupported node type"));
-                }
                 _ => return Err(self.coded(XPST0003, "invalid item type")),
             }
         };
@@ -2619,8 +2605,20 @@ impl<'a, 'c> Parser<'a, 'c> {
                         Test::Attribute(name, annotation)
                     }
                 }
+                "schema-element" | "schema-attribute" => {
+                    // This engine has no in-scope schema declarations. Check
+                    // syntax and namespace resolution before reporting absence.
+                    if self.peek().starts_with('*') || self.peek().ends_with(":*") {
+                        return Err(self.coded(XPST0003, "schema test requires a QName"));
+                    }
+                    self.name("")?;
+                    self.expect(")")?;
+                    return Err(self.coded(XPST0008, "unknown schema declaration"));
+                }
                 "document-node" => {
-                    let child = if self.peek() == "element" && self.next_is("(") {
+                    let child = if matches!(self.peek(), "element" | "schema-element")
+                        && self.next_is("(")
+                    {
                         Some(Box::new(self.test(false)?))
                     } else {
                         None
@@ -2658,7 +2656,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     };
                     Test::Pi(target)
                 }
-                _ => return Err(self.error("unsupported node test")),
+                _ => return Err(self.coded(XPST0003, "invalid node test")),
             };
             self.expect(")")?;
             return Ok(test);

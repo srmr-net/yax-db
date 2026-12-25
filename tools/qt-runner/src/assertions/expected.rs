@@ -1,5 +1,4 @@
-//! Parse literal expectations independently of the query engine. Leave arbitrary
-//! expressions unverified rather than using the implementation as its own oracle.
+//! Prefer independent checks for literals before falling back to XPath expressions.
 use super::{Atomic, Item, equal, literal};
 
 pub(super) enum Expected {
@@ -98,7 +97,11 @@ fn sequence(text: &str, depth: usize) -> Option<Vec<Expected>> {
 
 fn item_matches(got: &Item<'_>, want: &Expected) -> bool {
     match (got, want) {
-        (Item::Atomic(a), Expected::Atom(b)) => equal(a.clone(), b.clone()),
+        (Item::Atomic(a), Expected::Atom(b)) => {
+            // Unlike value equality, deep equality treats two NaNs as equal.
+            matches!((a.primitive(), b.primitive()), (Atomic::Double(x), Atomic::Double(y)) if x.is_nan() && y.is_nan())
+                || equal(a.clone(), b.clone())
+        }
         (Item::Function(f), Expected::Array(members)) => f.as_array().is_some_and(|a| {
             a.len() == members.len() && a.iter().zip(members).all(|(v, w)| matches(v, w, false))
         }),
