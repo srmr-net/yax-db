@@ -27,6 +27,7 @@ enum Binding<'a> {
         arity: usize,
         focus: Option<(Item<'a>, usize, usize)>,
         collation: Collation,
+        formats: Arc<DecimalFormats>,
         namespaces: Arc<HashMap<String, String>>,
         timezone: i16,
         base_uri: Option<Arc<str>>,
@@ -120,6 +121,7 @@ impl<'a> FunctionItem<'a> {
         arity: usize,
         collation: &Collation,
         namespaces: &Arc<HashMap<String, String>>,
+        formats: &Arc<DecimalFormats>,
         ctx: &DynamicContext<'a>,
     ) -> Self {
         let key = (name.clone(), arity);
@@ -150,6 +152,7 @@ impl<'a> FunctionItem<'a> {
                 None
             },
             collation: collation.clone(),
+            formats: formats.clone(),
             namespaces: namespaces.clone(),
             timezone: ctx.implicit_timezone,
             base_uri: ctx.base_uri.clone(),
@@ -335,6 +338,7 @@ impl<'a> FunctionItem<'a> {
                 module,
                 name,
                 collation,
+                formats,
                 namespaces,
                 timezone,
                 base_uri,
@@ -355,6 +359,7 @@ impl<'a> FunctionItem<'a> {
                 };
                 let mut q = caller.clone();
                 q.collation = collation.clone();
+                q.formats = formats.clone();
                 q.namespaces = namespaces.clone();
                 let inputs = args
                     .into_iter()
@@ -466,6 +471,7 @@ impl<'a> FunctionItem<'a> {
                 name,
                 focus,
                 collation,
+                formats,
                 namespaces,
                 timezone,
                 base_uri,
@@ -493,8 +499,8 @@ impl<'a> FunctionItem<'a> {
                     &ctx,
                     collation,
                     namespaces,
-                    source,
-                    offset,
+                    formats,
+                    (source, offset),
                 )
             }
             Binding::Coerced {

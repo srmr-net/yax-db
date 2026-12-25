@@ -6,7 +6,7 @@ use quick_xml::{Reader, XmlVersion, escape::resolve_predefined_entity, events::E
 pub struct Element {
     pub name: String,
     pub text: String,
-    attributes: Vec<(String, String)>,
+    pub(super) attributes: Vec<(String, String)>,
     pub children: Vec<Element>,
 }
 
@@ -54,6 +54,26 @@ pub(super) fn parse(xml: &str) -> Result<Element> {
                         attr.key.0.to_string(),
                         attr.normalized_value(XmlVersion::Explicit1_0)?.into_owned(),
                     ));
+                }
+                // A catalog QName uses XML namespace bindings. These may
+                // differ from the query prefixes supplied by the environment.
+                if el.name == "decimal-format"
+                    && let Some(name) = el.attr("name")
+                    && !name.starts_with("Q{")
+                    && let Some((prefix, local)) = name.split_once(':')
+                {
+                    let key = format!("xmlns:{prefix}");
+                    if let Some(uri) = std::iter::once(&el)
+                        .chain(stack.iter().rev())
+                        .find_map(|e| e.attr(&key))
+                    {
+                        let expanded = format!("Q{{{uri}}}{local}");
+                        el.attributes
+                            .iter_mut()
+                            .find(|(k, _)| k == "name")
+                            .unwrap()
+                            .1 = expanded;
+                    }
                 }
                 stack.push(el);
             }

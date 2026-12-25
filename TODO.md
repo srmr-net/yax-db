@@ -85,7 +85,8 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Add serialization parameters and XML, HTML, XHTML, JSON, text and adaptive output.
 - [x] Extend numeric and Gregorian date/time pictures and generate ICU locale sort keys.
 - [x] Preserve namespace declarations and resolve resource URIs and inherited XML bases.
-- [ ] Add named decimal formats, remaining HTML rules and nonstandard JSON syntax extensions.
+- [x] Support [named and default decimal formats](docs/query-engine.md#decimal-formats) in queries and QT environments.
+- [ ] Add remaining HTML rules and nonstandard JSON syntax extensions.
 - [x] Support postfix and unary [lookup operators](docs/query-engine.md#map-and-array-lookup) for maps and arrays.
 
 ### XQuery

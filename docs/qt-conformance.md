@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,570 | 21,082 |
+| Passed | 21,074 | 21,117 |
 | Compilation rejected | 29 | 33 |
-| Unverified or skipped | 1,864 | 2,099 |
-| Unsupported during evaluation | 14 | 14 |
+| Unverified or skipped | 1,359 | 2,064 |
+| Unsupported during evaluation | 15 | 14 |
 | Explicit mismatches | 3 | 4 |
-| Passes / in scope | 91.50% | 90.75% |
+| Passes / in scope | 93.75% | 90.90% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -40,8 +40,15 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 27,566 (87.38%) | 440 | 3,494 | 21 | 28 |
-| QT4 | 33,108 | 28,238 (85.29%) | 448 | 4,364 | 21 | 37 |
+| QT3 | 31,549 | 28,194 (89.37%) | 418 | 2,887 | 22 | 28 |
+| QT4 | 33,108 | 28,328 (85.56%) | 419 | 4,303 | 21 | 37 |
+
+All 41 in-scope `prod-DecimalFormatDecl` cases pass in each catalog.
+Decimal formats and QT environment support added 504 XPath and 628 XQuery
+passes on QT3, plus 35 XPath and 90 XQuery passes on QT4. Most of the
+difference comes from QT3's shared specification examples environment.
+In XQuery, `numberformat63` exceeds the numeric literal range and
+`numberformat121` and `numberformat122` reach the call nesting limit.
 
 The XML-to-JSON checkpoint added 106 XPath passes in each catalog,
 162 XQuery passes on QT3 and 164 on QT4. All 82 in-scope XPath

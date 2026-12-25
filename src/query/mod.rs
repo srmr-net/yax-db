@@ -3,10 +3,12 @@
 mod axes;
 mod collation;
 mod construct;
+mod decimal_format;
 mod icu;
 mod integer;
 mod lazy;
 use collation::Collation;
+use decimal_format::DecimalFormats;
 use lazy::Stored;
 pub use num_bigint::BigInt;
 mod function_item;
@@ -73,6 +75,10 @@ pub enum ErrorCode {
     XQST0085,
     XQST0089,
     XQST0094,
+    XQST0097,
+    XQST0098,
+    XQST0111,
+    XQST0114,
     XQST0103,
     XQST0110,
     XQST0090,
@@ -190,9 +196,10 @@ impl ErrorCode {
             XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059 | XQST0088
             | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0032 | XQST0033
             | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
-            | XQST0089 | XQST0094 | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070
-            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051
-            | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0110
+            | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076
+            | XQST0038 | XQST0068 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008
+            | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -270,6 +277,7 @@ pub struct StaticContext {
     copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
     collation: Collation,
+    formats: Arc<DecimalFormats>,
     namespaces: HashMap<String, String>,
 }
 impl Default for StaticContext {
@@ -281,6 +289,7 @@ impl Default for StaticContext {
             empty_greatest: false,
             base_uri: None,
             collation: Collation::Codepoint,
+            formats: Arc::default(),
             copy_namespaces: CopyNamespaces::default(),
             namespaces: HashMap::from([
                 ("fn".into(), FN.into()),
@@ -347,6 +356,7 @@ impl StaticContext {
             expr: Arc::new(expr),
             externals: Arc::new(externals),
             collation: compiled.collation,
+            formats: compiled.formats,
             copy_namespaces: compiled.copy_namespaces,
             source: source.into(),
             namespaces: Arc::new(compiled.namespaces),
@@ -560,6 +570,7 @@ pub struct Query {
     copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
     collation: Collation,
+    formats: Arc<DecimalFormats>,
     source: Arc<str>,
     expr: Arc<Expr>,
     externals: Arc<parser::Externals>,
@@ -860,6 +871,7 @@ impl Query {
                     *arity,
                     &self.collation,
                     &self.namespaces,
+                    &self.formats,
                     ctx,
                 ))]);
             }
@@ -878,8 +890,8 @@ impl Query {
                     ctx,
                     &self.collation,
                     &self.namespaces,
-                    &self.source,
-                    expr.offset,
+                    &self.formats,
+                    (&self.source, expr.offset),
                 );
             }
         };

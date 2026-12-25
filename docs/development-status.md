@@ -36,6 +36,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - **JSON conversion.** `xml-to-json()` walks the stored or constructed
   node table iteratively. It checks duplicate keys within each map after
   decoding escapes and preserves the spelling of marked escapes in output.
+- **Decimal formats.** The [static context](query-engine.md#decimal-formats)
+  stores default and named formats per module. QT environments use the
+  same property validation as XQuery declarations.
 - **Numbers.** Integers promote from `i64` to `BigInt` when needed.
   Bounded XML Schema subtypes still enforce their declared limits.
 - **Errors.** Preserve the standard error code, phase and location.
@@ -103,7 +106,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 
 - Integer-key merges use a temporary hash index. Ordinary map lookups and
   mixed-key merges still scan entries. Updates copy collection entries.
-- Named decimal formats, schema-aware serialization, complete HTML
+- Schema-aware serialization, complete HTML
   output rules and nonstandard JSON syntax extensions
   remain open. Stored imports reject DTDs. Query-time `parse-xml` permits
   limited non-recursive general entities. External entities require an
@@ -137,7 +140,7 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-27,566 of 31,549 QT3 cases and 28,238 of 33,108 QT4 cases. Indexed and
+28,194 of 31,549 QT3 cases and 28,328 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -205,8 +208,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 20,570 (91.50%) | 29 | 1,864 | 14 | 3 |
-| QT4 | 23,232 | 21,082 (90.75%) | 33 | 2,099 | 14 | 4 |
+| QT3 | 22,480 | 21,074 (93.75%) | 29 | 1,359 | 15 | 3 |
+| QT4 | 23,232 | 21,117 (90.90%) | 33 | 2,064 | 14 | 4 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -221,7 +224,7 @@ including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
 before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 19,252 with no lost passes. A green
+1,318 passes. The checkpoint gained 19,756 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -239,7 +242,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **306 tests with two ignored**.
+The latest serial workspace run passed **312 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

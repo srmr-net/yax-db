@@ -4,21 +4,7 @@ const OTHER: Fault = (Unsupported, "unsupported formatting picture or locale");
 const INVALID: Fault = (FODF1310, "invalid numeric picture");
 const BAD_DATE: Fault = (FOFD1340, "invalid date/time picture");
 
-fn zero(c: char) -> Option<u32> {
-    use icu_properties::{GeneralCategory, maps};
-    if c.is_ascii_digit() {
-        return Some('0' as u32);
-    }
-    let decimal = |c| maps::general_category().get(c) == GeneralCategory::DecimalNumber;
-    if !decimal(c) {
-        return None;
-    }
-    let mut start = c as u32;
-    while char::from_u32(start - 1).is_some_and(decimal) {
-        start -= 1
-    }
-    Some(c as u32 - (c as u32 - start) % 10)
-}
+use decimal_format::{DecimalFormat, DecimalFormats, zero};
 
 fn digits(s: &str, p: &str) -> Result<String> {
     let mut family = None;
@@ -208,7 +194,7 @@ fn rounded(raw: &str, shift: i32, places: usize) -> (String, String) {
         s[point..].into(),
     )
 }
-fn number(value: Option<&Atomic>, picture: &str) -> Result<String> {
+fn number(value: Option<&Atomic>, picture: &str, f: &DecimalFormat) -> Result<String> {
     let raw = match value.map(Atomic::primitive) {
         None => "NaN".into(),
         // Shortest round-tripping strings can have just one significant
@@ -228,28 +214,45 @@ fn number(value: Option<&Atomic>, picture: &str) -> Result<String> {
     let negative = raw.starts_with('-');
     let raw = raw.trim_start_matches('-');
     let (positive, neg) = picture
-        .split_once(';')
+        .split_once(f.separator)
         .map_or((picture, None), |(a, b)| (a, Some(b)));
-    if neg.is_some_and(|p| p.contains(';')) {
+    if neg.is_some_and(|p| p.contains(f.separator)) {
         return Err(INVALID);
     }
     let mut result = String::new();
     for (i, p) in std::iter::once(positive).chain(neg).enumerate() {
-        let active = |c: char| c.is_ascii_digit() || matches!(c, '#' | '.' | ',');
+        // Canonicalize only the numeric part. Literal affixes can contain
+        // ASCII digits and punctuation outside the selected symbol family.
+        let active = |c: char| f.is_digit(c) || [f.digit, f.decimal, f.grouping].contains(&c);
         let start = p.find(active).ok_or(INVALID)?;
-        let end = p.rfind(active).unwrap() + 1;
-        let pattern = p[start..end].replace(['1', '2', '3', '4', '5', '6', '7', '8', '9'], "0");
+        let (last, c) = p.rmatch_indices(active).next().ok_or(INVALID)?;
+        let end = last + c.len();
+        let mut pattern = String::new();
+        for c in p[start..end].chars() {
+            pattern.push(if f.is_digit(c) {
+                '0'
+            } else if c == f.digit {
+                '#'
+            } else if c == f.decimal {
+                '.'
+            } else if c == f.grouping {
+                ','
+            } else if c == f.exponent {
+                'e'
+            } else {
+                return Err(INVALID);
+            });
+        }
         let (mantissa, exponent) = pattern.split_once('e').unwrap_or((&pattern, ""));
         let (left, right) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        let scale = if p.contains('%') {
+        let scale = if p.contains(f.percent) {
             2
-        } else if p.contains('‰') {
+        } else if p.contains(f.per_mille) {
             3
         } else {
             0
         };
         if !mantissa.contains(['0', '#'])
-            || !mantissa.chars().all(active)
             || right.contains('.')
             || right.starts_with(',')
             || right.ends_with(',')
@@ -257,7 +260,7 @@ fn number(value: Option<&Atomic>, picture: &str) -> Result<String> {
             || mantissa.contains(",,")
             || left.replace(',', "").contains("0#")
             || right.replace(',', "").contains("#0")
-            || p.matches(['%', '‰']).count() > 1
+            || p.matches([f.percent, f.per_mille]).count() > 1
             || !exponent.is_empty() && (scale != 0 || !exponent.chars().all(|c| c == '0'))
         {
             return Err(INVALID);
@@ -276,7 +279,7 @@ fn number(value: Option<&Atomic>, picture: &str) -> Result<String> {
         };
         let mut body = String::new();
         if raw == "inf" {
-            body.push_str("Infinity")
+            body.push_str(&f.infinity)
         } else {
             let min = left.matches('0').count();
             let mut places = right.replace(',', "").len();
@@ -337,15 +340,18 @@ fn number(value: Option<&Atomic>, picture: &str) -> Result<String> {
                 ));
             }
         }
-        result = format!(
-            "{}{}{}{}",
-            if negative && neg.is_none() { "-" } else { "" },
-            &p[..start],
-            body,
-            &p[end..]
-        );
+        if negative && neg.is_none() {
+            result.push(f.minus);
+        }
+        result.push_str(&p[..start]);
+        if raw == "inf" {
+            result.push_str(&body);
+        } else {
+            result.extend(body.chars().map(|c| f.output(c)));
+        }
+        result.push_str(&p[end..]);
     }
-    Ok(if raw == "NaN" { "NaN".into() } else { result })
+    Ok(if raw == "NaN" { f.nan.clone() } else { result })
 }
 fn width(s: &str) -> Result<Option<usize>> {
     if s == "*" {
@@ -629,20 +635,28 @@ pub(super) fn call<'a>(
     input: Sequence<'a>,
     args: Vec<Sequence<'a>>,
     namespaces: &HashMap<String, String>,
+    formats: &DecimalFormats,
 ) -> Result<Sequence<'a>> {
     let p = strings::string(&args[0])?;
-    let lang = args
+    let third = args
         .get(1)
         .filter(|a| !a.is_empty())
         .map(|a| strings::string(a))
         .transpose()?;
-    if name == "format-number" && lang.is_some() {
-        return Err((FODF1280, "unknown decimal format"));
+    if name == "format-number" {
+        let format = if let Some(name) = third {
+            let unknown = (FODF1280, "unknown decimal format");
+            let key = decimal_format::resolve(&name, namespaces).map_err(|_| unknown)?;
+            formats.named.get(&key).ok_or(unknown)?
+        } else {
+            &formats.default
+        };
+        let text = number(single(&input)?.as_ref(), &p, format)?;
+        return Ok(vec![Item::Atomic(Atomic::String(text))]);
     }
-    let lang = lang.as_deref().unwrap_or("en");
+    let lang = third.as_deref().unwrap_or("en");
     let value = single(&input)?;
     let s = match name {
-        "format-number" => number(value.as_ref(), &p)?,
         "format-integer" if input.is_empty() => String::new(),
         "format-integer" => {
             integer_picture(exact_integer(&input)?.as_integer().unwrap(), &p, lang)?

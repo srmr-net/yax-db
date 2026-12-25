@@ -426,8 +426,7 @@ Numeric pictures support grouping, decimal scaling, exponents, negative
 subpictures and half-even rounding. Integer pictures include Unicode decimal
 families, Roman and alphabetic forms, and ICU spellout. Gregorian date/time
 pictures include ISO week fields, localized names, fractional seconds and
-numeric, military and named time zones. Named decimal formats and
-schema-derived IDREFs remain pending.
+numeric, military and named time zones. Schema-derived IDREFs remain pending.
 
 Pass an IANA zone as the fifth argument to convert a zoned value using
 ICU rules at that instant. For example, the following returns
@@ -445,6 +444,37 @@ Unknown zones leave the original offset intact, and unzoned values stay
 unzoned. Prefixed calendar names resolve against the static namespaces.
 Unsupported namespaced calendars fall back to Gregorian with a
 `[Calendar: AD]` prefix. Unknown unqualified calendars raise `FOFD1340`.
+
+### Decimal formats
+
+XQuery declarations configure `format-number()` within their module.
+The following query returns `1.234,50` and `−2.5`.
+
+```xquery
+declare namespace d = "urn:formats";
+declare decimal-format d:money decimal-separator="," grouping-separator=".";
+declare default decimal-format minus-sign="−";
+format-number(1234.5, "#.##0,00", "d:money"), format-number(-2.5, "0.0")
+```
+
+Omit the third argument or pass `()` to select the default. A named format
+starts with the standard symbols. Its name can be a QName or an EQName
+such as `Q{urn:formats}money`. Function references and partial applications
+retain their defining formats. A missing name raises `FODF1280` and an
+invalid picture raises `FODF1310`.
+
+The single-character properties are `decimal-separator`, `grouping-separator`,
+`exponent-separator`, `zero-digit`, `digit`, `pattern-separator`, `minus-sign`,
+`percent` and `per-mille`. The zero digit selects a Unicode decimal family.
+`NaN` and `infinity` accept strings. Duplicate declarations and repeated
+properties raise `XQST0111` and `XQST0114`. Invalid symbols and conflicting
+active characters raise `XQST0097` and `XQST0098`.
+
+For XPath or XQuery, call `StaticContext::set_decimal_format` before
+compiling. Use `None` for the default or `Some("Q{urn:formats}money")`
+for a named format. Supply property pairs such as
+`&[("decimal-separator", ","), ("grouping-separator", ".")]`. Changes
+apply to future compilations only.
 
 ### Map and array lookup
 

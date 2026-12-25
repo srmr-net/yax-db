@@ -138,6 +138,19 @@ impl Set<'_> {
                 }
                 uri.into()
             };
+            for entry in env.named("namespace") {
+                sc.namespace(entry.get("prefix"), entry.get("uri"));
+            }
+            for entry in env.named("decimal-format") {
+                let properties: Vec<_> = entry
+                    .attributes
+                    .iter()
+                    .filter(|(k, _)| k != "name" && k != "xmlns" && !k.contains(':'))
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                sc.set_decimal_format(entry.attr("name"), &properties)
+                    .map_err(|code| skip(format!("invalid environment decimal format: {code}")))?;
+            }
             for entry in &env.children {
                 match entry.name.as_str() {
                     "collation" => {
@@ -214,7 +227,7 @@ impl Set<'_> {
                             uris,
                         );
                     }
-                    "namespace" => sc.namespace(entry.get("prefix"), entry.get("uri")),
+                    "namespace" | "decimal-format" => (),
                     "description" | "created" | "modified" => {}
                     "source" if matches!(entry.get("validation"), "" | "skip") => {
                         let role = entry.get("role");
@@ -382,6 +395,21 @@ mod tests {
     fn inline_query_base_includes_the_catalog_filename() {
         outcome("<test>static-base-uri()</test><result><assert-string-value>https://suite.invalid/test-set.xml</assert-string-value></result>").unwrap();
     }
+    #[test]
+    fn decimal_formats_use_catalog_and_query_namespaces_independently() {
+        outcome(
+            r#"<environment xmlns:x="urn:money">
+            <decimal-format name="x:m" decimal-separator="," grouping-separator="."/>
+            <decimal-format minus-sign="!"/>
+            <namespace prefix="x" uri="urn:other"/>
+            <namespace prefix="d" uri="urn:money"/>
+        </environment>
+        <test>format-number(1234.5,'#.##0,00','d:m'),format-number(-1,'0')</test>
+        <result><assert-string-value>1.234,50 !1</assert-string-value></result>"#,
+        )
+        .unwrap();
+    }
+
     #[test]
     fn atomic_environment_parameter_and_base_uri() {
         outcome(r#"<environment><param name="d" as="xs:date" select="xs:date('2024-03-09')"/><static-base-uri uri="https://example.org/a/b"/></environment>

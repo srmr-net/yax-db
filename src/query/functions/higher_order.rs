@@ -9,8 +9,8 @@ pub(in crate::query) fn invoke<'a>(
     ctx: &DynamicContext<'a>,
     collation: &Collation,
     namespaces: &Arc<HashMap<String, String>>,
-    source: &str,
-    offset: usize,
+    formats: &Arc<DecimalFormats>,
+    (source, offset): (&str, usize),
 ) -> StdResult<Sequence<'a>, Error> {
     let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
     if signatures::extended(name, args.len()).is_some() {
@@ -52,7 +52,7 @@ pub(in crate::query) fn invoke<'a>(
         }
         n if n.starts_with("format-") => {
             let input = args.remove(0);
-            return picture::call(n, input, args, namespaces).map_err(error);
+            return picture::call(n, input, args, namespaces, formats).map_err(error);
         }
         "sort" => return super::library::sort(args, ctx, collation, source, offset),
         "function-lookup" => {
@@ -78,7 +78,7 @@ pub(in crate::query) fn invoke<'a>(
                 return Ok(vec![]);
             }
             return Ok(vec![Item::Function(FunctionItem::new(
-                &q, n, collation, namespaces, ctx,
+                &q, n, collation, namespaces, formats, ctx,
             ))]);
         }
         "for-each" | "filter" | "for-each-pair" | "fold-left" | "fold-right" => {}

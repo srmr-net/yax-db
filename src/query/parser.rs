@@ -283,6 +283,7 @@ pub(super) fn parse(
     let mut declared = std::collections::HashSet::new();
     let mut seen_space = false;
     let mut seen_collation = false;
+    let mut formats = Vec::new();
     let mut declarations = Declarations::default();
     if let Some(expected) = target {
         if !p.take("module") || !p.take("namespace") {
@@ -329,6 +330,50 @@ pub(super) fn parse(
                 locations,
                 offset,
             });
+            continue;
+        }
+        if p.next_is("decimal-format")
+            || p.next_is("default")
+                && p.tokens
+                    .get(p.pos + 2)
+                    .is_some_and(|t| t.text == "decimal-format")
+        {
+            let offset = p.tokens[p.pos].start;
+            p.pos += 1;
+            let default = p.take("default");
+            p.expect("decimal-format")?;
+            let name = if default {
+                None
+            } else {
+                let token = p.peek();
+                if token.is_empty() {
+                    return Err(p.coded(XPST0003, "expected decimal format name"));
+                }
+                let name = if let Some(eq) = token.strip_prefix("Q{") {
+                    let (uri, local) = eq
+                        .split_once('}')
+                        .ok_or_else(|| p.coded(XPST0003, "invalid EQName"))?;
+                    format!("Q{{{}}}{local}", p.expanded_uri(uri)?)
+                } else {
+                    token.to_owned()
+                };
+                p.pos += 1;
+                Some(name)
+            };
+            let mut properties = Vec::new();
+            while !p.take(";") {
+                let key = p.peek();
+                if !p.next_is("=") {
+                    return Err(p.coded(XPST0003, "expected decimal format property assignment"));
+                }
+                p.pos += 2;
+                let literal = p.peek();
+                if !literal.starts_with(['\'', '"']) {
+                    return Err(p.coded(XPST0003, "expected decimal format string literal"));
+                }
+                properties.push((key, p.string_literal(literal)?));
+            }
+            formats.push((offset, name, properties));
             continue;
         }
         if p.next_is("default") && p.tokens.get(p.pos + 2).is_some_and(|t| t.text == "order") {
@@ -457,6 +502,23 @@ pub(super) fn parse(
         compiled.collation = Collation::resolve_at(&uri, compiled.base_uri.as_deref())
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
         p.expect(";")?;
+    }
+    // Prefixes may be declared later in the same prolog.
+    let mut seen_formats = std::collections::HashSet::new();
+    for (offset, name, properties) in formats {
+        let invalid = |code| Error::new(source, offset, code, "invalid decimal format declaration");
+        let name = name
+            .as_deref()
+            .map(|s| decimal_format::resolve(s, &compiled.namespaces))
+            .transpose()
+            .map_err(invalid)?;
+        if !seen_formats.insert(name.clone()) {
+            return Err(invalid(XQST0111));
+        }
+        let properties: Vec<_> = properties.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        compiled
+            .install_decimal_format(name, &properties)
+            .map_err(invalid)?;
     }
     let mut bindings = Vec::new();
     if language == Language::XQuery {
