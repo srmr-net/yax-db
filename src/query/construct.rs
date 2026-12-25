@@ -279,17 +279,12 @@ impl Content {
             }
             self.prefixes.insert(prefix.clone(), name.uri.into());
         }
-        let value = if name.uri == "http://www.w3.org/XML/1998/namespace" && name.local == "id" {
-            value.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
-        } else {
-            value.into()
-        };
         b.attribute(
             Name {
                 prefix: &prefix,
                 ..name
             },
-            &value,
+            value,
         )
         .map_err(|_| Unsupported)
     }

@@ -338,3 +338,65 @@ fn wildcard_map_entries_and_occurrence_indicators_do_not_form_qnames() {
     assert_eq!(run("<r><a>x</a></r> ! map{*:*}?x/name()"), "a");
     assert_eq!(run("declare variable $x as item()*:=3; $x"), "3");
 }
+
+#[test]
+fn schema_import_diagnostics_precede_the_unsupported_feature_error() {
+    for (declaration, code) in [
+        ("namespace p := 'urn:test'", XPST0003),
+        ("namespace p = ''", XQST0057),
+        ("namespace xml = 'urn:test'", XQST0070),
+        (
+            "default element namespace 'http://www.w3.org/2000/xmlns/'",
+            XQST0070,
+        ),
+        ("'urn:test' at 'a.xsd', '%gg'", XQST0046),
+        ("'urn:test' at 'a.xsd',", XPST0003),
+        ("namespace p = 'urn:test' at 'a.xsd', 'b.xsd'", XQST0009),
+        ("default element namespace 'urn:test'", XQST0009),
+        ("''", XQST0009),
+    ] {
+        let source = format!("import schema {declaration}; 1");
+        assert_eq!(Query::xquery(&source).unwrap_err().code, code, "{source}");
+    }
+}
+
+// QT4 uses 4.0 shorthand or XQuery declarations in several 3.1 cases.
+// Exercise the same operations with 3.1 syntax without rewriting the catalog.
+#[test]
+fn qt4_operations_in_standard_31_syntax() {
+    for maps in ["()", "(map{'a':1}, map{'a':2})"] {
+        let source = format!("map:merge({maps}, map{{'duplicates':'use-none'}})");
+        for q in [Query::xpath(&source), Query::xquery(&source)] {
+            let err = q.unwrap().evaluate(&DynamicContext::default()).unwrap_err();
+            assert!(matches!(err.code, XPTY0004 | FOJS0005), "{err}");
+        }
+    }
+    for body in ["name#0", "42!name#0"] {
+        assert_eq!(
+            run(&format!(
+                "let $f := function($x){{{body}}} return function-arity($f)"
+            )),
+            "1"
+        );
+    }
+    for (source, expected) in [
+        (
+            "let $f := function($x as xs:integer) as xs:integer {$x + 1} return deep-equal((1,2,$f), (1,2,$f))",
+            FOTY0015,
+        ),
+        (
+            "let $f := function($x) {if ($x) then xs:duration('P2M') else xs:yearMonthDuration('P2M')} return $f(true()) div 2",
+            XPTY0004,
+        ),
+        (
+            "let $f := function($x) {if ($x) then xs:duration('P1M') else xs:dayTimeDuration('P1D')} return $f(true()) div 2",
+            XPTY0004,
+        ),
+    ] {
+        let err = Query::xpath(source)
+            .unwrap()
+            .evaluate(&DynamicContext::default())
+            .unwrap_err();
+        assert_eq!(err.code, expected, "{source}");
+    }
+}

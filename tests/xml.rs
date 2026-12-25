@@ -92,3 +92,22 @@ fn ascii_declaration_allows_character_references_but_rejects_literal_non_ascii()
         assert!(Document::from_xml(&format!("{decl}{xml}")).is_err());
     }
 }
+
+#[test]
+fn imported_xml_ids_use_collapsed_xml_whitespace() {
+    let doc = Document::from_xml(
+        r#"<r xmlns:p="urn:test"><e xml:id="  &#x9;idABC&#xA; " id="  plain " p:id=" other "/></r>"#,
+    ).unwrap();
+    assert_eq!(
+        doc.query("id('idABC')/@xml:id/string()").unwrap(),
+        ["idABC"]
+    );
+    assert_eq!(doc.query("/r/e/@id/string()").unwrap(), ["  plain "]);
+    assert_eq!(
+        doc.query("/r/e/@Q{urn:test}id/string()").unwrap(),
+        [" other "]
+    );
+    let doc = Document::from_xml(r#"<e xml:id=" a  &#13; b "/>"#).unwrap();
+    assert_eq!(doc.value(2), Some("a b"));
+    assert!(doc.query("id('a')").unwrap().is_empty());
+}

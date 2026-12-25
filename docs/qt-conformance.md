@@ -14,11 +14,11 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,632 | 21,629 |
+| Passed | 21,633 | 21,630 |
 | Compilation rejected | 4 | 7 |
 | Unverified or skipped | 825 | 1,572 |
 | Unsupported during evaluation | 15 | 14 |
-| Explicit mismatches | 4 | 10 |
+| Explicit mismatches | 3 | 9 |
 | Passes / in scope | 96.23% | 93.10% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
@@ -40,8 +40,8 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 29,698 (94.13%) | 6 | 1,802 | 22 | 21 |
-| QT4 | 33,108 | 29,802 (90.01%) | 0 | 3,257 | 21 | 28 |
+| QT3 | 31,549 | 29,703 (94.15%) | 6 | 1,802 | 22 | 16 |
+| QT4 | 33,108 | 29,804 (90.02%) | 0 | 3,257 | 21 | 26 |
 
 Environment parameters, expression assertions and more precise static errors
 added 652 QT3 and 603 QT4 XQuery passes. XPath gained 508 and
@@ -49,10 +49,22 @@ added 652 QT3 and 603 QT4 XQuery passes. XPath gained 508 and
 `group-015` and distinguishes invalid schema tests from missing declarations.
 All previously passing cases still pass. Three collection mismatches now
 pass in each XQuery catalog. Unverified XQuery error codes fell from 173
-to 17 on QT3 and from 182 to 17 on QT4. Newly checked cases expose
-mismatches in schema import diagnostics and `fn-doc-37` in both suites. Five additional QT4
-XPath mismatches exercise XQuery function declarations or 4.0 map syntax
-under the 3.1 profile.
+to 17 on QT3 and from 182 to 17 on QT4.
+
+The builder collapses XML whitespace in `xml:id` on import and construction.
+This fixes `fn-doc-37` in both languages. The parser also checks schema import
+syntax, namespace bindings and location URIs before reporting `XQST0009`.
+
+Seven QT4 cases use syntax outside the selected 3.1 language. The runner
+keeps their original outcomes. [Regression tests](../tests/xquery_language.rs)
+check equivalent operations in 3.1 syntax.
+
+- `map-merge-420` and `map-merge-421` use bare map constructors in both
+  profiles. The 3.1 forms use `map{...}` and reject the invalid duplicate policy.
+- `xqhof43` and `xqhof44` use the 4.0 `fn(...){...}` shorthand. With
+  `function(...){...}`, arity lookup leaves the function body unevaluated.
+- `hof-907`, `cbcl-div-014` and `cbcl-div-016` include XQuery declarations
+  in XPath tests. XPath inline functions reproduce the expected errors.
 
 [Grammar and binding fixes](query-engine.md#xquery-declarations-and-bindings)
 added 172 QT3 and 181 QT4 XQuery passes, including all six previous

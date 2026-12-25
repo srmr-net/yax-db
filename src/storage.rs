@@ -321,6 +321,14 @@ impl DocumentBuilder {
 
     pub fn attribute(&mut self, name: Name<'_>, text: &str) -> Result<usize, BuildError> {
         let (id, _) = self.intern(name)?;
+        // Apply XML ID normalization to imported and constructed attributes alike.
+        let normalized;
+        let text = if name.local == "id" && name.uri == "http://www.w3.org/XML/1998/namespace" {
+            normalized = text.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+            &normalized
+        } else {
+            text
+        };
         let pre = self.push(ValueKind::Attribute(id), text)?;
         self.remember_prefix(pre, name.prefix);
         Ok(pre)

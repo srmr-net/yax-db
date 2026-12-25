@@ -106,6 +106,8 @@ every $n as xs:integer in 1 to $limit satisfies $n gt 0
 Typed `some` and `every` bindings check each visited item without promotion.
 A type mismatch raises `XPTY0004`. Short-circuit evaluation can skip later
 items. Schema validation expressions raise `XQST0075` at compile time.
+Schema imports report syntax, namespace and URI errors first. A well-formed
+import raises `XQST0009` without opening any schema locations.
 
 ### XQuery control flow
 

@@ -151,7 +151,7 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-29,698 of 31,549 QT3 cases and 29,802 of 33,108 QT4 cases. Indexed and
+29,703 of 31,549 QT3 cases and 29,804 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -218,8 +218,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,632 (96.23%) | 4 | 825 | 15 | 4 |
-| QT4 | 23,232 | 21,629 (93.10%) | 7 | 1,572 | 14 | 10 |
+| QT3 | 22,480 | 21,633 (96.23%) | 4 | 825 | 15 | 3 |
+| QT4 | 23,232 | 21,630 (93.10%) | 7 | 1,572 | 14 | 9 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -228,12 +228,12 @@ records earlier milestones for functions, collections and XML assertions.
 
 Both catalogs gained 27 passes at `108afe0` compared with `537a5d2`,
 including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
-`K-FunctionCallExpr-8`. Shared mismatches include `K-ErrorFunc-4a`,
-`CastableAs664` and `fn-doc-37`. QT3 also reports `format-date-011`.
+`K-FunctionCallExpr-8`. Shared mismatches include `K-ErrorFunc-4a`
+and `CastableAs664`. QT3 also reports `format-date-011`.
 Check the pinned QT4 expectations before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 20,314 with no lost passes. A green
+1,318 passes. The checkpoint gained 20,315 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -241,10 +241,8 @@ categories and suite revisions.
 
 ## Immediate next steps
 
-1. Investigate the XML ID whitespace mismatch in `fn-doc-37` and review
-   the QT4 cases that use syntax outside the XPath 3.1 profile.
-2. Review the full XQuery checkpoint for a tracked baseline. Investigate
-   schema import error codes and numeric literal mismatches.
+1. Investigate numeric literal mismatches and character reference errors.
+2. Review the full XQuery checkpoint for a tracked baseline.
 3. Triage the shared mismatches above. Keep schema-dependent environments
    separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large

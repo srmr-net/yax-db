@@ -336,8 +336,15 @@ pub(super) fn parse(
             || p.peek() == "import" && (p.next_is("module") || p.next_is("schema")))
     {
         if p.take("import") {
-            if p.peek() == "schema" {
-                return Err(p.coded(XQST0009, "schema imports are unavailable"));
+            if p.take("schema") {
+                let offset = p.tokens[p.pos - 2].start;
+                p.schema_import()?;
+                return Err(Error::new(
+                    source,
+                    offset,
+                    XQST0009,
+                    "schema imports are unavailable",
+                ));
             }
             let offset = p.tokens[p.pos - 1].start;
             p.expect("module")?;
@@ -1191,6 +1198,52 @@ impl<'a, 'c> Parser<'a, 'c> {
             .split_ascii_whitespace()
             .collect::<Vec<_>>()
             .join(" "))
+    }
+
+    // Check the declaration before reporting the unsupported schema feature.
+    // Location hints are never dereferenced.
+    fn schema_import(&mut self) -> Result<(), Error> {
+        let prefix = if self.take("namespace") {
+            let prefix = self.peek();
+            if !ncname(prefix) {
+                return Err(self.coded(XPST0003, "expected schema namespace prefix"));
+            }
+            self.pos += 1;
+            self.expect("=")?;
+            Some(prefix)
+        } else {
+            if self.take("default") {
+                self.expect("element")?;
+                self.expect("namespace")?;
+            }
+            None
+        };
+        let uri = self.schema_uri()?;
+        if prefix.is_some() && uri.is_empty() {
+            return Err(self.coded(XQST0057, "empty prefixed schema namespace"));
+        }
+        if matches!(prefix, Some("xml" | "xmlns"))
+            || !crate::storage::valid_declaration(prefix.unwrap_or(""), &uri)
+        {
+            return Err(self.coded(XQST0070, "reserved schema namespace binding"));
+        }
+        if self.take("at") {
+            loop {
+                self.schema_uri()?;
+                if !self.take(",") {
+                    break;
+                }
+            }
+        }
+        self.expect(";")
+    }
+
+    fn schema_uri(&mut self) -> Result<String, Error> {
+        let offset = self.tokens[self.pos].start;
+        let uri = self.module_literal()?;
+        iri_string::types::IriReferenceStr::new(&uri)
+            .map_err(|_| Error::new(self.source, offset, XQST0046, "invalid schema URI"))?;
+        Ok(uri)
     }
 
     fn module_namespace(
