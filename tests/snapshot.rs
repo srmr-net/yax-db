@@ -225,3 +225,34 @@ fn declarations_survive_rebuild_and_mapped_reopen() {
         assert_eq!(Document::from_xml(&xml).unwrap().name(3).unwrap().uri, "");
     }
 }
+
+#[test]
+fn update_lists_cannot_cross_generations_even_for_surviving_ids() {
+    use yax_db::{
+        Edit, Name,
+        query::update::{Action, PendingUpdate, PendingUpdateList, UpdateError},
+    };
+    let dir = Fixture::new();
+    let path = dir.0.join("updates.yax");
+    Document::from_xml("<r/>").unwrap().save_new(&path).unwrap();
+    let original = Document::open(&path).unwrap();
+    let target = original.node_ref(1).unwrap();
+    let mut planned = PendingUpdateList::new(&original);
+    planned
+        .push(PendingUpdate {
+            target,
+            action: Action::Delete,
+        })
+        .unwrap();
+    let current = original
+        .commit(&path, &[Edit::Rename(target, Name::unqualified("changed"))])
+        .unwrap();
+    assert_eq!(current.node_ref(1), Some(target));
+    assert_ne!(current.metadata().generation, planned.snapshot().generation);
+    let mut latest = PendingUpdateList::new(&current);
+    assert!(matches!(
+        latest.merge(planned),
+        Err(UpdateError::SnapshotMismatch)
+    ));
+    assert!(latest.entries().is_empty());
+}

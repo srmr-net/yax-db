@@ -17,6 +17,7 @@ mod map;
 pub use function_item::FunctionItem;
 mod schema;
 mod types;
+pub mod update;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 use ErrorCode::*;
 mod lexer;
@@ -49,8 +50,26 @@ pub enum Language {
 
 /// Local names in <http://www.w3.org/2005/xqt-errors>. Unsupported is
 /// reserved for implementation gaps and is never a standard error match.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
+    XUST0001,
+    XUST0002,
+    XUTY0004,
+    XUTY0022,
+    XUTY0005,
+    XUTY0006,
+    XUTY0007,
+    XUTY0008,
+    XUTY0010,
+    XUTY0011,
+    XUTY0012,
+    XUDY0009,
+    XUDY0015,
+    XUDY0016,
+    XUDY0017,
+    XUDY0027,
+    XUDY0029,
+    XUDY0030,
     XPST0001,
     XQST0046,
     XQST0134,
@@ -214,15 +233,15 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059 | XQST0088
-            | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0031 | XQST0057
-            | XQST0009 | XQST0075 | XQST0087 | XQST0123 | XQST0032 | XQST0033 | XQST0049
-            | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0097
-            | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0108 | XQST0109
-            | XQST0119 | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039
-            | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0065 | XQST0067 | XQST0079
-            | XQST0099 | XQST0113 | XQST0125 | XQST0052 | XPST0051 | XPST0080 | XPST0003
-            | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            XUST0001 | XUST0002 | XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048
+            | XQST0059 | XQST0088 | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060
+            | XQST0031 | XQST0057 | XQST0009 | XQST0075 | XQST0087 | XQST0123 | XQST0032
+            | XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022
+            | XQST0085 | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094
+            | XQST0108 | XQST0109 | XQST0119 | XQST0110 | XQST0103 | XQST0090 | XQST0118
+            | XQST0070 | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0065
+            | XQST0067 | XQST0079 | XQST0099 | XQST0113 | XQST0125 | XQST0052 | XPST0051
+            | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }

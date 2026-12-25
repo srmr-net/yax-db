@@ -116,6 +116,9 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Add typed user-defined functions, arity overloading, recursion and named references.
 - [x] Link XQuery library modules, imports, public and private exports and recursive dependencies.
 - [ ] Extend aggregation support.
+- [x] Classify typed update expressions and plan snapshot-bound pending updates with conflict checks.
+- [ ] Parse insert, delete, rename, replace and copy-modify-return expressions.
+- [ ] Validate final tree constraints, namespace fixup and fresh IDs for copied content.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
 
 ### Native XSLT 3.0 and future 4.0 support
