@@ -337,6 +337,9 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "parse-json" | "json-doc" => (matches!(n, 1 | 2), |_| {
             (vec![opt_str(), map()], item(Optional))
         }),
+        "xml-to-json" => (matches!(n, 1 | 2), |_| {
+            (vec![node(Optional), map()], opt_str())
+        }),
         "json-to-xml" => (matches!(n, 1 | 2), |_| {
             (vec![opt_str(), map()], doc(Optional))
         }),

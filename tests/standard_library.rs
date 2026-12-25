@@ -975,3 +975,98 @@ fn calendar_names_resolve_in_the_static_context() {
         }
     }
 }
+
+#[test]
+fn xml_to_json_stored_nodes_subtrees_and_function_items() {
+    let doc = Document::from_xml(
+        r#"<?before ok?>
+        <j:map xmlns:j="http://www.w3.org/2005/xpath-functions" xml:lang="en">
+          <j:array key="z"><j:number> +00<!--split-->5 </j:number>
+            <j:boolean>1</j:boolean><j:null/><j:map/></j:array>
+          <j:string key="a"> a<?ignore x?>b/ </j:string>
+        </j:map>"#,
+    )
+    .unwrap();
+    check_in(
+        r#"xml-to-json(.), xml-to-json#1(/*/fn:array),
+           function-lookup(xs:QName('fn:xml-to-json'),2)(/*,map{'indent':true()}),
+           xml-to-json(()), xml-to-json((),map{})"#,
+        &DynamicContext::document(&doc),
+        &[
+            r#"{"z":[5,true,null,{}],"a":" ab\/ "}"#,
+            "[5,true,null,{}]",
+            "{\n  \"z\": [\n    5,\n    true,\n    null,\n    {}\n  ],\n  \"a\": \" ab\\/ \"\n}",
+        ],
+    );
+}
+
+#[test]
+fn xml_to_json_round_trips_escapes_and_numbers() {
+    check(
+        r#"let $s := '{"\u0000":["\\n","\uDEAD","\t",true,null,{},[]]}'
+           return xml-to-json(json-to-xml($s,map{'escape':true()})),
+           xml-to-json(json-to-xml('[-0e0,1e6,-0.000001,23.0]')),
+           xml-to-json(parse-xml('<fn:string xmlns:fn="http://www.w3.org/2005/xpath-functions" escaped="1">\u00aB\/"\uD834\uDD1E</fn:string>'))"#,
+        &[
+            r#"{"\u0000":["\\n","\uDEAD","\t",true,null,{},[]]}"#,
+            "[-0,1.0E6,-0.000001,23]",
+            r#""\u00aB\/\"\uD834\uDD1E""#,
+        ],
+    );
+}
+
+#[test]
+fn xml_to_json_checks_structure_options_and_decoded_keys() {
+    for (source, code) in [
+        ("xml-to-json(<map/>)", FOJS0006),
+        ("xml-to-json(document {<fn:null/>,<fn:null/>})", FOJS0006),
+        ("xml-to-json(<fn:map><fn:null/></fn:map>)", FOJS0006),
+        ("xml-to-json(<fn:array>text</fn:array>)", FOJS0006),
+        ("xml-to-json(<fn:string><fn:null/></fn:string>)", FOJS0006),
+        ("xml-to-json(<fn:number>1e999</fn:number>)", FOJS0006),
+        ("xml-to-json(<fn:boolean>yes</fn:boolean>)", FOJS0006),
+        ("xml-to-json(<fn:null bogus='1'/>)", FOJS0006),
+        (
+            r#"xml-to-json(<fn:map><fn:null key="𝄞"/><fn:null escaped-key="true" key="\uD834\uDD1E"/></fn:map>)"#,
+            FOJS0006,
+        ),
+        (
+            r#"xml-to-json(<fn:map><fn:null key="\x" escaped-key="1"/></fn:map>)"#,
+            FOJS0007,
+        ),
+        (
+            r#"xml-to-json(<fn:string escaped="true">\uAB</fn:string>)"#,
+            FOJS0007,
+        ),
+        ("xml-to-json(<fn:null/>,map{'indent':()})", XPTY0004),
+        ("xml-to-json((<fn:null/>,<fn:null/>))", XPTY0004),
+    ] {
+        assert_eq!(
+            Query::xquery(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            code,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn xml_to_json_handles_deeply_nested_stored_arrays() {
+    // The innermost null is the 1024th element, at the XML import limit.
+    let depth = 1023;
+    let xml = format!(
+        r#"<array xmlns="http://www.w3.org/2005/xpath-functions">{}<null/>{}</array>"#,
+        "<array>".repeat(depth - 1),
+        "</array>".repeat(depth - 1)
+    );
+    let doc = Document::from_xml(&xml).unwrap();
+    let expected = format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
+    check_in(
+        "xml-to-json(.)",
+        &DynamicContext::document(&doc),
+        &[&expected],
+    );
+}

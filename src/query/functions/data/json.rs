@@ -43,7 +43,11 @@ impl Options {
                     }
                     "escape" => escape = boolean()?,
                     "validate" if xml => validate = boolean()?,
-                    "liberal" if !boolean()? => (),
+                    // No nonstandard extensions are enabled. Accept valid JSON
+                    // under either value of the implementation-defined option.
+                    "liberal" => {
+                        boolean()?;
+                    }
                     _ => return Err((Unsupported, "JSON parsing option")),
                 }
             }

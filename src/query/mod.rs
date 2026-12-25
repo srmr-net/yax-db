@@ -148,6 +148,7 @@ pub enum ErrorCode {
     FOJS0003,
     FOJS0005,
     FOJS0006,
+    FOJS0007,
     XQDY0137,
     FOAY0001,
     FOAY0002,

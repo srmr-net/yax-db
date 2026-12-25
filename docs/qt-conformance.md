@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 20,464 | 20,976 |
-| Compilation rejected | 91 | 95 |
-| Unverified or skipped | 1,908 | 2,143 |
+| Passed | 20,570 | 21,082 |
+| Compilation rejected | 29 | 33 |
+| Unverified or skipped | 1,864 | 2,099 |
 | Unsupported during evaluation | 14 | 14 |
 | Explicit mismatches | 3 | 4 |
-| Passes / in scope | 91.03% | 90.29% |
+| Passes / in scope | 91.50% | 90.75% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -40,8 +40,15 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 27,404 (86.86%) | 536 | 3,560 | 21 | 28 |
-| QT4 | 33,108 | 28,074 (84.80%) | 545 | 4,431 | 21 | 37 |
+| QT3 | 31,549 | 27,566 (87.38%) | 440 | 3,494 | 21 | 28 |
+| QT4 | 33,108 | 28,238 (85.29%) | 448 | 4,364 | 21 | 37 |
+
+The XML-to-JSON checkpoint added 106 XPath passes in each catalog,
+162 XQuery passes on QT3 and 164 on QT4. All 82 in-scope XPath
+`fn-xml-to-json` cases pass in each catalog. XQuery passes 137 QT3 and
+139 QT4 cases. Each skips four schema imports and three XML 1.1 cases.
+The gains include 24 `fn-parse-json` cases in each profile. The parser
+accepts the `liberal` option and enables no nonstandard syntax.
 
 Date and time formatting gained 17 QT3 and 14 QT4 XQuery passes.
 Eight previously skipped `olson-timezone` cases also pass in each XPath

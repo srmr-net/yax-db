@@ -401,9 +401,26 @@ is inferred. An explicit UTF-8 argument to `unparsed-text` or
 `unparsed-text-lines` gives `FOUT1190`. Malformed JSON in decoded text
 raises `FOJS0001`. JSON numbers use binary64 rounding in `parse-json`,
 while `json-to-xml` retains number spellings such as `-0` and exponents.
-JSON serialization
-normalizes names and string values before escaping characters for the
-requested encoding. Liberal parsing and schema validation remain unsupported.
+JSON serialization normalizes names and string values before escaping
+characters for the requested encoding. The `liberal` option accepts either
+boolean value. Both use strict JSON syntax. Schema validation remains
+unsupported.
+
+`xml-to-json()` reads a document or element in the XPath functions namespace
+directly from the node table. It preserves member order and returns an empty
+sequence for empty input. The second argument can request indentation.
+
+```xquery
+let $doc := json-to-xml('{"items":[true,null,5]}')
+return xml-to-json($doc/fn:map/fn:array, map{'indent':true()})
+```
+
+A selected subtree omits its enclosing map key. Numbers use the XPath
+string representation of a finite `xs:double`. The converter preserves
+valid escapes marked by `escaped` and `escaped-key`. It compares decoded
+keys separately in each map, so `a` and `\u0061` denote the same key.
+Invalid trees and duplicate keys raise `FOJS0006`. Invalid marked escapes
+raise `FOJS0007` and an incorrectly typed `indent` raises `XPTY0004`.
 
 Numeric pictures support grouping, decimal scaling, exponents, negative
 subpictures and half-even rounding. Integer pictures include Unicode decimal

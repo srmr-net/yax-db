@@ -3,6 +3,7 @@ use super::*;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 mod json;
 mod serialize;
+mod xml_to_json;
 pub(in crate::query) use serialize::serialize;
 pub(super) fn call<'a>(
     name: &str,
@@ -11,6 +12,13 @@ pub(super) fn call<'a>(
     ctx: &DynamicContext<'a>,
 ) -> Result<Sequence<'a>> {
     let scalar = |v| Ok(vec![Item::Atomic(v)]);
+    if name == "xml-to-json" {
+        return match input.as_slice() {
+            [] => Ok(vec![]),
+            [Item::Node(n)] => scalar(Atomic::String(xml_to_json::convert(n, args.first())?)),
+            _ => Err(TYPE),
+        };
+    }
     if name == "serialize" {
         return scalar(Atomic::String(serialize(&input, args.first())?));
     }

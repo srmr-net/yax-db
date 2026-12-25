@@ -80,11 +80,12 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Cover the [catalog lookup signatures](docs/qt-conformance.md#current-state) in the native fn, math, map and array libraries.
 - [x] Support typed map and array subtyping, simple `for … return` bindings and integer-key map merges.
 - [x] Handle lone JSON surrogates, preserve numeric spelling in XML and support bounded entities in `parse-xml`.
+- [x] Implement `xml-to-json()` for stored and constructed nodes, including indentation, escape validation and duplicate keys.
 - [x] Apply JSON duplicate-key policies in `parse-json`, `json-doc` and `json-to-xml`.
 - [x] Add serialization parameters and XML, HTML, XHTML, JSON, text and adaptive output.
 - [x] Extend numeric and Gregorian date/time pictures and generate ICU locale sort keys.
 - [x] Preserve namespace declarations and resolve resource URIs and inherited XML bases.
-- [ ] Add named decimal formats, place-based timezone conversion, remaining HTML rules and liberal JSON options.
+- [ ] Add named decimal formats, remaining HTML rules and nonstandard JSON syntax extensions.
 - [x] Support postfix and unary [lookup operators](docs/query-engine.md#map-and-array-lookup) for maps and arrays.
 
 ### XQuery
