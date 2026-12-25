@@ -118,7 +118,8 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [ ] Extend aggregation support.
 - [x] Classify typed update expressions and plan snapshot-bound pending updates with conflict checks.
 - [x] Parse and plan insert, delete, rename, replace and replace-value expressions.
-- [ ] Implement copy-modify-return expressions and updating functions.
+- [x] Evaluate copy-modify-return expressions on private XDM trees.
+- [ ] Implement updating functions.
 - [ ] Validate final tree constraints, namespace fixup and fresh IDs for copied content.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
 

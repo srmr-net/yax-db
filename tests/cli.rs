@@ -459,3 +459,23 @@ fn xquery_declared_encoding_and_local_parameter_document() {
             .success()
     );
 }
+
+#[test]
+fn xquery_transform_leaves_snapshot_unchanged() {
+    let w = Workspace::new("transform");
+    let path = w.0.join("db.yax");
+    Document::from_xml("<books><book>Rust</book></books>")
+        .unwrap()
+        .save_new(&path)
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        w.run(&[
+            "xquery",
+            "db.yax",
+            "copy $b := /books modify insert node <book>XML</book> into $b return $b"
+        ]),
+        b"<books><book>Rust</book><book>XML</book></books>"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}

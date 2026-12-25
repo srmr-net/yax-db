@@ -319,6 +319,10 @@ impl Query {
         let error = |code, msg| Error::new(&self.source, expr.offset, code, msg);
         let fault = |(c, m)| error(c, m);
         match &expr.kind {
+            Kind::Transform(t) => stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                let transformed = self.transform_context(t, ctx.capture(locals))?;
+                self.stream(&t.result, &transformed, &mut vec![])
+            }),
             Kind::Control(c) => self.control(c, ctx, locals),
             Kind::ExternalDefault(name, default) => match ctx.variables.get(name) {
                 Some(value) => value.open(),

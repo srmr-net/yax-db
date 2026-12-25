@@ -304,14 +304,21 @@ impl Action<'_> {
 #[derive(Debug)]
 pub struct PendingUpdateList<'a> {
     base: &'a Document,
-    entries: Vec<PendingUpdate<'a>>,
+    sink: Sink<'a>,
+}
+
+#[derive(Debug)]
+pub(super) struct Sink<'a> {
+    roots: Vec<Node<'a>>,
+    pub(super) entries: Vec<PendingUpdate<'a>>,
     conflicts: std::collections::HashSet<(NodeRef, ErrorCode)>,
 }
-impl<'a> PendingUpdateList<'a> {
-    pub fn new(base: &'a Document) -> Self {
+
+impl<'a> Sink<'a> {
+    pub(super) fn new(roots: Vec<Node<'a>>) -> Self {
         Self {
-            base,
-            entries: Vec::new(),
+            roots,
+            entries: vec![],
             conflicts: Default::default(),
         }
     }
@@ -322,22 +329,18 @@ impl<'a> PendingUpdateList<'a> {
             }
         }
     }
-    pub fn snapshot(&self) -> SnapshotMetadata {
-        self.base.metadata()
-    }
-    pub fn entries(&self) -> &[PendingUpdate<'a>] {
-        &self.entries
-    }
-    pub fn push(&mut self, update: PendingUpdate<'a>) -> Result<()> {
-        let pre = self
-            .base
-            .resolve(update.target)
+    fn push(&mut self, update: PendingUpdate<'a>) -> Result<()> {
+        let (root, pre) = self
+            .roots
+            .iter()
+            .find_map(|root| root.document().resolve(update.target).map(|p| (root, p)))
             .ok_or(UpdateError::InvalidTarget)?;
-        let table = self.base.table();
+        let table = root.document().table();
         let kind = |p: usize| table.records()[p].kind();
+        let parent = table.parent(pre).filter(|_| pre != root.pre()).map(kind);
         update
             .action
-            .validate(kind(pre), table.parent(pre).map(kind))
+            .validate(kind(pre), parent)
             .map_err(|code| Error::new("", 0, code, "invalid update operand"))?;
         if let Some(code) = update.action.conflict()
             && !self.conflicts.insert((update.target, code))
@@ -347,20 +350,37 @@ impl<'a> PendingUpdateList<'a> {
         self.entries.push(update);
         Ok(())
     }
+}
+impl<'a> PendingUpdateList<'a> {
+    pub fn new(base: &'a Document) -> Self {
+        Self {
+            base,
+            sink: Sink::new(vec![Node::stored(base, 0).expect("document root")]),
+        }
+    }
+    pub fn snapshot(&self) -> SnapshotMetadata {
+        self.base.metadata()
+    }
+    pub fn entries(&self) -> &[PendingUpdate<'a>] {
+        &self.sink.entries
+    }
+    pub fn push(&mut self, update: PendingUpdate<'a>) -> Result<()> {
+        self.sink.push(update)
+    }
     /// Preflight the complete incoming list before changing either index or entries.
     pub fn merge(&mut self, other: Self) -> Result<()> {
         if !std::ptr::eq(self.base, other.base) {
             return Err(UpdateError::SnapshotMismatch);
         }
-        for entry in &other.entries {
+        for entry in &other.sink.entries {
             if let Some(code) = entry.action.conflict()
-                && self.conflicts.contains(&(entry.target, code))
+                && self.sink.conflicts.contains(&(entry.target, code))
             {
                 return Err(conflict(code));
             }
         }
-        self.conflicts.extend(other.conflicts);
-        self.entries.extend(other.entries);
+        self.sink.conflicts.extend(other.sink.conflicts);
+        self.sink.entries.extend(other.sink.entries);
         Ok(())
     }
 }
@@ -470,11 +490,14 @@ impl Query {
                 1,
             )
             .expect("singleton focus");
-        let sink = Arc::new(std::sync::Mutex::new(PendingUpdateList::new(base)));
+        let sink = Arc::new(std::sync::Mutex::new(PendingUpdateList::new(base).sink));
         context.updates = Some(sink.clone());
         self.evaluate(&context)?;
         let mut list = sink.lock().unwrap();
-        Ok(std::mem::replace(&mut *list, PendingUpdateList::new(base)))
+        Ok(PendingUpdateList {
+            base,
+            sink: std::mem::replace(&mut *list, Sink::new(vec![])),
+        })
     }
 
     pub(super) fn collect_update<'a>(
@@ -495,7 +518,7 @@ impl Query {
             .updates
             .as_ref()
             .ok_or_else(|| fail(XUST0001, "missing update context"))?;
-        let base = sink.lock().unwrap().base;
+
         let mut insert = if let Insert(source, position, _) = op {
             Some(Action::Insert(*position, self.update_content(source, ctx)?))
         } else {
@@ -548,27 +571,33 @@ impl Query {
                 }
                 Replace(_, source, false) => Action::ReplaceNode(self.update_content(source, ctx)?),
             };
+            let mut sink = sink.lock().unwrap();
+            if !sink
+                .roots
+                .iter()
+                .any(|root| std::ptr::eq(root.document(), node.document()))
+            {
+                let code = if sink.roots[0].reference().is_some() {
+                    Unsupported
+                } else {
+                    XUDY0014
+                };
+                return Err(fail(code, "update target is outside the allowed trees"));
+            }
             let reference = node
-                .reference()
-                .filter(|_| std::ptr::eq(node.document(), base))
-                .ok_or_else(|| {
-                    fail(
-                        Unsupported,
-                        "updates require a stored target in this snapshot",
-                    )
-                })?;
-            sink.lock()
-                .unwrap()
-                .push(PendingUpdate {
-                    target: reference,
-                    action,
-                })
-                .map_err(|e| match e {
-                    UpdateError::Query(e) => {
-                        Error::new(&self.source, target.offset, e.code, &e.message)
-                    }
-                    _ => fail(Unsupported, "invalid snapshot target"),
-                })?;
+                .document()
+                .node_ref(node.pre())
+                .ok_or_else(|| fail(Unsupported, "missing target"))?;
+            sink.push(PendingUpdate {
+                target: reference,
+                action,
+            })
+            .map_err(|e| match e {
+                UpdateError::Query(e) => {
+                    Error::new(&self.source, target.offset, e.code, &e.message)
+                }
+                _ => fail(Unsupported, "invalid snapshot target"),
+            })?;
         }
         Ok(())
     }

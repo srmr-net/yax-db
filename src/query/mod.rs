@@ -63,6 +63,10 @@ pub enum ErrorCode {
     XUTY0010,
     XUTY0011,
     XUTY0012,
+    XUTY0013,
+    XUDY0014,
+    XUDY0021,
+    XUDY0023,
     XUDY0009,
     XUDY0015,
     XUDY0016,
@@ -453,7 +457,7 @@ struct Module<'a> {
 
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
-    updates: Option<Arc<std::sync::Mutex<update::PendingUpdateList<'a>>>>,
+    updates: Option<Arc<std::sync::Mutex<update::Sink<'a>>>>,
     module: Option<Arc<Module<'a>>>,
     base_uri: Option<Arc<str>>,
     resources: Arc<Resources<'a>>,
@@ -952,6 +956,7 @@ impl Query {
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
             Kind::Variable(_)
             | Kind::ExternalDefault(..)
+            | Kind::Transform(_)
             | Kind::Control(_)
             | Kind::If { .. }
             | Kind::Flwor(..)

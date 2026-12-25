@@ -341,6 +341,7 @@ fn reads(e: &Expr, name: &QName) -> usize {
         | Kind::Flwor(..)
         | Kind::Path(..)
         | Kind::Direct(_)
+        | Kind::Transform(_)
         | Kind::Update(..)
         | Kind::Computed(_) => 2,
     }

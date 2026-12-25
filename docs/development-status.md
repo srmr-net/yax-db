@@ -154,9 +154,15 @@ All selectors see the same original document. Each target uses a stable
 A conflicting rename, node replacement or value replacement leaves the
 receiving list intact. See `tests/query_updates.rs` for examples.
 
-Copy-modify-return, copying inserted content, namespace fixup, final XML
-validation and publication through the storage transaction remain pending.
-The planner cannot commit changes.
+[Copy-modify-return](../README.md#transform-a-private-copy) runs in ordinary
+Rust and CLI queries. Sequential copy bindings create distinct XDM trees.
+The private update list accepts only these trees, then rebuilds them before
+streaming the return expression. Both the initial copies and rebuilt trees
+can be resident at once. Strict mode requires simple copy sources and
+returns, with an updating or vacuous modify clause.
+
+Stored update plans still need final XML and namespace validation and
+publication through the storage transaction. The planner cannot commit changes.
 
 ## Streaming benchmark
 

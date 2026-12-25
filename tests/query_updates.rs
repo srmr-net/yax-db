@@ -292,3 +292,109 @@ fn caught_errors_discard_only_protected_updates() {
         matches!(&list.entries()[1].action,Action::RenameComputed{name,..} if name.local=="ok")
     );
 }
+
+fn transformed(source: &str) -> Result<String, yax_db::query::Error> {
+    let d = doc();
+    let mut ctx = DynamicContext::default();
+    ctx.set_focus(
+        yax_db::query::Item::Node(Node::stored(&d, 0).unwrap()),
+        1,
+        1,
+    )
+    .unwrap();
+    let query = Query::xquery(source)?;
+    assert_eq!(query.expression_class(), ExpressionClass::Simple);
+    let value = query.evaluate_xml(&ctx)?;
+    assert_eq!(d.query("string(/r/a[1])").unwrap(), ["old"]);
+    Ok(value)
+}
+
+#[test]
+fn transform_applies_to_private_tree() {
+    let result = transformed(
+        r#"copy $c := /r
+        modify (rename node $c as "books",
+                replace value of node $c/a[1]/@id with 2,
+                replace node $c/a[1]/text() with <b/>,
+                delete node $c/a[2],
+                insert node <first/> as first into $c,
+                insert node <last/> as last into $c,
+                insert node <before/> before $c/a[2],
+                insert node <after/> after $c/a[2])
+        return $c"#,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        r#"<books><first/><a id="2"><b/></a><before/><after/><last/></books>"#
+    );
+    assert_eq!(
+        transformed("copy $x := /r/a[1] modify () return ($x is /r/a[1], empty($x/..))").unwrap(),
+        "false true"
+    );
+}
+#[test]
+fn transform_bindings_are_sequential_and_isolated() {
+    assert_eq!(transformed(r#"copy $a := <r><n>old</n></r>, $b := $a/n
+        modify (replace value of node $a/n with "new", insert node $b into $a, rename node $b as "copy")
+        return ($a,$b)"#).unwrap(),"<r><n>new</n><n>old</n></r><copy>old</copy>");
+    assert_eq!(transformed(r#"for $n in /r/a return copy $c := $n modify insert node attribute x {1} into $c return $c"#).unwrap(),r#"<a id="1" x="1">old</a><a x="1"/>"#);
+    assert_eq!(
+        transformed("copy $d := / modify delete node $d/r/a[2] return $d/r").unwrap(),
+        r#"<r><a id="1">old</a></r>"#
+    );
+    assert_eq!(
+        transformed("copy $a := /r/a/@id modify replace value of node $a with 3 return string($a)")
+            .unwrap(),
+        "3"
+    );
+}
+#[test]
+fn transform_errors_are_scoped() {
+    for (source, expected) in [
+        ("copy $x := () modify () return $x", XUTY0013),
+        ("copy $x := /r/a modify () return $x", XUTY0013),
+        ("copy $x := 1 modify () return $x", XUTY0013),
+        ("copy $x := /r modify delete node /r/a return $x", XUDY0014),
+        ("copy $x := /r modify 1 return $x", XUST0002),
+        ("copy $x := /r modify () return delete node $x", XUST0001),
+        ("copy $x := delete node /r modify () return $x", XUST0001),
+        (
+            "copy $x := /r modify (rename node $x as 'a',rename node $x as 'b') return $x",
+            XUDY0015,
+        ),
+        (
+            "copy $x := /r modify insert node attribute id {2} into $x/a[1] return $x",
+            XUDY0021,
+        ),
+        (
+            "copy $x := /r modify replace node $x with <a/> return $x",
+            XUDY0009,
+        ),
+    ] {
+        assert_eq!(transformed(source).unwrap_err().code, expected, "{source}");
+    }
+}
+
+#[test]
+fn nested_transforms_do_not_leak_updates_or_bindings() {
+    assert_eq!(
+        transformed(
+            r#"let $x := <old/> return (
+        copy $x := <outer/> modify insert node
+          (copy $x := <inner/> modify rename node $x as 'changed' return $x)
+          into $x return $x, $x)"#
+        )
+        .unwrap(),
+        "<outer><changed/></outer><old/>"
+    );
+    assert_eq!(
+        transformed(
+            r#"try {copy $x := /r modify delete node /r return $x} catch err:XUDY0014 { "safe" }"#
+        )
+        .unwrap(),
+        "safe"
+    );
+    assert_eq!(transformed(r#"copy $x := <r>a<d/>b</r> modify delete node $x/d return (count($x/text()),string($x))"#).unwrap(),"1 ab");
+    assert_eq!(transformed(r#"declare namespace p="urn:example"; copy $x := <r/> modify rename node $x as "p:item" return (namespace-uri($x),local-name($x))"#).unwrap(),"urn:example item");
+}

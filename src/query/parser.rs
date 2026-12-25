@@ -19,6 +19,13 @@ pub(super) struct Inline {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct Transform {
+    pub bindings: Vec<(QName, Expr)>,
+    pub modify: Expr,
+    pub result: Expr,
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum Computed {
     Element(Expr, Expr, Vec<(String, String)>),
     Attribute(Expr, Expr),
@@ -31,6 +38,7 @@ pub(super) enum Computed {
 
 #[derive(Debug, Clone)]
 pub(super) enum Kind {
+    Transform(Arc<Transform>),
     Update(usize, Arc<update::Primitive>),
     Literal(Atomic),
     StringConstructor(Vec<Expr>),
@@ -1070,7 +1078,82 @@ impl<'a, 'c> Parser<'a, 'c> {
             kind: Kind::Update(offset, Arc::new(primitive)),
         })
     }
+    fn transform(&mut self) -> Result<Expr, Error> {
+        if self.depth >= 64 {
+            return Err(self.error("expression nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let offset = self.tokens[self.pos].start;
+        self.pos += 1;
+        let outer = self.scope.len();
+        let mut bindings = vec![];
+        loop {
+            self.expect("$")?;
+            let name = self.name("")?;
+            self.expect(":=")?;
+            // A bare document root can be followed directly by the clause
+            // delimiter. Keep /modify and /modify/... usable as paths.
+            let source = if self.peek() == "/"
+                && self.next_is("modify")
+                && self.tokens.get(self.pos + 2).is_some_and(|t| {
+                    t.text == "("
+                        || (ncname(t.text) && t.text != "modify" && precedence(t.text) == 0)
+                        || t.text == "fn:error"
+                }) {
+                self.pos += 1;
+                Expr {
+                    offset: self.tokens[self.pos - 1].start,
+                    kind: Kind::Path(Start::Root, vec![]),
+                }
+            } else {
+                self.single()?
+            };
+            self.scope.push(name.clone());
+            bindings.push((name, source));
+            if !self.take(",") {
+                break;
+            }
+        }
+        self.expect("modify")?;
+        // Updates inside modify belong only to this transform. Leave any
+        // updates in source or return positions for the outer static check.
+        let outer_updates = std::mem::take(&mut self.updates);
+        let modify = self.single()?;
+        let class = update::check_positions(&modify, self.source, &mut self.updates)?;
+        if let Some(offset) = self.updates.first() {
+            return Err(Error::new(
+                self.source,
+                *offset,
+                XUST0001,
+                "update in a simple operand",
+            ));
+        }
+        if class == update::ExpressionClass::Simple {
+            return Err(Error::new(
+                self.source,
+                modify.offset,
+                XUST0002,
+                "modify requires an updating or vacuous expression",
+            ));
+        }
+        self.updates = outer_updates;
+        self.expect("return")?;
+        let result = self.single()?;
+        self.scope.truncate(outer);
+        self.depth -= 1;
+        Ok(Expr {
+            offset,
+            kind: Kind::Transform(Arc::new(Transform {
+                bindings,
+                modify,
+                result,
+            })),
+        })
+    }
     fn single(&mut self) -> Result<Expr, Error> {
+        if self.language == Language::XQuery && self.peek() == "copy" && self.next_is("$") {
+            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.transform());
+        }
         if self.language == Language::XQuery
             && match self.peek() {
                 "insert" | "delete" => self.next_is("node") || self.next_is("nodes"),

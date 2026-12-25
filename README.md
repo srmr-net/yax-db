@@ -70,6 +70,20 @@ cargo run -- xquery books.yax 'declare option output:method "json"; array { /boo
 The CLI resolves `output:parameter-document` within the query directory,
 or the working directory for an inline query or standard input.
 
+### Transform a private copy
+
+Use `copy ... modify ... return` in an ordinary XQuery to produce a changed
+result while keeping the snapshot intact.
+
+```sh
+cargo run -- xquery books.yax 'copy $b := /books modify insert node <book>XML</book> into $b return $b'
+```
+
+Each copy binding requires exactly one node. Later bindings can reference
+earlier copies. All updates in `modify` see the original copies and must
+target them or their descendants. The `return` expression sees the updated
+trees and can return any ordinary query result.
+
 ### Plan XQuery updates in Rust
 
 Compile update syntax with `Query::xquery` and inspect the resulting pending

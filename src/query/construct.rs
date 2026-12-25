@@ -1,6 +1,7 @@
 //! Construct transient XDM nodes directly in the node table. Never interpret
 //! the string value of an enclosed expression as XML markup.
 use super::*;
+mod transform;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 use parser::direct::{Constructor, Part, declaration, resolve};
 use std::collections::HashSet;
