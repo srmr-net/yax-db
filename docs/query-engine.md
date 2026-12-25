@@ -79,7 +79,31 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
 - Operators include unary signs, arithmetic, short-circuit `and` and `or`,
   general, value and node comparisons, concatenation, simple map, ranges,
   union, intersection and difference. A materialized range is limited to
-  one million items. Each operator chain allows up to 64 binary operations.
+  one million items. Additive chains and flat XQuery `let` clauses
+  allow up to 256 operations or bindings each. Other operator chains
+  allow up to 64 operations.
+
+### XQuery declarations and bindings
+
+The parser accepts version declarations for 1.0, 3.0 and 3.1. The host
+supplies decoded Unicode. An optional `encoding` declaration checks the
+encoding name without transcoding the source. Unknown vendor options are
+ignored. Unknown standard XQuery options raise `XQST0123`.
+
+A global initializer can reference later declarations. A direct reference
+to its own variable raises `XPST0008`. An indirect cycle raises `XQDY0054`
+when evaluated. Host values override declared external defaults only.
+Local bindings remain sequential and can shadow globals.
+
+```xquery
+declare variable $limit := $base + 1;
+declare variable $base external := 2;
+every $n as xs:integer in 1 to $limit satisfies $n gt 0
+```
+
+Typed `some` and `every` bindings check each visited item without promotion.
+A type mismatch raises `XPTY0004`. Short-circuit evaluation can skip later
+items. Schema validation expressions raise `XQST0075` at compile time.
 
 ### XQuery control flow
 
@@ -709,8 +733,8 @@ to preserve the expanded names of elements and attributes.
 Computed bindings affect the resulting tree. Use `resolve-QName()` to read
 them at runtime. To resolve literal names during compilation, use
 `declare namespace b = "urn:books";` or `declare default element namespace
-"urn:books";`. Initialized prolog variables can reference earlier declarations
-and specify a sequence type. For declarations such as
+"urn:books";`. Initialized prolog variables can specify a sequence type
+and use [forward references](#xquery-declarations-and-bindings). For declarations such as
 `declare variable $n as xs:integer external := 10;`, a value supplied by
 `DynamicContext::bind` overrides the default. An external declaration
 without a default requires a host binding and raises `XPDY0002` if absent.

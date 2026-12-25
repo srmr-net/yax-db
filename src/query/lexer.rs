@@ -124,7 +124,11 @@ pub(super) fn lex<'a>(
             {
                 i += 2
             }
-            _ if rest.starts_with("Q{") || rest.starts_with("*:") => {
+            _ if rest.starts_with("Q{")
+                || rest.strip_prefix("*:").is_some_and(|s| {
+                    s.starts_with(|c: char| ncname(c.encode_utf8(&mut [0; 4])))
+                }) =>
+            {
                 if rest.starts_with("Q{") {
                     let close = rest
                         .find('}')
@@ -218,7 +222,9 @@ pub(super) fn lex<'a>(
                 // separates the key and value even without whitespace.
                 let lookup = out.last().is_some_and(|token| token.text == "?");
                 for c in rest.chars() {
-                    if lookup && c == ':' {
+                    // A QName consumes at most one colon. In map{a:b:c}
+                    // the next colon separates the key from its value.
+                    if c == ':' && (lookup || source[start..i].contains(':')) {
                         break;
                     }
                     if c.is_ascii()

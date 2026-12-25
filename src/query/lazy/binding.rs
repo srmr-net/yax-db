@@ -70,7 +70,7 @@ pub(in crate::query) enum State<'a> {
 }
 
 impl parser::ForBinding {
-    pub(super) fn bind<'q, 'a>(
+    pub(in crate::query) fn bind<'q, 'a>(
         &'q self,
         (pos, value): (usize, Sequence<'a>),
         locals: &mut Locals<'q, 'a>,
@@ -82,7 +82,7 @@ impl parser::ForBinding {
                 source,
                 offset,
                 XPTY0004,
-                "value does not match for variable type",
+                "value does not match binding type",
             ));
         }
         locals.push((&self.name, Stored::items(value)));
@@ -105,6 +105,15 @@ impl<'a> DynamicContext<'a> {
 }
 
 impl<'a> Stored<'a> {
+    // Passing a directly referenced global into a lazy function call
+    // establishes a dependency even before the callee pulls any items.
+    pub(in crate::query) fn check_argument(&self) -> Result<(), Error> {
+        if let Self::Global(global) = self {
+            global.enter()?;
+        }
+        Ok(())
+    }
+
     // Reuse globals forced by a context-item initializer. A pending
     // binding must instead capture the newly established focus.
     pub(in crate::query) fn initialized_global(&self) -> bool {
@@ -148,6 +157,13 @@ impl<'a> Stored<'a> {
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| v)
                 .or_else(|| ctx.variables.get(name))
+        {
+            return value.clone();
+        }
+        if let Kind::Variable(name) = &e.kind
+            && let Some(module) = &ctx.module
+            && let Some(complete) = module.complete.get().and_then(std::sync::Weak::upgrade)
+            && let Some(value) = complete.globals.get(name)
         {
             return value.clone();
         }
@@ -303,7 +319,7 @@ fn reads(e: &Expr, name: &QName) -> usize {
             reads(input, name) + if shadows { 0 } else { repeated(body) }
         }
         Kind::Quantified(_, n, input, body) => {
-            reads(input, name) + if n == name { 0 } else { repeated(body) }
+            reads(input, name) + if &n.name == name { 0 } else { repeated(body) }
         }
         Kind::Let(n, value, body) => {
             repeated(value) + if n == name { 0 } else { reads(body, name) }

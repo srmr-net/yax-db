@@ -65,6 +65,10 @@ pub enum ErrorCode {
     XQST0034,
     XQST0045,
     XQST0060,
+    XQST0031,
+    XQST0075,
+    XQST0087,
+    XQST0123,
     XQST0032,
     XQST0033,
     XQST0049,
@@ -209,13 +213,14 @@ impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
             XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059 | XQST0088
-            | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0032 | XQST0033
-            | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
-            | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0108
-            | XQST0109 | XQST0119 | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070
-            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0065 | XQST0067
-            | XQST0079 | XQST0099 | XQST0113 | XQST0125 | XQST0052 | XPST0051 | XPST0080
-            | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0031 | XQST0075
+            | XQST0087 | XQST0123 | XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066
+            | XQST0040 | XQST0071 | XQST0022 | XQST0085 | XQST0097 | XQST0098 | XQST0111
+            | XQST0114 | XQST0089 | XQST0094 | XQST0108 | XQST0109 | XQST0119 | XQST0110
+            | XQST0103 | XQST0090 | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076
+            | XQST0038 | XQST0068 | XQST0065 | XQST0067 | XQST0079 | XQST0099 | XQST0113
+            | XQST0125 | XQST0052 | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017
+            | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -788,7 +793,12 @@ impl Query {
         ctx.base_uri = self.base_uri.clone();
         // A host value may initialize a declared external in its defining
         // module, but cannot override an imported binding in the caller.
-        for name in self.declarations.imported_variables.keys() {
+        for name in self
+            .declarations
+            .imported_variables
+            .keys()
+            .chain(self.declarations.globals.iter().map(|(name, _)| name))
+        {
             if ctx.variables.contains_key(name) {
                 Arc::make_mut(&mut ctx.variables).remove(name);
             }
@@ -818,7 +828,18 @@ impl Query {
                     .and_then(|m| m.globals.get(name))
                     .filter(|v| v.initialized_global())
                     .cloned()
-                    .unwrap_or_else(|| Stored::global(self, expr, &ctx));
+                    .unwrap_or_else(|| {
+                        if self.declarations.external_names.contains(name)
+                            && let Some(host) = context.variables.get(name)
+                        {
+                            let mut supplied = ctx.clone();
+                            Arc::make_mut(&mut supplied.variables)
+                                .insert(name.clone(), host.clone());
+                            Stored::global(self, expr, &supplied)
+                        } else {
+                            Stored::global(self, expr, &ctx)
+                        }
+                    });
                 Arc::make_mut(&mut ctx.variables).insert(name.clone(), value);
             }
             ctx.module = module(&ctx);
@@ -867,10 +888,10 @@ impl Query {
             | Kind::Filter(..) => {
                 return self.stream(expr, ctx, locals)?.materialize(self, expr);
             }
-            Kind::Quantified(every, name, source, body) => {
+            Kind::Quantified(every, binding, source, body) => {
                 let mut result = *every;
                 for item in self.stream(source, ctx, locals)? {
-                    locals.push((name, Stored::items(vec![item?])));
+                    binding.bind((1, vec![item?]), locals, &self.source, source.offset)?;
                     let test = self.eval(body, ctx, locals);
                     locals.pop();
                     result = effective_boolean(&test?)
@@ -954,6 +975,31 @@ impl Query {
                     let result =
                         self.general_compare(op, a, b, ctx.implicit_timezone, expr.offset)?;
                     return Ok(vec![Item::Atomic(Atomic::Boolean(result))]);
+                }
+                if matches!(op.as_str(), "+" | "-") {
+                    // Walk the left spine without regrouping floating-point operations.
+                    let mut terms = Vec::new();
+                    let mut head = expr;
+                    while let Kind::Binary(op, l, r) = &head.kind {
+                        if !matches!(op.as_str(), "+" | "-") {
+                            break;
+                        }
+                        terms.push((op, r, head.offset));
+                        head = l;
+                    }
+                    let mut value = self.eval(head, ctx, locals)?;
+                    for (op, r, offset) in terms.into_iter().rev() {
+                        let rhs = self.eval(r, ctx, locals)?;
+                        value = operators::binary(
+                            op,
+                            value,
+                            rhs,
+                            ctx.implicit_timezone,
+                            &self.collation,
+                        )
+                        .map_err(|(code, msg)| Error::new(&self.source, offset, code, msg))?;
+                    }
+                    return Ok(value);
                 }
                 let a = self.eval(left, ctx, locals)?;
                 if op == "/" {

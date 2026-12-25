@@ -49,7 +49,7 @@ pub(super) enum Kind {
         then_branch: Box<Expr>,
         else_branch: Box<Expr>,
     },
-    Quantified(bool, QName, Box<Expr>, Box<Expr>),
+    Quantified(bool, Arc<ForBinding>, Box<Expr>, Box<Expr>),
     Let(QName, Box<Expr>, Box<Expr>),
     For(Arc<ForBinding>, Box<Expr>, Box<Expr>),
     Flwor(Arc<[FlworStage]>, Arc<Expr>),
@@ -204,6 +204,7 @@ pub(super) struct OrderKey {
 pub(super) struct Declarations {
     pub imports: Vec<modules::Import>,
     pub required_externals: Externals,
+    pub external_names: std::collections::HashSet<QName>,
     pub private_functions: std::collections::HashSet<(QName, usize)>,
     pub private_variables: std::collections::HashSet<QName>,
     pub pending: Vec<((QName, usize), usize)>,
@@ -268,16 +269,31 @@ pub(super) fn parse(
     target: Option<&str>,
 ) -> Result<(Expr, StaticContext, Externals, Declarations), Error> {
     let mut p = Parser::new(source, context, language)?;
-    if language == Language::XQuery && p.peek() == "xquery" && p.next_is("version") {
-        p.pos += 2;
-        if !matches!(
-            p.peek(),
-            "\"3.1\"" | "'3.1'" | "\"3.0\"" | "'3.0'" | "\"1.0\"" | "'1.0'"
-        ) {
-            return Err(p.error("unsupported XQuery version"));
-        }
+    if language == Language::XQuery
+        && p.peek() == "xquery"
+        && (p.next_is("version") || p.next_is("encoding"))
+    {
         p.pos += 1;
-        p.expect(";")?;
+        if p.take("version") {
+            let version = p.prolog_literal()?;
+            if !matches!(version.as_str(), "1.0" | "3.0" | "3.1") {
+                return Err(p.coded(XQST0031, "unsupported XQuery version"));
+            }
+        }
+        if p.take("encoding") {
+            // The API takes decoded Unicode, so only the encoding name's syntax applies.
+            let name = p.prolog_literal()?;
+            if !name.starts_with(|c: char| c.is_ascii_alphabetic())
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Err(p.coded(XQST0087, "invalid encoding name"));
+            }
+        }
+        if !p.take(";") {
+            return Err(p.coded(XPST0003, "expected ; after version declaration"));
+        }
     }
     let mut compiled = context.clone();
     if language == Language::XQuery {
@@ -559,7 +575,6 @@ pub(super) fn parse(
     let mut bindings = Vec::new();
     if language == Language::XQuery {
         p.context = &compiled;
-        // Initialized prolog variables share the lexical binding machinery used by let.
 
         while p.peek() == "declare"
             && (p.next_is("context")
@@ -605,14 +620,19 @@ pub(super) fn parse(
             }
             if p.next_is("option") {
                 p.pos += 2;
-                let option = p.name("")?;
+                let option = p.name("http://www.w3.org/2012/xquery")?;
                 let literal = p.peek();
                 if !literal.starts_with(['\'', '"']) {
                     return Err(p.coded(XPST0003, "expected output option string"));
                 }
                 let value = p.string_literal(literal)?;
                 if option.uri != "http://www.w3.org/2010/xslt-xquery-serialization" {
-                    return Err(p.error("unsupported option namespace"));
+                    if option.uri == "http://www.w3.org/2012/xquery" {
+                        return Err(p.coded(XQST0123, "unknown standard option"));
+                    }
+                    // Implementation-specific options from other processors are ignored.
+                    p.expect(";")?;
+                    continue;
                 }
                 if target.is_some() {
                     return Err(p.coded(XQST0108, "output options require a main module"));
@@ -700,9 +720,22 @@ pub(super) fn parse(
                 None
             };
             let external = p.take("external");
+            if external {
+                declarations.external_names.insert(name.clone());
+            }
             let initialized = p.take(":=");
             let mut value = if initialized {
-                p.single()?
+                let before = p.externals.len();
+                let init = p.single()?;
+                if let Some((_, offset)) = p.externals[before..].iter().find(|(n, _)| n == &name) {
+                    return Err(Error::new(
+                        source,
+                        *offset,
+                        XPST0008,
+                        "variable outside its own scope",
+                    ));
+                }
+                init
             } else if external {
                 let offset = p.tokens[p.pos].start;
                 declarations.required_externals.push((name.clone(), offset));
@@ -745,7 +778,7 @@ pub(super) fn parse(
             "invalid or misplaced namespace or base URI declaration",
         ));
     }
-    let mut expr = if target.is_some() {
+    let expr = if target.is_some() {
         if !p.peek().is_empty() {
             return Err(if matches!(p.peek(), "declare" | "import") {
                 p.error("unsupported library declaration")
@@ -776,8 +809,14 @@ pub(super) fn parse(
         {
             return Err(p.coded(XPST0003, "expected parenthesized switch operand"));
         }
-        if p.peek() == ":" {
-            return Err(p.coded(XPST0003, "unexpected colon"));
+        if p.language == Language::XQuery
+            && p.pos > 0
+            && matches!(p.tokens[p.pos - 1].text, "return" | "xquery")
+        {
+            return Err(p.coded(XPST0003, "misplaced query keyword"));
+        }
+        if matches!(p.peek(), ":" | "$" | "of" | "as") {
+            return Err(p.coded(XPST0003, "unexpected token after expression"));
         }
         return Err(p.error("unexpected trailing input"));
     }
@@ -785,20 +824,10 @@ pub(super) fn parse(
         return Err(p.coded(XQST0059, "library target namespace differs from import"));
     }
     declarations.pending = p.pending;
-    if declarations.context_item.is_some()
-        || target.is_some()
-        || !declarations.imports.is_empty()
-        || !declarations.functions.is_empty()
-    {
-        p.externals.retain(|(name, _)| !p.scope.contains(name));
-        declarations.globals = std::mem::take(&mut bindings);
-    }
-    for (name, value) in bindings.into_iter().rev() {
-        expr = Expr {
-            offset: value.offset,
-            kind: Kind::Let(name, Box::new(value), Box::new(expr)),
-        };
-    }
+    // Every global is in scope throughout its module, including in
+    // earlier initializers. Local FLWOR bindings remain sequential.
+    p.externals.retain(|(name, _)| !p.scope.contains(name));
+    declarations.globals = bindings;
     let externals = p.externals;
     Ok((expr, compiled, externals, declarations))
 }
@@ -875,11 +904,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.take(s) {
             Ok(())
         } else {
-            Err(if self.peek().is_empty() {
-                self.coded(XPST0003, &format!("expected {s}"))
-            } else {
-                self.error(&format!("expected {s}"))
-            })
+            Err(
+                if matches!(self.peek(), "" | ":") || matches!(s, ":=" | ";" | "$" | "]") {
+                    self.coded(XPST0003, &format!("expected {s}"))
+                } else {
+                    self.error(&format!("expected {s}"))
+                },
+            )
         }
     }
     fn expanded_uri(&self, uri: &str) -> Result<String, Error> {
@@ -924,11 +955,15 @@ impl<'a, 'c> Parser<'a, 'c> {
             (default, name)
         };
         if !ncname(local) {
-            return Err(if matches!(name, "" | ")" | "," | "]") {
-                self.coded(XPST0003, "expected a qualified name")
-            } else {
-                self.error("expected a qualified name")
-            });
+            return Err(
+                if matches!(name, "" | ")" | "," | "]" | ";")
+                    || name.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    self.coded(XPST0003, "expected a qualified name")
+                } else {
+                    self.error("expected a qualified name")
+                },
+            );
         }
         self.pos += 1;
         Ok(QName {
@@ -1044,6 +1079,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         };
         let mut previous = 0;
         let mut count = 0;
+        let mut recursive_ops = 0;
         while precedence(self.peek()) >= min {
             let op = self.tokens[self.pos];
             let prec = precedence(op.text);
@@ -1056,7 +1092,8 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(self.coded(XPST0003, "operator requires parentheses"));
             }
             count += 1;
-            if count > 64 {
+            recursive_ops += usize::from(!matches!(op.text, "+" | "-"));
+            if count > 256 || recursive_ops > 64 {
                 return Err(self.error("operator chain too long"));
             }
             previous = prec;
@@ -1146,6 +1183,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
         self.pos += 1;
         Ok(value)
+    }
+    fn prolog_literal(&mut self) -> Result<String, Error> {
+        let token = self.peek();
+        if !token.starts_with(['\'', '"']) {
+            return Err(self.coded(XPST0003, "expected a string literal"));
+        }
+        self.string_literal(token)
     }
     fn module_literal(&mut self) -> Result<String, Error> {
         let token = self.peek();
@@ -1758,19 +1802,27 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut bindings = Vec::new();
         let mut stages = Vec::new();
         let mut clause = first;
+        let mut flat_lets = 0;
         let mut depth = self.depth;
         self.pos += 1;
         loop {
-            if depth >= 64 {
-                return Err(self.error("expression nesting limit exceeded"));
+            if chain && clause == "let" {
+                flat_lets += 1;
+                if flat_lets > 256 {
+                    return Err(self.error("too many let bindings"));
+                }
+            } else {
+                if depth >= 64 {
+                    return Err(self.error("expression nesting limit exceeded"));
+                }
+                depth += 1;
             }
-            depth += 1;
             if chain && clause == "for" && matches!(self.peek(), "sliding" | "tumbling") {
                 bindings.push(self.window_clause()?);
             } else {
                 self.expect("$")?;
                 let name = self.name("")?;
-                let required = if chain && self.take("as") {
+                let required = if self.language == Language::XQuery && self.take("as") {
                     if self.peek() == "in" {
                         return Err(self.coded(XPST0003, "expected binding type"));
                     }
@@ -1801,13 +1853,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                 } else {
                     None
                 };
-                if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
+                if (xquery_for || quantified) && matches!(self.peek(), "as" | "at" | "allowing") {
                     return Err(self.coded(XPST0003, "misplaced for binding modifier"));
                 }
                 self.expect(if clause == "let" { ":=" } else { "in" })?;
                 // Initializers can see earlier bindings of the same name.
                 let mut value = self.single()?;
-                if xquery_for && matches!(self.peek(), "as" | "at" | "allowing") {
+                if (xquery_for || quantified) && matches!(self.peek(), "as" | "at" | "allowing") {
                     return Err(self.coded(XPST0003, "for modifiers must precede in"));
                 }
                 self.scope.push(name.clone());
@@ -1915,12 +1967,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 Binding::For(binding, source) => Expr {
                     offset: source.offset,
                     kind: if quantified {
-                        Kind::Quantified(
-                            first == "every",
-                            binding.name.clone(),
-                            Box::new(source),
-                            tail,
-                        )
+                        Kind::Quantified(first == "every", binding, Box::new(source), tail)
                     } else {
                         Kind::For(binding, Box::new(source), tail)
                     },
@@ -2003,6 +2050,30 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
         if self.language == Language::XQuery {
+            if s == "validate"
+                && ["{", "strict", "lax", "type"]
+                    .iter()
+                    .any(|t| self.next_is(t))
+            {
+                let offset = self.tokens[self.pos].start;
+                self.pos += 1;
+                if self.take("type") {
+                    self.name("")?;
+                } else if matches!(self.peek(), "strict" | "lax") {
+                    self.pos += 1;
+                }
+                if !self.take("{") || self.peek() == "}" {
+                    return Err(self.coded(XPST0003, "expected validation expression"));
+                }
+                self.sequence()?;
+                self.expect("}")?;
+                return Err(Error::new(
+                    self.source,
+                    offset,
+                    XQST0075,
+                    "schema validation is unavailable",
+                ));
+            }
             if s == "``[" {
                 return self.string_constructor();
             }
@@ -2122,7 +2193,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if s.starts_with(['\'', '"']) {
             return Ok(Kind::Literal(Atomic::String(self.string_literal(s)?)));
         }
-        if s.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        if s != ".." && s.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
             let n = s;
             let bad = || self.error("invalid or out-of-range number");
             let atomic = if n.contains(['e', 'E']) {
@@ -2210,20 +2281,27 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && self.take("/")
                 && steps.is_empty()
                 && matches!(start, Start::Root)
-                && matches!(self.peek(), "" | ")" | "," | "]" | "}" | "}`" | "|" | "=")
+                && (matches!(self.peek(), "" | ")" | "," | "]" | "}" | "}`" | ";")
+                    || precedence(self.peek()) > 0
+                        && !matches!(self.peek(), "*" | "<")
+                        && !ncname(self.peek()))
             {
                 break;
             }
-            if matches!(self.peek(), "$" | "?" | "(")
+            if self.peek() == "<" && !self.constructors.contains_key(&self.tokens[self.pos].start) {
+                return Err(self.coded(XPST0003, "expected path step"));
+            }
+            if matches!(self.peek(), "$" | "?" | "(" | "[")
+                || self.next_is("#")
+                || matches!(self.peek(), "map" | "array") && self.next_is("{")
                 || self.language == Language::XQuery
                     && (matches!(self.peek(), "``[" | "%")
                         || matches!(self.peek(), "ordered" | "unordered") && self.next_is("{")
                         || self.constructors.contains_key(&self.tokens[self.pos].start)
                         || self.starts_computed_constructor(self.peek()))
-                || self.language == Language::XQuery
-                    && self
-                        .peek()
-                        .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '\'' | '"'))
+                || self
+                    .peek()
+                    .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '\'' | '"'))
                 || self.function_call()
                     && self
                         .peek()

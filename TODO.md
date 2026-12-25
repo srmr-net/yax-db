@@ -93,6 +93,10 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 
 ### XQuery
 
+- [x] Resolve forward global references, external defaults and typed quantified bindings.
+- [x] Accept named function references and map and array constructors in path steps.
+- [x] Parse version and encoding declarations and namespace-qualified extension options.
+
 - [x] Support interpolated string constructors, extension expressions and pragma fallback bodies.
 - [x] Validate annotations on functions, variables and function tests, including visibility rules.
 - [x] Support ordering expressions and ordering, construction and context item declarations.

@@ -206,3 +206,135 @@ fn library_context_rules_and_import_namespace_are_independent() {
         );
     }
 }
+
+#[test]
+fn global_initializers_see_later_globals_but_not_themselves() {
+    use yax_db::query::QName;
+    let q = Query::xquery(
+        "declare variable $a := $b + 1;
+        declare variable $b as xs:integer external := $c;
+        declare variable $c := 3; ($a,$b,$c)",
+    )
+    .unwrap();
+    let mut ctx = DynamicContext::default();
+    assert_eq!(q.evaluate_xml(&ctx).unwrap(), "4 3 3");
+    for local in ["a", "b", "c"] {
+        ctx.bind(
+            QName {
+                uri: String::new(),
+                local: local.into(),
+            },
+            vec![Item::Atomic(Atomic::Integer(9))],
+        );
+    }
+    assert_eq!(q.evaluate_xml(&ctx).unwrap(), "10 9 3");
+    assert_eq!(run("declare variable $x := let $x := 2 return $x; $x"), "2");
+    assert_eq!(
+        Query::xquery("declare variable $x := function(){$x}; 1")
+            .unwrap_err()
+            .code,
+        XPST0008
+    );
+    assert_eq!(
+        Query::xquery("declare variable $a := $b; declare variable $b := $a; $a")
+            .unwrap()
+            .evaluate(&ctx)
+            .unwrap_err()
+            .code,
+        XQDY0054
+    );
+    assert_eq!(
+        run("declare variable $a := $b; declare variable $b := <n/>; $a is $b"),
+        "true"
+    );
+}
+
+#[test]
+fn quantified_bindings_check_each_visited_item() {
+    assert_eq!(
+        run("every $x as xs:integer in (1,2), $y as item()+ in $x satisfies $x eq $y"),
+        "true"
+    );
+    let typed = "some $x as xs:integer in (1,'bad') satisfies $x eq 1";
+    assert_eq!(run(typed), "true");
+    assert!(Query::xpath(typed).is_err());
+    assert_eq!(
+        Query::xquery("every $x as xs:integer in (1,'bad') satisfies true()")
+            .unwrap()
+            .evaluate(&DynamicContext::default())
+            .unwrap_err()
+            .code,
+        XPTY0004
+    );
+}
+
+#[test]
+fn path_primaries_capture_the_step_focus() {
+    assert_eq!(run("let $f := <b/>/name#0 return <a/>/$f()"), "b");
+    assert_eq!(
+        run("let $n := <b k='v'/> return ($n/map{1:@k}?1/string(), $n/[name()]?1, $n/42)"),
+        "v b 42"
+    );
+    assert_eq!(run("let $n := <b><c/></b> return $n/c/(..)/name()"), "b");
+    assert_eq!(run("string(<a>]]></a>)"), "]]&gt;");
+}
+
+#[test]
+fn version_encoding_and_extension_options() {
+    assert_eq!(
+        run(
+            r#"xquery version "3&#46;1" encoding "UTF&#45;8"; declare option Q{urn:test}hint "yes"; 1"#
+        ),
+        "1"
+    );
+    assert_eq!(run("xquery encoding 'ISO-8859-1'; 2"), "2");
+    for (source, code) in [
+        ("xquery version '9.0'; 1", XQST0031),
+        ("xquery encoding '1bad'; 1", XQST0087),
+        ("declare option unknown 'x'; 1", XQST0123),
+    ] {
+        assert_eq!(Query::xquery(source).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn flat_let_and_additive_chains_preserve_order() {
+    let source = "let $x := 1 ".repeat(125) + "return 300" + &" - $x".repeat(125) + " eq 175";
+    assert_eq!(run(&source), "true");
+}
+
+#[test]
+fn validation_requires_schema_support_and_wildcards_require_a_local_name() {
+    for source in [
+        "validate { <r/> }",
+        "validate strict { <r/> }",
+        "validate lax { <r/> }",
+        "validate type xs:string { <r/> }",
+    ] {
+        assert_eq!(Query::xquery(source).unwrap_err().code, XQST0075);
+    }
+    assert_eq!(run("<r><validate/></r>/validate/name()"), "validate");
+    assert_eq!(
+        Query::xpath("schema-element(*:*)").unwrap_err().code,
+        XPST0003
+    );
+}
+
+#[test]
+fn lazy_recursive_arguments_detect_global_cycles() {
+    let q = Query::xquery(
+        "declare variable $a := local:f(1);
+        declare function local:f($x) { local:f($a) }; $a",
+    )
+    .unwrap();
+    assert_eq!(
+        q.evaluate(&DynamicContext::default()).unwrap_err().code,
+        XQDY0054
+    );
+}
+
+#[test]
+fn wildcard_map_entries_and_occurrence_indicators_do_not_form_qnames() {
+    assert_eq!(run("<r><a>x</a></r> ! map{*:*}?x/name()"), "a");
+    assert_eq!(run("declare variable $x as item()*:=3; $x"), "3");
+}

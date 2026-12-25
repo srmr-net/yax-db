@@ -104,6 +104,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   empty sequence. Other variables from the same FLWOR concatenate lazily
   in tuple order, preserving node identity. Outer bindings stay unchanged.
   Later clauses consume the resulting tuples and `return` streams results.
+- **[Variable bindings](query-engine.md#xquery-declarations-and-bindings).**
+  Main and library modules share lazy global resolution. Forward references
+  preserve node identity. Each evaluation supplies its own external values.
+  Typed quantified expressions check only the items they visit.
 - **Construction.** [Direct](query-engine.md#direct-xml-constructors) and
   [computed constructors](query-engine.md#computed-constructors) support
   XML output, including [computed namespaces](query-engine.md#computed-namespace-constructors).
@@ -147,7 +151,7 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-28,874 of 31,549 QT3 cases and 29,018 of 33,108 QT4 cases. Indexed and
+29,046 of 31,549 QT3 cases and 29,199 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -215,8 +219,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,076 (93.75%) | 29 | 1,357 | 15 | 3 |
-| QT4 | 23,232 | 21,119 (90.90%) | 33 | 2,062 | 14 | 4 |
+| QT3 | 22,480 | 21,124 (93.97%) | 4 | 1,334 | 15 | 3 |
+| QT4 | 23,232 | 21,167 (91.11%) | 7 | 2,040 | 14 | 4 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -231,7 +235,7 @@ including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
 before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 19,758 with no lost passes. A green
+1,318 passes. The checkpoint gained 19,806 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -241,7 +245,7 @@ categories and suite revisions.
 
 1. Support QName literals in permutation assertions and rerun `group-015`.
 2. Review the full XQuery checkpoint for a tracked baseline. Investigate
-   the remaining collection and global variable mismatches.
+   the remaining collection and numeric literal mismatches.
 3. Triage the shared mismatches above. Keep schema-dependent environments
    separate from untyped tests.
 4. Investigate bounded replay storage and faster comparisons between large

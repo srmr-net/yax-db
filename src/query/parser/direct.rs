@@ -290,9 +290,6 @@ impl<'a> Reader<'a, '_> {
                 .split(|c| matches!(c, '<' | '{' | '}') || quote.is_some_and(|q| q.starts_with(c)))
                 .next()
                 .unwrap();
-            if quote.is_none() && raw.contains("]]>") {
-                return Err(self.err("unexpected CDATA terminator"));
-            }
             significant |= !raw.chars().all(|c| matches!(c, ' ' | '\r' | '\n' | '\t'));
             let mut literal = normalize(raw);
             if quote.is_some() {

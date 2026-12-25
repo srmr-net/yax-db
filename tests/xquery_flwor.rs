@@ -92,7 +92,7 @@ fn only_xquery_flwor_accepts_chains() {
     assert!(Query::xquery("some $x in 1 let $y := $x satisfies $y").is_err());
     assert!(Query::xquery("let $x := 1 for $y in $x").is_err());
     assert!(Query::xquery("let $x := 1 for $y := $x return $y").is_err());
-    let too_deep = "let $x := 1 ".repeat(65) + "return $x";
+    let too_deep = "let $x := 1 ".repeat(257) + "return $x";
     assert!(Query::xquery(&too_deep).is_err());
 }
 

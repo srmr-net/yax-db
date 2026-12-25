@@ -595,6 +595,7 @@ fn convert_argument<'a>(
     offset: usize,
 ) -> Result<Stored<'a>, Error> {
     if unrestricted(ty) {
+        arg.check_argument()?;
         return Ok(arg);
     }
     Ok(Stored::from_stream(convert_stream(

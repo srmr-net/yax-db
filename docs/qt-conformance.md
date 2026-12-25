@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,076 | 21,119 |
-| Compilation rejected | 29 | 33 |
-| Unverified or skipped | 1,357 | 2,062 |
+| Passed | 21,124 | 21,167 |
+| Compilation rejected | 4 | 7 |
+| Unverified or skipped | 1,334 | 2,040 |
 | Unsupported during evaluation | 15 | 14 |
 | Explicit mismatches | 3 | 4 |
-| Passes / in scope | 93.75% | 90.90% |
+| Passes / in scope | 93.97% | 91.11% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -40,8 +40,15 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 28,874 (91.52%) | 81 | 2,547 | 22 | 25 |
-| QT4 | 33,108 | 29,018 (87.65%) | 79 | 3,959 | 21 | 31 |
+| QT3 | 31,549 | 29,046 (92.07%) | 6 | 2,456 | 22 | 19 |
+| QT4 | 33,108 | 29,199 (88.19%) | 0 | 3,863 | 21 | 25 |
+
+[Grammar and binding fixes](query-engine.md#xquery-declarations-and-bindings)
+added 172 QT3 and 181 QT4 XQuery passes, including all six previous
+variable declaration and default-value mismatches in each catalog.
+XPath gained 48 passes in each catalog. No previous passes were lost.
+The six remaining QT3 XQuery rejections are schema-dependent examples of
+`id`, `idref` and `element-with-id`. They require validation of typed nodes.
 
 [String constructors and pragmas](query-engine.md#string-constructors-and-pragmas),
 annotations, ordering and construction modes, and context items added

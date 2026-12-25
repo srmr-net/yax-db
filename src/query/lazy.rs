@@ -425,11 +425,16 @@ impl Query {
                 self.stream(if test { then_branch } else { else_branch }, ctx, locals)
             }
             Kind::Flwor(stages, body) => self.flwor(stages, body, ctx.capture(locals)),
-            Kind::Let(name, value, body) => {
-                let stored = Stored::defer(self, value, ctx, locals).for_body(name, body);
-                locals.push((name, stored));
-                let output = self.stream(body, ctx, locals);
-                locals.pop();
+            Kind::Let(..) => {
+                let outer = locals.len();
+                let mut tail = expr;
+                while let Kind::Let(name, value, body) = &tail.kind {
+                    let stored = Stored::defer(self, value, ctx, locals).for_body(name, body);
+                    locals.push((name, stored));
+                    tail = body;
+                }
+                let output = self.stream(tail, ctx, locals);
+                locals.truncate(outer);
                 output
             }
             Kind::For(binding, input, body) => {
