@@ -14,9 +14,9 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,074 | 21,117 |
+| Passed | 21,076 | 21,119 |
 | Compilation rejected | 29 | 33 |
-| Unverified or skipped | 1,359 | 2,064 |
+| Unverified or skipped | 1,357 | 2,062 |
 | Unsupported during evaluation | 15 | 14 |
 | Explicit mismatches | 3 | 4 |
 | Passes / in scope | 93.75% | 90.90% |
@@ -40,8 +40,15 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 28,555 (90.51%) | 287 | 2,659 | 22 | 26 |
-| QT4 | 33,108 | 28,693 (86.66%) | 288 | 4,074 | 21 | 32 |
+| QT3 | 31,549 | 28,874 (91.52%) | 81 | 2,547 | 22 | 25 |
+| QT4 | 33,108 | 29,018 (87.65%) | 79 | 3,959 | 21 | 31 |
+
+[String constructors and pragmas](query-engine.md#string-constructors-and-pragmas),
+annotations, ordering and construction modes, and context items added
+319 QT3 and 325 QT4 XQuery passes. The assertion changes added two XPath
+passes in each catalog. No previous passes were lost. Across the seven
+focused XQuery sets, QT3 passed 287 cases and QT4 passed 293. Both skipped
+only `contextDecl-056` and `contextDecl-057`, which require a schema.
 
 [XQuery output declarations](query-engine.md#xquery-output) and serialization
 assertions added 361 QT3 passes and 365 QT4 passes without losing a pass.
@@ -277,7 +284,10 @@ runner files alongside the base Git revision.
 The runner handles inline and external UTF-8 queries, specification
 dependencies, UCA fallback features, supported collation URIs, namespace
 bindings, named and inline environments, simple typed atomic constructor
-parameters, XML context documents and document variables. The default base
+parameters, XML context documents and document variables. A
+`context-item` selection runs as XPath after document binding and must
+return exactly one item. The runner also checks named element types and
+literal entity text in string expectations. The default base
 is a virtual URI under `https://suite.invalid/` for the test set directory.
 A catalog base URI overrides it and `UNDEFINED` clears it. An explicit text
 binding takes precedence over suite files. The runner checks canonical file

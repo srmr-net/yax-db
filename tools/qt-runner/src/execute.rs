@@ -109,6 +109,7 @@ impl Set<'_> {
         };
         ctx.set_text_resolver(local_text.clone());
         ctx.set_xml_entity_resolver(local_text);
+        let mut context_select = None;
         if let Some(env) = case.child("environment") {
             let (env, dir) = if let Some(id) = env.attr("ref") {
                 if let Some(local) = self.set.named("environment").find(|e| e.get("name") == id) {
@@ -162,6 +163,7 @@ impl Set<'_> {
                         }
                         .map_err(|_| skip(format!("unknown environment collation {uri}")))?;
                     }
+                    "context-item" => context_select = Some(entry.get("select")),
                     "static-base-uri" => (),
                     // Self-contained atomic parameters can be evaluated before
                     // binding source documents or setting the focus.
@@ -272,6 +274,16 @@ impl Set<'_> {
             }
         }
         ctx.use_indexes(!self.scan);
+        if let Some(select) = context_select {
+            let items = sc
+                .compile(Language::XPath, select)
+                .and_then(|q| q.evaluate(&ctx))
+                .map_err(|e| skip(format!("context item: {e}")))?;
+            let [item] = items.as_slice() else {
+                return Err(skip("expected one environment context item"));
+            };
+            ctx.set_focus(item.clone(), 1, 1).unwrap();
+        }
         // Track parser rejections separately from wrong answers.
         let handle = |e: yax_db::query::Error, status| {
             if !permits_error(result) {
@@ -408,6 +420,23 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn context_item_select_binds_one_typed_item() {
+        outcome(
+            r#"<environment><context-item select="['blue', 'green']"/></environment>
+            <test>.(2)</test><result><assert-eq>'green'</assert-eq></result>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome(
+                r#"<environment><context-item select="1, 2"/></environment>
+            <test>.</test><result><assert-count>2</assert-count></result>"#
+            )
+            .unwrap_err()
+            .0,
+            "SKIP"
+        );
+    }
     #[test]
     fn inline_query_base_includes_the_catalog_filename() {
         outcome("<test>static-base-uri()</test><result><assert-string-value>https://suite.invalid/test-set.xml</assert-string-value></result>").unwrap();

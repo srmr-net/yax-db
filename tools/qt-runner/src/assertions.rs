@@ -8,10 +8,10 @@ use yax_db::{NodeKind, ValueKind};
 fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
     // A trailing occurrence indicator can belong to the function result.
     // Parse the entire signature, including nested and parenthesized types.
-    if expected.starts_with("map(")
+    if expected.starts_with("element(")
+        || expected.starts_with("map(")
         || expected.starts_with("array(")
         || expected.starts_with("document-node(element(")
-        || expected.starts_with("element(*")
         || expected.trim_start_matches('(').starts_with("function(")
             && !expected.starts_with("function(*)")
     {
@@ -107,7 +107,7 @@ fn literal(s: &str) -> Option<Atomic> {
             let quote = &s[..1];
             let body = s[1..].strip_suffix(quote)?;
             let pair = quote.repeat(2);
-            if body.replace(&pair, "").contains(quote) || body.contains('&') && body.contains(';') {
+            if body.replace(&pair, "").contains(quote) {
                 return None;
             }
             Some(Atomic::String(body.replace(&pair, quote)))

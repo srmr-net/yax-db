@@ -142,6 +142,45 @@ Rust callers can extract `Item::Function(f)`, inspect `f.name()` and
 The string API displays named functions as `Q{uri}local#arity`. XPath
 `string()`, atomization and `deep-equal()` reject function items.
 
+### String constructors and pragmas
+
+A string constructor preserves literal characters, including entity references.
+An interpolation atomizes its sequence, expands arrays and separates the
+values with spaces. Adjacent interpolations add no extra separator. A map
+or other non-array function cannot be atomized and raises `FOTY0013`.
+
+```xquery
+declare namespace app = "urn:example";
+declare %app:label("inventory") variable $ids := (3, 5);
+(# app:hint use-cache #) { ``[Book IDs: `{$ids}`]`` }
+```
+
+This returns `Book IDs: 3 5`. The lexer treats pragma content as opaque.
+The engine has no registered pragma handlers, so it evaluates the fallback
+body. An absent fallback expression raises `XQST0079`.
+
+### Context items and modes
+
+```xquery
+declare ordering unordered;
+declare construction strip;
+declare context item as element(book) external := <book id="7"/>;
+ordered { string(@id) }
+```
+
+The host can supply the external item through `DynamicContext::set_focus`.
+The CLI supplies the snapshot document node, so this example requires
+a matching host element or an absent focus to use the default. Omit
+`external` to always evaluate the initializer. It runs without a context
+item. Its result must be a singleton matching the declared type without
+conversion. The resulting focus has position and size one. A library may
+constrain the same item with an external declaration without a default.
+
+`ordered {}` and `unordered {}` accept enclosed expressions. The engine
+chooses stable document order wherever unordered mode permits a choice.
+Explicit FLWOR sort keys still apply. Construction modes `preserve` and
+`strip` produce identical untyped copies until schema annotations are available.
+
 ### Declared XQuery functions
 
 Declare a function in the main query prolog and end the declaration with
@@ -167,6 +206,12 @@ Functions see module globals and their parameters. They start without the
 caller's focus or local bindings. Type annotations use the same conversions
 as inline functions. Named references, partial application, arrow calls and
 `function-lookup()` all use the same declarations.
+
+Annotations on declarations, inline functions and function tests accept
+expanded names and literal string or numeric arguments. The engine validates
+reserved namespaces and honors `%public` and `%private` on declarations.
+Inline functions reject visibility annotations with `XQST0125`.
+Application-specific annotations have no execution or type-matching effect.
 
 ### Library modules and imports
 
@@ -1075,7 +1120,7 @@ context, such as namespace bindings, in cache keys.
    test harness and record supported features, failures and skips.
 2. Expand native XPath coverage. Report unsupported XPath and XQuery
    features explicitly and test diagnostics through the public APIs.
-3. Expand support for library annotations and schema imports. Keep
+3. Add schema imports and schema-aware construction. Keep
    updates separate from read evaluation. Translate supported updates
    into [atomic edit batches](transaction-design.md) after validation.
 4. Check XPath and XQuery against catalog expectations. Compare optimized and scan plans

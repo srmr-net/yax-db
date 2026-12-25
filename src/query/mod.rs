@@ -107,6 +107,12 @@ pub enum ErrorCode {
     XQST0039,
     XQST0038,
     XQST0068,
+    XQST0065,
+    XQST0067,
+    XQST0079,
+    XQST0099,
+    XQST0113,
+    XQST0125,
     XQST0069,
     XQST0076,
     XQST0052,
@@ -207,8 +213,9 @@ impl ErrorCode {
             | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
             | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0108
             | XQST0109 | XQST0119 | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070
-            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0052 | XPST0051
-            | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0065 | XQST0067
+            | XQST0079 | XQST0099 | XQST0113 | XQST0125 | XQST0052 | XPST0051 | XPST0080
+            | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -677,17 +684,78 @@ impl Query {
             error_values: Arc::downgrade(values),
             ..Default::default()
         });
+        let mut initialized = None;
+        if let Some(decl) = &self.declarations.context_item {
+            if !decl.external || base.focus.is_none() {
+                let init = decl.initializer.as_ref().ok_or_else(|| {
+                    Error::new(
+                        &self.source,
+                        decl.offset,
+                        XPDY0002,
+                        "missing external context item",
+                    )
+                })?;
+                // The initializer has no focus. Globals it references are
+                // evaluated in this environment before the final focus exists.
+                base.focus = None;
+                let initial = self.prepare_modules(&base, None)?;
+                let mut items = self.eval(init, &initial, &mut vec![])?;
+                if items.len() != 1 {
+                    return Err(Error::new(
+                        &self.source,
+                        decl.offset,
+                        XPTY0004,
+                        "expected one context item",
+                    ));
+                }
+                if let Some(graph) = initial.module.as_ref().and_then(|m| m.links.owner.as_ref()) {
+                    modules::retain(&mut items, graph);
+                }
+                initialized = initial.module;
+                base.focus = Some((items.pop().unwrap(), 1, 1));
+            } else if let Some((item, _, _)) = base.focus.take() {
+                base.focus = Some((item, 1, 1));
+            }
+        }
+        for unit in std::iter::once(self).chain(self.libraries.iter()) {
+            if let Some(decl) = &unit.declarations.context_item {
+                let (item, _, _) = base.focus.as_ref().ok_or_else(|| {
+                    Error::new(&unit.source, decl.offset, XPDY0002, "missing context item")
+                })?;
+                if !decl.required.matches(std::slice::from_ref(item)) {
+                    return Err(Error::new(
+                        &unit.source,
+                        decl.offset,
+                        XPTY0004,
+                        "context item does not match declared type",
+                    ));
+                }
+            }
+        }
+        self.prepare_modules(&base, initialized)
+    }
+    fn prepare_modules<'a>(
+        &self,
+        base: &DynamicContext<'a>,
+        initial: Option<Arc<Module<'a>>>,
+    ) -> Result<DynamicContext<'a>, Error> {
         if self.libraries.is_empty() {
-            return self.prepare_unit(&base, modules::Links::default(), false);
+            let mut links = modules::Links::default();
+            links.initial = initial;
+            return self.prepare_unit(base, links, false);
         }
         let graph = Arc::new(modules::Libraries::new());
         let mut modules = Vec::new();
-        for lib in self.libraries.iter() {
-            let ctx = lib.prepare_unit(&base, modules::Links::weak(&graph), true)?;
+        for (id, lib) in self.libraries.iter().enumerate() {
+            let mut links = modules::Links::weak(&graph);
+            links.initial = initial.as_ref().and_then(|m| m.links.get(id));
+            let ctx = lib.prepare_unit(base, links, true)?;
             modules.push(ctx.module.unwrap());
         }
         let _ = graph.set(modules);
-        self.prepare_unit(&base, modules::Links::root(graph), true)
+        let mut links = modules::Links::root(graph);
+        links.initial = initial;
+        self.prepare_unit(base, links, true)
     }
 
     fn prepare_unit<'a>(
@@ -725,7 +793,10 @@ impl Query {
                 Arc::make_mut(&mut ctx.variables).remove(name);
             }
         }
-        if linked || !self.declarations.functions.is_empty() {
+        if linked
+            || !self.declarations.functions.is_empty()
+            || !self.declarations.globals.is_empty()
+        {
             // Each initializer captures the preceding bindings. Never store a
             // closure in its own environment, even for recursive functions.
             let complete = Arc::new(OnceLock::new());
@@ -741,7 +812,13 @@ impl Query {
             };
             for (name, expr) in &self.declarations.globals {
                 ctx.module = module(&ctx);
-                let value = Stored::global(self, expr, &ctx);
+                let value = links
+                    .initial
+                    .as_ref()
+                    .and_then(|m| m.globals.get(name))
+                    .filter(|v| v.initialized_global())
+                    .cloned()
+                    .unwrap_or_else(|| Stored::global(self, expr, &ctx));
                 Arc::make_mut(&mut ctx.variables).insert(name.clone(), value);
             }
             ctx.module = module(&ctx);
@@ -766,6 +843,16 @@ impl Query {
         };
         let atomic = match &expr.kind {
             Kind::Literal(a) => a.clone(),
+            Kind::StringConstructor(parts) => {
+                let mut result = String::new();
+                let captured = ctx.capture(locals);
+                for part in parts {
+                    if let Some(text) = self.simple_content(part, &captured)? {
+                        result.push_str(&text);
+                    }
+                }
+                Atomic::String(result)
+            }
             Kind::Computed(c) => return self.computed(c, expr.offset, &ctx.capture(locals)),
             Kind::Direct(node) => return self.construct(node, ctx, locals),
             Kind::Context => return Ok(vec![focus()?.0.clone()]),

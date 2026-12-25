@@ -32,6 +32,7 @@ pub(super) enum Computed {
 #[derive(Debug, Clone)]
 pub(super) enum Kind {
     Literal(Atomic),
+    StringConstructor(Vec<Expr>),
     Direct(Arc<direct::Constructor>),
     Computed(Arc<Computed>),
     Context,
@@ -209,8 +210,17 @@ pub(super) struct Declarations {
     pub imported_functions: HashMap<(QName, usize), usize>,
     pub imported_variables: HashMap<QName, usize>,
     pub output: HashMap<String, String>,
+    pub context_item: Option<ContextItem>,
     pub functions: HashMap<(QName, usize), Arc<Inline>>,
     pub globals: Vec<(QName, Expr)>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ContextItem {
+    pub offset: usize,
+    pub required: types::SequenceType,
+    pub external: bool,
+    pub initializer: Option<Expr>,
 }
 
 fn reserved_function_name(s: &str) -> bool {
@@ -284,19 +294,20 @@ pub(super) fn parse(
     let mut seen_base = false;
     let mut seen_empty = false;
     let mut seen_copy = false;
+    let mut seen_construction = false;
+    let mut seen_ordering = false;
     let mut declared = std::collections::HashSet::new();
     let mut seen_space = false;
     let mut seen_collation = false;
     let mut formats = Vec::new();
     let mut declarations = Declarations::default();
-    if let Some(expected) = target {
+    let mut module_uri = None;
+    if target.is_some() {
         if !p.take("module") || !p.take("namespace") {
             return Err(p.coded(XQST0059, "expected a library module"));
         }
         let namespace = p.module_namespace(true, &mut compiled, &mut declared)?;
-        if namespace != expected {
-            return Err(p.coded(XQST0059, "library target namespace differs from import"));
-        }
+        module_uri = Some(namespace);
         p.expect(";")?;
     } else if language == Language::XQuery && p.peek() == "module" && p.next_is("namespace") {
         return Err(p.coded(
@@ -334,6 +345,27 @@ pub(super) fn parse(
                 locations,
                 offset,
             });
+            continue;
+        }
+        // All stored nodes are untyped. Stable document order is also a
+        // permitted implementation of unordered mode.
+        if p.next_is("construction") || p.next_is("ordering") {
+            let ordering = p.next_is("ordering");
+            let (seen, duplicate, modes) = if ordering {
+                (&mut seen_ordering, XQST0065, ["ordered", "unordered"])
+            } else {
+                (&mut seen_construction, XQST0067, ["preserve", "strip"])
+            };
+            if *seen {
+                return Err(p.coded(duplicate, "duplicate mode declaration"));
+            }
+            *seen = true;
+            p.pos += 2;
+            if !modes.contains(&p.peek()) {
+                return Err(p.coded(XPST0003, "invalid mode declaration"));
+            }
+            p.pos += 1;
+            p.expect(";")?;
             continue;
         }
         if p.next_is("decimal-format")
@@ -530,22 +562,58 @@ pub(super) fn parse(
         // Initialized prolog variables share the lexical binding machinery used by let.
 
         while p.peek() == "declare"
-            && (p.next_is("variable")
+            && (p.next_is("context")
+                || p.next_is("variable")
                 || p.next_is("function")
                 || p.next_is("option")
                 || p.next_is("%"))
         {
+            if p.next_is("context") {
+                if declarations.context_item.is_some() {
+                    return Err(p.coded(XQST0099, "duplicate context item declaration"));
+                }
+                let offset = p.tokens[p.pos].start;
+                p.pos += 2;
+                p.expect("item")?;
+                let item = if p.take("as") {
+                    p.item_type()?
+                } else {
+                    types::ItemType::Any
+                };
+                let external = p.take("external");
+                let initializer = if p.take(":=") {
+                    Some(p.single()?)
+                } else if external {
+                    None
+                } else {
+                    return Err(p.coded(XPST0003, "expected context item initializer"));
+                };
+                if target.is_some() && initializer.is_some() {
+                    return Err(p.coded(
+                        XQST0113,
+                        "library context item must be external without a default",
+                    ));
+                }
+                p.expect(";")?;
+                declarations.context_item = Some(ContextItem {
+                    offset,
+                    external,
+                    initializer,
+                    required: types::SequenceType::Items(item, types::Occurrence::One),
+                });
+                continue;
+            }
             if p.next_is("option") {
                 p.pos += 2;
                 let option = p.name("")?;
-                if option.uri != "http://www.w3.org/2010/xslt-xquery-serialization" {
-                    return Err(p.error("unsupported option namespace"));
-                }
                 let literal = p.peek();
                 if !literal.starts_with(['\'', '"']) {
                     return Err(p.coded(XPST0003, "expected output option string"));
                 }
                 let value = p.string_literal(literal)?;
+                if option.uri != "http://www.w3.org/2010/xslt-xquery-serialization" {
+                    return Err(p.error("unsupported option namespace"));
+                }
                 if target.is_some() {
                     return Err(p.coded(XQST0108, "output options require a main module"));
                 }
@@ -559,28 +627,7 @@ pub(super) fn parse(
                 continue;
             }
             p.pos += 1;
-            let mut visibility = None;
-            let mut duplicate = false;
-            while p.take("%") {
-                let annotation = p.name("http://www.w3.org/2012/xquery")?;
-                if annotation.uri != "http://www.w3.org/2012/xquery"
-                    || !matches!(annotation.local.as_str(), "private" | "public")
-                {
-                    return Err(p.error("unsupported declaration annotation"));
-                }
-                duplicate |= visibility.replace(annotation.local == "private").is_some();
-            }
-            let private = visibility.unwrap_or(false);
-            if duplicate {
-                return Err(p.coded(
-                    if p.peek() == "variable" {
-                        XQST0116
-                    } else {
-                        XQST0106
-                    },
-                    "duplicate visibility annotation",
-                ));
-            }
+            let private = p.annotations(true)?.unwrap_or(false);
             if p.take("function") {
                 let offset = p.tokens[p.pos].start;
                 if reserved_function_name(p.peek()) {
@@ -606,7 +653,7 @@ pub(super) fn parse(
                         "reserved function namespace",
                     ));
                 }
-                if target.is_some_and(|ns| ns != name.uri) {
+                if module_uri.as_deref().is_some_and(|ns| ns != name.uri) {
                     return Err(p.coded(XQST0048, "function outside library namespace"));
                 }
                 let definition = p.function_body()?;
@@ -638,7 +685,7 @@ pub(super) fn parse(
             }
             p.expect("$")?;
             let name = p.name("")?;
-            if target.is_some_and(|ns| ns != name.uri) {
+            if module_uri.as_deref().is_some_and(|ns| ns != name.uri) {
                 return Err(p.coded(XQST0048, "variable outside library namespace"));
             }
             if private {
@@ -734,8 +781,15 @@ pub(super) fn parse(
         }
         return Err(p.error("unexpected trailing input"));
     }
+    if module_uri.as_deref() != target {
+        return Err(p.coded(XQST0059, "library target namespace differs from import"));
+    }
     declarations.pending = p.pending;
-    if target.is_some() || !declarations.imports.is_empty() || !declarations.functions.is_empty() {
+    if declarations.context_item.is_some()
+        || target.is_some()
+        || !declarations.imports.is_empty()
+        || !declarations.functions.is_empty()
+    {
         p.externals.retain(|(name, _)| !p.scope.contains(name));
         declarations.globals = std::mem::take(&mut bindings);
     }
@@ -1260,6 +1314,54 @@ impl<'a, 'c> Parser<'a, 'c> {
         } else {
             Ok(None)
         }
+    }
+
+    fn annotations(&mut self, declaration: bool) -> Result<Option<bool>, Error> {
+        const XQ: &str = "http://www.w3.org/2012/xquery";
+        let mut visibility = None;
+        let mut duplicate = false;
+        while self.take("%") {
+            let name = self.name(XQ)?;
+            if name.uri == XQ && matches!(name.local.as_str(), "private" | "public") {
+                duplicate |= visibility.replace(name.local == "private").is_some();
+            } else if !user_namespace(&name) || name.uri == XQ {
+                return Err(self.coded(XQST0045, "reserved annotation namespace"));
+            }
+            // Unknown extension annotations have no implementation-defined behavior.
+            if self.take("(") {
+                loop {
+                    let literal = self.peek();
+                    if literal.starts_with(['\'', '"']) {
+                        self.string_literal(literal)?;
+                    } else if literal.starts_with(|c: char| c.is_ascii_digit())
+                        || literal
+                            .strip_prefix('.')
+                            .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+                    {
+                        self.pos += 1;
+                    } else {
+                        return Err(self.coded(XPST0003, "expected an annotation literal"));
+                    }
+                    if !self.take(",") {
+                        break;
+                    }
+                }
+                if !self.take(")") {
+                    return Err(self.coded(XPST0003, "expected literal annotation arguments"));
+                }
+            }
+        }
+        if duplicate && declaration {
+            return Err(self.coded(
+                if self.peek() == "variable" {
+                    XQST0116
+                } else {
+                    XQST0106
+                },
+                "duplicate visibility annotation",
+            ));
+        }
+        Ok(visibility)
     }
 
     fn inline(&mut self) -> Result<Kind, Error> {
@@ -1846,7 +1948,81 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
+    fn string_constructor(&mut self) -> Result<Kind, Error> {
+        let mut parts = vec![];
+        let mut start = self.tokens[self.pos].start + 3;
+        self.pos += 1;
+        loop {
+            let end = self.tokens[self.pos].start;
+            if start < end {
+                let text = self.source[start..end]
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n");
+                parts.push(Expr {
+                    offset: start,
+                    kind: Kind::Literal(Atomic::String(text)),
+                });
+            }
+            if self.take("]``") {
+                break;
+            }
+            self.expect("`{")?;
+            if self.peek() != "}`" {
+                parts.push(self.sequence()?);
+            }
+            start = self.tokens[self.pos].start + 2;
+            self.expect("}`")?;
+        }
+        Ok(Kind::StringConstructor(parts))
+    }
+    fn extension(&mut self) -> Result<Kind, Error> {
+        while let Some(raw) = self.peek().strip_prefix("(#") {
+            let body = raw[..raw.len() - 2].trim_start();
+            let from = if body.starts_with("Q{") {
+                body.find('}')
+                    .ok_or_else(|| self.coded(XPST0003, "invalid pragma EQName"))?
+                    + 1
+            } else {
+                0
+            };
+            let end = body[from..]
+                .find(char::is_whitespace)
+                .map_or(body.len(), |i| i + from);
+            let name = &body[..end];
+            resolve_eqname(name, &self.context.namespaces)
+                .map_err(|code| self.coded(code, "invalid pragma name"))?;
+            self.pos += 1;
+        }
+        if self.peek() != "{" {
+            return Err(self.coded(XPST0003, "expected extension body"));
+        }
+        if self.next_is("}") {
+            return Err(self.coded(XQST0079, "unknown pragma requires a fallback expression"));
+        }
+        Ok(Kind::Sequence(vec![self.enclosed()?]))
+    }
     fn primary(&mut self, s: &str) -> Result<Kind, Error> {
+        if self.language == Language::XQuery {
+            if s == "``[" {
+                return self.string_constructor();
+            }
+            if s.starts_with("(#") {
+                return self.extension();
+            }
+            if matches!(s, "ordered" | "unordered") && self.next_is("{") {
+                self.pos += 1;
+                return Ok(Kind::Sequence(vec![self.enclosed()?]));
+            }
+            if s == "%" {
+                if self.annotations(false)?.is_some() {
+                    return Err(self.coded(XQST0125, "inline functions cannot declare visibility"));
+                }
+                if self.peek() != "function" || !self.next_is("(") {
+                    return Err(self.coded(XPST0003, "expected inline function"));
+                }
+                return self.inline();
+            }
+        }
         if self.language == Language::XQuery
             && let Some(kind) = self.computed_constructor(s)?
         {
@@ -2034,13 +2210,15 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && self.take("/")
                 && steps.is_empty()
                 && matches!(start, Start::Root)
-                && matches!(self.peek(), "" | ")" | "," | "]" | "}" | "|" | "=")
+                && matches!(self.peek(), "" | ")" | "," | "]" | "}" | "}`" | "|" | "=")
             {
                 break;
             }
             if matches!(self.peek(), "$" | "?" | "(")
                 || self.language == Language::XQuery
-                    && (self.constructors.contains_key(&self.tokens[self.pos].start)
+                    && (matches!(self.peek(), "``[" | "%")
+                        || matches!(self.peek(), "ordered" | "unordered") && self.next_is("{")
+                        || self.constructors.contains_key(&self.tokens[self.pos].start)
                         || self.starts_computed_constructor(self.peek()))
                 || self.language == Language::XQuery
                     && self
@@ -2260,6 +2438,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             parens += 1;
             if parens + self.depth > 64 {
                 return Err(self.error("type nesting limit exceeded"));
+            }
+        }
+        if self.language == Language::XQuery && self.peek() == "%" {
+            self.annotations(false)?;
+            if self.peek() != "function" {
+                return Err(self.coded(XPST0003, "expected annotated function test"));
             }
         }
         let item = if !self.next_is("(") {

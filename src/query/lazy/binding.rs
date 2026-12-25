@@ -105,6 +105,19 @@ impl<'a> DynamicContext<'a> {
 }
 
 impl<'a> Stored<'a> {
+    // Reuse globals forced by a context-item initializer. A pending
+    // binding must instead capture the newly established focus.
+    pub(in crate::query) fn initialized_global(&self) -> bool {
+        let Self::Global(global) = self else {
+            return false;
+        };
+        match &global.value {
+            Self::Deferred(shared, _) => !matches!(*shared.lock().unwrap(), State::Pending(..)),
+            Self::Global(_) => global.value.initialized_global(),
+            Self::Items(_) => true,
+        }
+    }
+
     pub(in crate::query) fn global(q: &Query, expr: &Expr, ctx: &DynamicContext<'a>) -> Self {
         Self::Global(Arc::new(Global {
             value: Self::defer(q, expr, ctx, &vec![]),
@@ -274,7 +287,7 @@ fn reads(e: &Expr, name: &QName) -> usize {
         Kind::Variable(n) => usize::from(n == name),
         Kind::ExternalDefault(_, value) => reads(value, name),
         Kind::Unary(_, a) | Kind::Type(_, a) | Kind::Constructor(_, a) => reads(a, name),
-        Kind::Sequence(v) | Kind::Array(v, _) | Kind::Call(_, v) => {
+        Kind::StringConstructor(v) | Kind::Sequence(v) | Kind::Array(v, _) | Kind::Call(_, v) => {
             v.iter().map(|e| reads(e, name)).sum()
         }
         Kind::Map(v) => v.iter().map(|(k, v)| reads(k, name) + reads(v, name)).sum(),

@@ -71,6 +71,13 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   result using [XQuery output declarations](query-engine.md#xquery-output)
   and the same renderer as `fn:serialize()`. The [CLI tests](../tests/cli.rs) compare
   constructed output with Rust evaluation on an immutable memory map.
+- **[Context and modes](query-engine.md#context-items-and-modes).** Main and
+  library modules share a type-checked initial item. Globals used by its
+  initializer retain node identity. Unordered mode keeps stable order.
+  Construction modes operate on untyped nodes.
+- **[String constructors and pragmas](query-engine.md#string-constructors-and-pragmas).**
+  Interpolations reuse streamed XML simple content. Unknown pragmas run
+  their fallback expression. Extension annotations are syntax-checked.
 - **[Declared functions](query-engine.md#declared-xquery-functions).** Resolve
   expanded names and arities after parsing the prolog. Direct calls and
   named references share the typed closure evaluator. Each evaluation gets
@@ -121,8 +128,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   use Chrono's date range and default to UTC without an implicit timezone.
   Date and time pictures use ICU for geographic zones and short names.
   Time-only conversions use the reference date 1972-12-31.
-- The linker allows up to 256 libraries. Schema imports, custom annotations
-  and XQuery Update remain pending. Native XSLT 3.0 and
+- The linker allows up to 256 libraries. Schema imports, custom annotation
+  handlers and XQuery Update remain pending. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
@@ -140,7 +147,7 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-28,555 of 31,549 QT3 cases and 28,693 of 33,108 QT4 cases. Indexed and
+28,874 of 31,549 QT3 cases and 29,018 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -208,8 +215,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,074 (93.75%) | 29 | 1,359 | 15 | 3 |
-| QT4 | 23,232 | 21,117 (90.90%) | 33 | 2,064 | 14 | 4 |
+| QT3 | 22,480 | 21,076 (93.75%) | 29 | 1,357 | 15 | 3 |
+| QT4 | 23,232 | 21,119 (90.90%) | 33 | 2,062 | 14 | 4 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -224,7 +231,7 @@ including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
 before changing evaluator behavior.
 
 The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 19,756 with no lost passes. A green
+1,318 passes. The checkpoint gained 19,758 with no lost passes. A green
 baseline check alone can miss regressions among those gains. Compare
 per-case reports before and after changes. Review any baseline refresh
 separately. The [runner guide](qt-conformance.md) explains the outcome
@@ -242,7 +249,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **319 tests with two ignored**.
+The latest serial workspace run passed **328 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
@@ -256,7 +263,7 @@ Run from the repository root. The [suite submodules](qt-submodules.md)
 are optional for ordinary workspace tests. Use pinned revisions for comparisons.
 
 ```sh
-cargo test --locked --test cli --test xquery_constructors --test xquery_flwor --test xquery_functions --test xquery_modules --test lazy_sequences --test standard_library
+cargo test --locked --test cli --test xquery_constructors --test xquery_flwor --test xquery_functions --test xquery_modules --test xquery_language --test lazy_sequences --test standard_library
 cargo test --workspace --locked -- --test-threads=1
 cargo bench --locked -p yax-db --bench streaming
 cargo fmt --all --check

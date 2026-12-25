@@ -231,22 +231,26 @@ pub(super) type Libraries<'a> = OnceLock<Vec<Arc<Module<'a>>>>;
 pub(super) struct Links<'a> {
     pub(super) owner: Option<Arc<Libraries<'a>>>,
     dependencies: std::sync::Weak<Libraries<'a>>,
+    // Replayed globals may contain closures linked to the initializer graph.
+    pub(super) initial: Option<Arc<Module<'a>>>,
 }
 
 impl<'a> Links<'a> {
     pub(super) fn root(libraries: Arc<Libraries<'a>>) -> Self {
         Self {
+            initial: None,
             dependencies: Arc::downgrade(&libraries),
             owner: Some(libraries),
         }
     }
     pub(super) fn weak(libraries: &Arc<Libraries<'a>>) -> Self {
         Self {
+            initial: None,
             dependencies: Arc::downgrade(libraries),
             owner: None,
         }
     }
-    fn get(&self, id: usize) -> Option<Arc<Module<'a>>> {
+    pub(super) fn get(&self, id: usize) -> Option<Arc<Module<'a>>> {
         let graph = self.dependencies.upgrade()?;
         graph.get()?.get(id).cloned()
     }

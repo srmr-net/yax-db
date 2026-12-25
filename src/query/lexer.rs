@@ -22,6 +22,66 @@ pub(super) fn lex<'a>(
         let start = i;
         let rest = &source[i..];
         let error = |msg| Error::new(source, start, XPST0003, msg);
+        if xquery && rest.starts_with("``[") {
+            if depth >= 64 {
+                return Err(error("string constructor nesting limit exceeded"));
+            }
+            out.push(Token { text: "``[", start });
+            i += 3;
+            // Literal spans stay in the source. Only interpolation bodies use query lexing.
+            loop {
+                if i == bytes.len() {
+                    return Err(error("unterminated string constructor"));
+                }
+                if bytes[i..].starts_with(b"]``") {
+                    out.push(Token {
+                        text: "]``",
+                        start: i,
+                    });
+                    i += 3;
+                    break;
+                }
+                if bytes[i..].starts_with(b"`{") {
+                    out.push(Token {
+                        text: "`{",
+                        start: i,
+                    });
+                    let mut inner = lex(source, i + 2, true, depth + 1, constructors)?;
+                    i = inner.pop().unwrap().start;
+                    if !bytes[i..].starts_with(b"}`") {
+                        return Err(error("expected interpolation terminator"));
+                    }
+                    out.append(&mut inner);
+                    out.push(Token {
+                        text: "}`",
+                        start: i,
+                    });
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if xquery && rest.starts_with("(#") {
+            // Pragma contents are opaque, including quotes, comments and braces.
+            let end = rest[2..]
+                .find("#)")
+                .ok_or_else(|| error("unterminated pragma"))?
+                + 4;
+            out.push(Token {
+                text: &rest[..end],
+                start,
+            });
+            i += end;
+            continue;
+        }
+        if xquery && rest.starts_with("#)") {
+            return Err(error("unexpected pragma terminator"));
+        }
+        if xquery && rest.starts_with('`') {
+            return Err(error("unexpected backtick"));
+        }
         if rest.starts_with("(:") {
             i += 2;
             let mut depth = 1;

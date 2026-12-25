@@ -93,6 +93,10 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 
 ### XQuery
 
+- [x] Support interpolated string constructors, extension expressions and pragma fallback bodies.
+- [x] Validate annotations on functions, variables and function tests, including visibility rules.
+- [x] Support ordering expressions and ordering, construction and context item declarations.
+
 - [x] Implement `switch`, `typeswitch` and `try/catch` with scoped error variables.
 - [x] Support direct XML constructors with enclosed expressions.
 - [x] Add computed element, attribute, document, text, comment and processing instruction constructors and run their QT3 sets.

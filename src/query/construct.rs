@@ -85,7 +85,7 @@ impl Query {
     }
 
     // Keep an empty sequence distinct from a single empty string for text {}.
-    fn simple_content(
+    pub(super) fn simple_content(
         &self,
         expr: &Expr,
         ctx: &DynamicContext<'_>,
