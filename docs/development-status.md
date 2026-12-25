@@ -37,7 +37,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Bounded XML Schema subtypes still enforce their declared limits.
 - **Errors.** Preserve the standard error code, phase and location.
   Use `Unsupported` for implementation gaps. It cannot satisfy an expected
-  error in the conformance runner.
+  error in the conformance runner. XQuery [control flow](query-engine.md#xquery-control-flow)
+  supports `switch`, `typeswitch` and `try/catch`. Protected results are buffered
+  so a late failure discards partial output.
 - **Function items.** Named references, direct calls and `function-lookup()`
   share the [signature registry](../src/query/functions/signatures.rs).
   Inline functions capture lexical bindings. Partial application, typed
@@ -111,8 +113,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   to the shorter input.
 - Decimal precision remains bounded by `rust_decimal`. Calendar operations
   use Chrono's date range and default to UTC without an implicit timezone.
-- The linker allows up to 256 libraries. Schema imports, custom annotations,
-  `typeswitch` and XQuery Update remain pending. Native XSLT 3.0 and
+- The linker allows up to 256 libraries. Schema imports, custom annotations
+  and XQuery Update remain pending. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
@@ -130,12 +132,12 @@ two million. These are medians over three runs.
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-27,095 of 31,549 QT3 cases and 27,765 of 33,108 QT4 cases. Indexed and
+27,387 of 31,549 QT3 cases and 28,060 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
-namespace declaration and copy-namespace cases pass. One `fn-base-uri`
-case requires `typeswitch`. Two QT4 namespace expectations remain under
+namespace declaration, copy-namespace and `fn-base-uri` cases pass.
+Two QT4 namespace expectations remain under
 review in the [runner guide](qt-conformance.md#xquery-31-checkpoint).
 
 ### Focused QT3 XQuery results
@@ -232,7 +234,7 @@ categories and suite revisions.
 
 ## Resume development
 
-The latest serial workspace run passed **290 tests with two ignored**.
+The latest serial workspace run passed **298 tests with two ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

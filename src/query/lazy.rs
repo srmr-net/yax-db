@@ -8,6 +8,7 @@ type StepResult<'a> = Result<Item<'a>, Error>;
 
 mod binding;
 mod comparison;
+mod control;
 mod flwor;
 mod order;
 mod window;
@@ -281,7 +282,8 @@ impl Query {
         &'q self,
         context: &DynamicContext<'a>,
     ) -> impl Iterator<Item = Result<Item<'a>, Error>> + 'q + use<'q, 'a> {
-        let prepared = self.prepare(context);
+        let values = Arc::default();
+        let prepared = self.prepare(context, &values);
         let graph = prepared
             .as_ref()
             .ok()
@@ -289,6 +291,7 @@ impl Query {
         let mut pending = Some(prepared);
         let mut stream = None;
         std::iter::from_fn(move || {
+            let _keep_alive = &values;
             if let Some(ctx) = pending.take() {
                 stream = Some(Stream::deferred(
                     ctx.and_then(|ctx| self.stream(&self.expr, &ctx, &mut vec![])),
@@ -316,6 +319,7 @@ impl Query {
         let error = |code, msg| Error::new(&self.source, expr.offset, code, msg);
         let fault = |(c, m)| error(c, m);
         match &expr.kind {
+            Kind::Control(c) => self.control(c, ctx, locals),
             Kind::ExternalDefault(name, default) => match ctx.variables.get(name) {
                 Some(value) => value.open(),
                 None => self.stream(default, ctx, locals),

@@ -89,6 +89,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 
 ### XQuery
 
+- [x] Implement `switch`, `typeswitch` and `try/catch` with scoped error variables.
 - [x] Support direct XML constructors with enclosed expressions.
 - [x] Add computed element, attribute, document, text, comment and processing instruction constructors and run their QT3 sets.
 - [x] Represent namespace nodes in XDM and implement computed namespace constructors.

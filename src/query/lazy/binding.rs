@@ -1,13 +1,24 @@
 //! A binding owns the lexical environment at its definition. Readers have
 //! independent positions and share one producer, including its terminal error.
 use super::*;
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+
+// A lazy initializer belongs to its binding site. A later try expression
+// that first forces it must not intercept its errors. Only relative creation
+// order matters, so independent evaluations may freely interleave.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+pub(super) fn begin_try() -> u64 {
+    EPOCH.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 #[derive(Clone)]
 pub(in crate::query) enum Stored<'a> {
     Items(Arc<Sequence<'a>>),
     Global(Arc<Global<'a>>),
-    Deferred(Arc<Mutex<State<'a>>>),
+    Deferred(Arc<Mutex<State<'a>>>, u64),
 }
 
 // Detect circular dependencies before re-entering a producer's mutex.
@@ -106,7 +117,10 @@ impl<'a> Stored<'a> {
         Self::Items(Arc::new(v))
     }
     pub(in crate::query) fn from_stream(stream: Stream<'a>) -> Self {
-        Self::Deferred(Arc::new(Mutex::new(State::ready(stream))))
+        Self::Deferred(
+            Arc::new(Mutex::new(State::ready(stream))),
+            EPOCH.load(Ordering::Relaxed),
+        )
     }
     pub(in crate::query) fn defer(
         q: &Query,
@@ -124,15 +138,18 @@ impl<'a> Stored<'a> {
         {
             return value.clone();
         }
-        Self::Deferred(Arc::new(Mutex::new(State::Pending(
-            Box::new((q.clone(), e.clone(), ctx.capture(locals))),
-            false,
-        ))))
+        Self::Deferred(
+            Arc::new(Mutex::new(State::Pending(
+                Box::new((q.clone(), e.clone(), ctx.capture(locals))),
+                false,
+            ))),
+            EPOCH.load(Ordering::Relaxed),
+        )
     }
 
     pub(in crate::query) fn for_body(mut self, name: &QName, body: &Expr) -> Self {
         // A shared binding may already have readers outside this scope.
-        if let Self::Deferred(shared) = &mut self
+        if let Self::Deferred(shared, _) = &mut self
             && let Some(state) = Arc::get_mut(shared)
             && let State::Pending(_, linear) = state.get_mut().unwrap()
         {
@@ -142,7 +159,7 @@ impl<'a> Stored<'a> {
     }
 
     pub(in crate::query) fn open(&self) -> Result<Stream<'a>, Error> {
-        let shared = match self {
+        let (shared, epoch) = match self {
             Self::Items(v) => return Ok(Stream::items(v.as_ref().clone())),
             Self::Global(global) => {
                 let _guard = global.enter()?;
@@ -159,7 +176,11 @@ impl<'a> Stored<'a> {
                     source.next()
                 })));
             }
-            Self::Deferred(shared) => shared,
+            Self::Deferred(shared, epoch) => (shared, *epoch),
+        };
+        let origin = move |mut e: Error| {
+            e.binding_epoch = e.binding_epoch.min(epoch);
+            e
         };
         let mut state = shared.lock().unwrap();
         if let State::Pending(plan, linear) = &*state {
@@ -168,11 +189,16 @@ impl<'a> Stored<'a> {
                 q.stream(e, ctx, &mut vec![])
             });
             if *linear {
-                return result;
+                return match result.map_err(origin)? {
+                    Stream::Pull(source) => {
+                        Ok(Stream::pull(source.map(move |v| v.map_err(origin))))
+                    }
+                    other => Ok(other),
+                };
             }
             *state = match result {
                 Ok(s) => State::ready(s),
-                Err(e) => State::Failed(e),
+                Err(e) => State::Failed(origin(e)),
             };
         }
         match &*state {
@@ -215,7 +241,7 @@ impl<'a> Stored<'a> {
                 result => {
                     *source = None;
                     if let Some(Err(e)) = result {
-                        *error = Some(e);
+                        *error = Some(origin(e));
                     }
                     done = true;
                     error.clone().map(Err)
@@ -279,6 +305,10 @@ fn reads(e: &Expr, name: &QName) -> usize {
         Kind::Invoke(f, args) => {
             reads(f, name) + args.iter().flatten().map(repeated).sum::<usize>()
         }
-        Kind::Flwor(..) | Kind::Path(..) | Kind::Direct(_) | Kind::Computed(_) => 2,
+        Kind::Control(_)
+        | Kind::Flwor(..)
+        | Kind::Path(..)
+        | Kind::Direct(_)
+        | Kind::Computed(_) => 2,
     }
 }

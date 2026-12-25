@@ -31,6 +31,17 @@ pub(in crate::query) fn invoke<'a>(
             if let Some(description) = args.get(1) {
                 e.message = strings::string(description).map_err(error)?;
             }
+            if let Some(values) = ctx.evaluation.error_values.upgrade() {
+                let token = Arc::new(());
+                let mut values = values.lock().unwrap();
+                values.retain(|v| v.token.strong_count() != 0);
+                values.push(ErrorValue {
+                    token: Arc::downgrade(&token),
+                    code: args.first_mut().and_then(Vec::pop),
+                    value: args.get_mut(2).map(std::mem::take).unwrap_or_default(),
+                });
+                e.payload = Some(token);
+            }
             return Err(e);
         }
         "apply" | "random-number-generator" => {

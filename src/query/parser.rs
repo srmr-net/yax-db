@@ -3,6 +3,7 @@ use super::{
     *,
 };
 use crate::import::ncname;
+pub(super) mod control;
 pub(super) mod direct;
 
 #[derive(Debug, Clone)]
@@ -41,6 +42,7 @@ pub(super) enum Kind {
     Array(Vec<Expr>, bool),
     // A missing key denotes ?*. Unary lookup uses Context as its input.
     Lookup(Box<Expr>, Option<Box<Expr>>),
+    Control(Arc<control::Control>),
     If {
         condition: Box<Expr>,
         then_branch: Box<Expr>,
@@ -662,6 +664,13 @@ pub(super) fn parse(
         if p.peek() == "declare" && language == Language::XQuery {
             return Err(p.coded(XPST0003, "declaration after query body"));
         }
+        if language == Language::XQuery
+            && p.pos == 1
+            && matches!(p.tokens[0].text, "switch" | "typeswitch")
+            && p.tokens[p.pos..].iter().any(|t| t.text == "case")
+        {
+            return Err(p.coded(XPST0003, "expected parenthesized switch operand"));
+        }
         if p.peek() == ":" {
             return Err(p.coded(XPST0003, "unexpected colon"));
         }
@@ -831,6 +840,15 @@ impl<'a, 'c> Parser<'a, 'c> {
         })
     }
     fn single(&mut self) -> Result<Expr, Error> {
+        if self.language == Language::XQuery
+            && match self.peek() {
+                "switch" | "typeswitch" => self.next_is("("),
+                "try" => self.next_is("{"),
+                _ => false,
+            }
+        {
+            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.control());
+        }
         // IfExpr is an ExprSingle. Only the condition admits an unparenthesized
         // sequence, so a comma after the else branch belongs to the caller.
         if self.peek() != "if" {

@@ -351,6 +351,7 @@ pub(in crate::query) fn component(
     }
     if let Some(kind) = name.strip_prefix("current-") {
         let utc = ctx
+            .evaluation
             .clock
             .get_or_init(|| std::time::SystemTime::now().into());
         let offset =

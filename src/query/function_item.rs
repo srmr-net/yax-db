@@ -31,7 +31,7 @@ enum Binding<'a> {
         timezone: i16,
         base_uri: Option<Arc<str>>,
         resources: Arc<Resources<'a>>,
-        clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
+        evaluation: Arc<Evaluation<'a>>,
     },
     Closure {
         name: Option<QName>,
@@ -42,7 +42,7 @@ enum Binding<'a> {
         timezone: i16,
         base_uri: Option<Arc<str>>,
         resources: Arc<Resources<'a>>,
-        clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
+        evaluation: Arc<Evaluation<'a>>,
         scan_only: bool,
     },
     Coerced {
@@ -154,7 +154,7 @@ impl<'a> FunctionItem<'a> {
             timezone: ctx.implicit_timezone,
             base_uri: ctx.base_uri.clone(),
             resources: ctx.resources.clone(),
-            clock: ctx.clock.clone(),
+            evaluation: ctx.evaluation.clone(),
         })
     }
 
@@ -186,7 +186,7 @@ impl<'a> FunctionItem<'a> {
             timezone: ctx.implicit_timezone,
             base_uri: ctx.base_uri.clone(),
             resources: ctx.resources.clone(),
-            clock: ctx.clock.clone(),
+            evaluation: ctx.evaluation.clone(),
             scan_only: ctx.scan_only,
         })
     }
@@ -339,7 +339,7 @@ impl<'a> FunctionItem<'a> {
                 timezone,
                 base_uri,
                 resources,
-                clock,
+                evaluation,
                 focus,
                 ..
             } if name.uri != XS && lazy::handles(&functions::signatures::key(name)) => {
@@ -349,7 +349,7 @@ impl<'a> FunctionItem<'a> {
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),
                     resources: resources.clone(),
-                    clock: clock.clone(),
+                    evaluation: evaluation.clone(),
                     call_depth: depth,
                     ..DynamicContext::default()
                 };
@@ -395,7 +395,7 @@ impl<'a> FunctionItem<'a> {
                 timezone,
                 base_uri,
                 resources,
-                clock,
+                evaluation,
                 scan_only,
             } => {
                 if depth >= call_limit(name) {
@@ -407,7 +407,7 @@ impl<'a> FunctionItem<'a> {
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),
                     resources: resources.clone(),
-                    clock: clock.clone(),
+                    evaluation: evaluation.clone(),
                     scan_only: *scan_only,
                     call_depth: depth + 1,
                     ..DynamicContext::default()
@@ -470,7 +470,7 @@ impl<'a> FunctionItem<'a> {
                 timezone,
                 base_uri,
                 resources,
-                clock,
+                evaluation,
                 ..
             } => {
                 if name.uri == XS {
@@ -483,7 +483,7 @@ impl<'a> FunctionItem<'a> {
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),
                     resources: resources.clone(),
-                    clock: clock.clone(),
+                    evaluation: evaluation.clone(),
                     call_depth: depth,
                     ..DynamicContext::default()
                 };
@@ -538,7 +538,7 @@ impl<'a> FunctionItem<'a> {
                 timezone,
                 base_uri,
                 resources,
-                clock,
+                evaluation,
                 scan_only,
             } => {
                 if depth >= call_limit(name) {
@@ -550,7 +550,7 @@ impl<'a> FunctionItem<'a> {
                     implicit_timezone: *timezone,
                     base_uri: base_uri.clone(),
                     resources: resources.clone(),
-                    clock: clock.clone(),
+                    evaluation: evaluation.clone(),
                     scan_only: *scan_only,
                     call_depth: depth + 1,
                     ..DynamicContext::default()

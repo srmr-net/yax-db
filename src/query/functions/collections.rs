@@ -191,7 +191,8 @@ pub(super) fn call<'a>(
             if args.first().is_some_and(|v| !v.is_empty()) {
                 key(0)?.string_value().hash(&mut h)
             } else {
-                ctx.clock
+                ctx.evaluation
+                    .clock
                     .get_or_init(|| std::time::SystemTime::now().into())
                     .hash(&mut h)
             }

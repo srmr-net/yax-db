@@ -269,6 +269,9 @@ pub(super) fn call<'a>(
                     }),
             )
         }
+        "id" | "element-with-id" | "idref" if n.root_pre() != 0 => {
+            return Err((FODC0001, "ID lookup requires a document root"));
+        }
         // The untyped store recognizes xml:id but has no IDREF annotations.
         "idref" => return Ok(vec![]),
         "id" | "element-with-id" => {

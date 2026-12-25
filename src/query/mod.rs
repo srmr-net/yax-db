@@ -124,6 +124,7 @@ pub enum ErrorCode {
     FORG0002,
     FORG0010,
     FONS0005,
+    FODC0001,
     FODC0002,
     FODC0004,
     FODC0005,
@@ -204,6 +205,8 @@ impl std::fmt::Display for ErrorCode {
 #[error("{} at {line}:{column}: {message}", self.code_name())]
 pub struct Error {
     pub error_name: Option<QName>,
+    payload: Option<Arc<()>>,
+    binding_epoch: u64,
     pub code: ErrorCode,
     pub phase: ErrorPhase,
     pub line: usize,
@@ -232,6 +235,8 @@ impl Error {
         Self {
             code,
             error_name: None,
+            payload: None,
+            binding_epoch: u64::MAX,
             phase: code.phase(),
             offset,
             line: prefix.bytes().filter(|&b| b == b'\n').count() + 1,
@@ -369,10 +374,23 @@ pub struct DynamicContext<'a> {
     index: Arc<OnceLock<(&'a Document, NameIndex<'a>)>>,
     scan_only: bool,
     implicit_timezone: i16,
-    clock: Arc<OnceLock<chrono::DateTime<chrono::Utc>>>,
+    evaluation: Arc<Evaluation<'a>>,
     call_depth: usize,
 }
 type TextResolver = dyn Fn(&str) -> Result<String, ErrorCode> + Send + Sync;
+// Error is lifetime independent, but fn:error can carry borrowed nodes.
+// Keep payloads in the evaluation and let replayed errors identify them.
+struct ErrorValue<'a> {
+    token: std::sync::Weak<()>,
+    code: Option<Item<'a>>,
+    value: Sequence<'a>,
+}
+type ErrorValues<'a> = std::sync::Mutex<Vec<ErrorValue<'a>>>;
+#[derive(Default)]
+struct Evaluation<'a> {
+    clock: OnceLock<chrono::DateTime<chrono::Utc>>,
+    error_values: std::sync::Weak<ErrorValues<'a>>,
+}
 #[derive(Default, Clone)]
 struct Resources<'a> {
     environment: std::collections::BTreeMap<String, String>,
@@ -554,7 +572,8 @@ impl Query {
         StaticContext::default().compile(Language::XQuery, source)
     }
     pub fn evaluate<'a>(&self, context: &DynamicContext<'a>) -> Result<Sequence<'a>, Error> {
-        let context = self.prepare(context)?;
+        let values = Arc::default();
+        let context = self.prepare(context, &values)?;
         let mut items = self.eval(&self.expr, &context, &mut Vec::new())?;
         if let Some(graph) = context.module.as_ref().and_then(|m| m.links.owner.as_ref()) {
             modules::retain(&mut items, graph);
@@ -578,9 +597,16 @@ impl Query {
 
     // External variables are bound by the host after compilation. Check
     // them before any lazy consumer can short-circuit an unbound reference.
-    fn prepare<'a>(&self, context: &DynamicContext<'a>) -> Result<DynamicContext<'a>, Error> {
+    fn prepare<'a>(
+        &self,
+        context: &DynamicContext<'a>,
+        values: &Arc<ErrorValues<'a>>,
+    ) -> Result<DynamicContext<'a>, Error> {
         let mut base = context.clone();
-        base.clock = Arc::default();
+        base.evaluation = Arc::new(Evaluation {
+            error_values: Arc::downgrade(values),
+            ..Default::default()
+        });
         if self.libraries.is_empty() {
             return self.prepare_unit(&base, modules::Links::default(), false);
         }
@@ -675,6 +701,7 @@ impl Query {
             Kind::Context => return Ok(vec![focus()?.0.clone()]),
             Kind::Variable(_)
             | Kind::ExternalDefault(..)
+            | Kind::Control(_)
             | Kind::If { .. }
             | Kind::Flwor(..)
             | Kind::For(..)

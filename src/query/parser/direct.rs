@@ -52,6 +52,7 @@ pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
                 | ";"
                 | ":="
                 | ":"
+                | "case"
                 | "return"
                 | "then"
                 | "else"

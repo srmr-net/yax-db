@@ -40,8 +40,23 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 27,095 (85.88%) | 749 | 3,644 | 21 | 40 |
-| QT4 | 33,108 | 27,765 (83.86%) | 759 | 4,517 | 21 | 46 |
+| QT3 | 31,549 | 27,387 (86.81%) | 536 | 3,568 | 21 | 37 |
+| QT4 | 33,108 | 28,060 (84.75%) | 545 | 4,439 | 21 | 43 |
+
+The control-flow and document-root changes added 292 passes on QT3
+and 295 on QT4 over the JSON checkpoint. Neither catalog lost a pass.
+The XQuery 3.1 control-flow sets have no mismatches or compilation
+rejections. Counts exclude cases outside the selected language profile.
+
+| Test set | QT3 passes | QT4 passes | Skipped per catalog |
+| --- | ---: | ---: | ---: |
+| `prod-SwitchExpr` | 27 | 30 | 0 |
+| `prod-TypeswitchExpr` | 67 | 67 | 5 |
+| `prod-TryCatchExpr` | 172 | 172 | 1 |
+
+Five typeswitch cases require schema imports. The remaining try/catch
+case uses `validate`. The catalog's copy module now runs its typeswitch,
+exercising the document-root requirement for ID and IDREF lookups.
 
 All 318 in-scope `misc-JsonTestSuite` cases pass in each catalog. QT4 has
 one additional case outside the 3.1 profile. Fixing the decoding error for
@@ -56,10 +71,9 @@ pass (44 and 36 in QT3, 48 and 57 in QT4). The runner now uses the test-set
 filename in the base URI for inline expressions and the query file for
 external expressions. Explicit environment overrides still take priority.
 
-Three cases merit separate attention.
+All 82 in-scope `fn-base-uri` cases now pass in both catalogs, including
+`K2-BaseURIFunc-21`. Two QT4 expectations still need review.
 
-- `K2-BaseURIFunc-21` in both catalogs requires `typeswitch`. The other 81
-  in-scope `fn-base-uri` tests pass.
 - QT4 `default_namespace-025` expects `##any` to match elements across
   namespaces. The 3.1 engine treats the declaration as a literal URI.
 - QT4 `fn-namespace-uri-for-prefix-24` wraps a missing binding in

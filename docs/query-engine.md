@@ -81,6 +81,43 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   union, intersection and difference. A materialized range is limited to
   one million items. Each operator chain allows up to 64 binary operations.
 
+### XQuery control flow
+
+`switch` atomizes the operand and each case key to zero or one value.
+It compares keys in order using the default collation. Two empty operands
+match, as do two NaNs. Consecutive cases can share a return expression.
+
+```xquery
+switch ($status)
+  case "draft" case "pending" return "open"
+  case () return "unknown"
+  default return "closed"
+```
+
+`typeswitch` tests the entire sequence in order without atomizing it.
+The first matching case binds the original sequence for that branch.
+The default branch can also bind a variable.
+
+```xquery
+typeswitch ($input)
+  case $n as xs:integer | xs:decimal return $n + 1
+  case $nodes as element()+ return $nodes/name()
+  default $other return count($other)
+```
+
+`try { $a div $b } catch err:FOAR0001 { () }` handles division by zero.
+Catch clauses accept expanded names, namespace and local wildcards, and
+`|` alternatives. The first matching handler receives `$err:code`,
+`$err:description`, `$err:value`, `$err:line-number` and `$err:column-number`.
+`$err:module` and `$err:additional` currently return empty sequences.
+Static errors, unsupported operations and errors in earlier bindings
+propagate past the handler, even when a lazy binding is first read inside
+the protected expression.
+
+Selected return branches stream. The engine materializes a `typeswitch`
+operand and buffers a protected `try` result so late errors discard all
+partial output. The usual one-million-item materialization limit applies.
+
 ### Named function items
 
 Use `name#arity` to reference a supported built-in or XML Schema constructor.
