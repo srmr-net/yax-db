@@ -457,9 +457,16 @@ check for `OutcomeUnknown` before retrying.
 
 ## Development
 
-To check native XPath 3.1 progress, initialize the QT3 submodule and run
-`cargo test --locked -p qt-runner --test baseline -- --ignored`.
-See [QT conformance](docs/qt-conformance.md) for results and per-case reports.
+To check XPath and XQuery 3.1 against the [tracked baselines](docs/qt-conformance.md#2-run-and-compare),
+run the release tests with both pinned catalogs.
+
+```sh
+git submodule update --init tests/suites/qt3 tests/suites/qt4
+ulimit -s 65536
+cargo test --release --locked -p qt-runner --test baseline -- --include-ignored --test-threads=4
+```
+
+Ordinary workspace tests check the snapshot files without requiring submodules.
 
 Run `cargo bench --bench workloads` to reproduce the [XML workload benchmarks](docs/benchmarks.md).
 

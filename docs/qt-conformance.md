@@ -1,8 +1,8 @@
 # XPath and XQuery conformance testing with QT3 and QT4
 
 The [Rust runner](../tools/qt-runner/src/main.rs) uses the native typed
-evaluator. The first tracked [XPath 3.1 baseline](../tests/baselines/xpath-31.json)
-uses the pinned QT3 catalog. QT4 can also be run with the 3.1 profile.
+evaluator. [Tracked baselines](#2-run-and-compare) cover XPath and XQuery
+3.1 on both pinned catalogs.
 The language and suite choices are independent. Version 4.0 evaluation is
 still planned.
 
@@ -24,8 +24,8 @@ still planned.
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
 now pass in each suite. No passes were lost. Indexed and scan-only outcomes
-and diagnostics matched for every case. The tracked QT3 baseline remains
-unchanged. The subsequent name-test and parser changes added two more
+and diagnostics matched for every case. The subsequent name-test and
+parser changes added two more
 XPath passes per catalog.
 
 These are development measurements. The denominator includes unsupported
@@ -287,31 +287,56 @@ The runner checks for local changes in the selected suite.
 
 ## 2. Run and compare
 
-Run from the repository root. The default profile is `xpath31` on QT3.
+The four indexed baselines were generated from `80cc2ed`. Each file records
+the suite revision, language, ordered case digest and per-case outcomes.
+
+| Pinned suite | XPath 3.1 | XQuery 3.1 |
+| --- | --- | --- |
+| QT3 | [21,635 passes](../tests/baselines/xpath-31.json) | [29,719 passes](../tests/baselines/xquery-31.json) |
+| QT4 | [21,632 passes](../tests/baselines/qt4-xpath-31.json) | [29,822 passes](../tests/baselines/qt4-xquery-31.json) |
+
+Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
+root after initializing both submodules. The larger stack accommodates
+deeply nested catalog expressions. Reduce the test thread count to limit
+concurrent runner processes.
 
 ```sh
-# Regression check against the tracked baseline
-cargo test --locked -p qt-runner --test baseline -- --ignored
+ulimit -s 65536
+cargo test --release --locked -p qt-runner --test baseline -- --include-ignored --test-threads=4
 
-# Compare and retain per-case diagnostics
-cargo run --locked -p qt-runner -- --compare-baseline tests/baselines/xpath-31.json --report target/qt3.json
+# Run only QT3 XQuery, including the scan comparison
+cargo test --release --locked -p qt-runner --test baseline native_xquery31_baseline -- --ignored
 
-# Isolate a case or run the same profile without indexes
-cargo run --locked -p qt-runner -- --set fn-true --case fn-true-1
-cargo run --locked -p qt-runner -- --scan --report target/qt3-scan.json
-
-# Other suite and language choices
-cargo run --locked -p qt-runner -- --suite qt4 --language xpath31
-cargo run --locked -p qt-runner -- --suite qt3 --language xquery31
+# Inspect one case or compare an indexed profile directly
+cargo run --release --locked -p qt-runner -- --set fn-true --case fn-true-1
+cargo run --release --locked -p qt-runner -- --suite qt4 --language xquery31 \
+  --compare-baseline tests/baselines/qt4-xquery-31.json --report target/qt4-xquery.json
 ```
 
-Full discovery runs report existing failures without treating them as
-regressions. A single-case run requires a pass. A set-only run fails on
-explicit failures or panics. Comparisons require the same suite revision,
-profile, index mode and ordered case identifiers. They list new passes and
-exit unsuccessfully on lost passes or new panics. Review changes before
-refreshing the tracked file with
-`cargo run --locked -p qt-runner -- --write-baseline tests/baselines/xpath-31.json`.
+The indexed comparison fails on a lost pass, a new panic or a different
+catalog configuration. New passes cannot offset lost passes. Existing
+non-passing cases can change status without failing the comparison.
+The integration tests then compare scan-only outcomes and diagnostics
+against the indexed run for every case. Reports land in
+`target/qt-regression/`. CI retains them on failure. Ordinary workspace
+tests validate snapshot structure and counts without running the catalogs.
+
+### Refreshing a baseline
+
+First run the comparison and review the changed case IDs. Generate a
+candidate outside the tracked directory and inspect its diff before
+replacing the matching file. For example, to update QT3 XPath, run
+
+```sh
+cargo run --release --locked -p qt-runner -- --suite qt3 --language xpath31 \
+  --write-baseline target/xpath-31.json --report target/qt3-xpath-candidate.json
+git diff --no-index tests/baselines/xpath-31.json target/xpath-31.json
+```
+
+A difference gives `git diff --no-index` exit status 1. After review, copy
+the candidate into place and rerun the checks. When updating a submodule,
+regenerate both language profiles for that catalog together. Keep the full
+reports under `target/` and commit only the compact snapshots.
 
 Each baseline stores one character per case in catalog order within its
 set. The codes are P (pass), F (failure), R (compile rejection), N (out of
@@ -575,9 +600,8 @@ indexed and scan-only reports against the catalog's expected results.
 2. **Improve correctness measurement.** Expand type and
    equality assertions, compound assertions, context documents, namespace
    bindings and external variables.
-3. **Automate regression testing.** Add bounded parallelism, isolated
-   workers, timeouts, baseline comparison, CI checks and indexed versus
-   unindexed differential runs.
+3. **Improve isolation.** Add isolated workers and per-case timeouts
+   to the existing regression checks.
 4. **Expand to 4.0.** Add version-aware function registration and grammar,
    maintain separate XPath and XQuery 4.0 baselines and track specification
    changes against pinned suite revisions.

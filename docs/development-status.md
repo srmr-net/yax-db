@@ -233,17 +233,16 @@ including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
 language is `format-date-011`. QT4 corrects the week number for
 2006-01-30 and passes with the current implementation.
 
-The [tracked QT3 baseline](../tests/baselines/xpath-31.json) still records
-1,318 passes. The checkpoint gained 20,317 with no lost passes. A green
-baseline check alone can miss regressions among those gains. Compare
-per-case reports before and after changes. Review any baseline refresh
-separately. The [runner guide](qt-conformance.md) explains the outcome
-categories and suite revisions.
+The [four regression baselines](qt-conformance.md#2-run-and-compare)
+cover both languages on the pinned QT3 and QT4 revisions at `80cc2ed`.
+The QT3 XPath refresh retained all 1,318 original passes and added 20,317.
+CI checks for lost passes and new panics, then compares each indexed result
+and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
 1. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
-2. Review the full XQuery checkpoint for a tracked baseline.
+2. Add isolated conformance workers and per-case timeouts.
 3. Review the two QT4 namespace expectations and the processing instruction
    ambiguity in `Constr-pi-content-9`.
 4. Investigate bounded replay storage and faster comparisons between large
@@ -272,6 +271,8 @@ cargo fmt --all --check
 cargo clippy --workspace --locked --all-targets -- -D warnings
 
 git submodule update --init tests/suites/qt3 tests/suites/qt4
+ulimit -s 65536
+cargo test --release --locked -p qt-runner --test baseline -- --include-ignored --test-threads=4
 for set in ModuleImport FunctionDecl FunctionCall NamedFunctionRef InlineFunctionExpr \
            ForClause LetClause PositionalVar AllowingEmpty OrderByClause GroupByClause \
            WhereClause CountClause WindowClause FLWORExpr FLWORExpr.static-typing; do

@@ -1,0 +1,31 @@
+name: QT regression
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install ICU development files
+        run: sudo apt-get update && sudo apt-get install -y libicu-dev
+      - name: Compare XPath and XQuery 3.1 with pinned QT3 and QT4 results
+        run: |
+          ulimit -s 65536
+          cargo test --release --locked -p qt-runner --test baseline -- --include-ignored --test-threads=4
+      - name: Retain case reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-regression-reports
+          path: target/qt-regression/*.json

@@ -1,14 +1,118 @@
-use std::{path::Path, process::Command};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(path: &Path) -> Value {
+    let bytes = fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn baseline(suite: &str, language: &str) -> PathBuf {
+    // Keep the original QT3 paths for existing comparison commands.
+    let prefix = if suite == "qt3" { "" } else { "qt4-" };
+    repo().join(format!("tests/baselines/{prefix}{language}-31.json"))
+}
+
+#[test]
+fn snapshots_are_consistent_without_submodules() {
+    for suite in ["qt3", "qt4"] {
+        let mut catalog = None;
+        for language in ["xpath", "xquery"] {
+            let doc = read(&baseline(suite, language));
+            let config = &doc["config"];
+            assert_eq!(config["format"], 1);
+            assert_eq!(config["suite"], suite);
+            assert_eq!(config["profile"], format!("{language}31"));
+            assert_eq!(config["scan"], false);
+            let identity = (
+                config["revision"].as_str().unwrap().to_owned(),
+                config["catalog_order_sha256"].as_str().unwrap().to_owned(),
+            );
+            if let Some(previous) = catalog.replace(identity.clone()) {
+                assert_eq!(previous, identity, "different {suite} catalogs");
+            }
+            let mut counts = BTreeMap::new();
+            for row in doc["sets"].as_object().unwrap().values() {
+                for code in row.as_str().unwrap().bytes() {
+                    let status = match code {
+                        b'P' => "PASS",
+                        b'F' => "FAIL",
+                        b'N' => "NA",
+                        b'R' => "REJECTED",
+                        b'S' => "SKIP",
+                        b'U' => "UNSUPPORTED",
+                        _ => panic!("invalid baseline outcome {}", char::from(code)),
+                    };
+                    *counts.entry(status).or_insert(0usize) += 1;
+                }
+            }
+            assert!(counts.contains_key("PASS"));
+            assert_eq!(
+                doc["counts"],
+                serde_json::json!(counts),
+                "{suite} {language}"
+            );
+        }
+    }
+}
+
+fn compare(suite: &str, language: &str) {
+    let dir = repo().join("target/qt-regression");
+    fs::create_dir_all(&dir).unwrap();
+    let run = |scan: bool| {
+        let mode = if scan { "scan" } else { "indexed" };
+        let path = dir.join(format!("{suite}-{language}31-{mode}.json"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_qt-runner"));
+        cmd.args(["--suite", suite, "--language", &format!("{language}31")])
+            .arg("--report")
+            .arg(&path);
+        if scan {
+            cmd.arg("--scan");
+        } else {
+            cmd.arg("--compare-baseline").arg(baseline(suite, language));
+        }
+        let status = cmd.status().unwrap();
+        assert!(status.success(), "{suite} {language} {mode}: {status}");
+        read(&path)
+    };
+    let indexed = run(false);
+    let scan = run(true);
+    let cases = indexed["cases"].as_object().unwrap();
+    let scanned = scan["cases"].as_object().unwrap();
+    assert_eq!(cases.len(), scanned.len());
+    for (id, outcome) in cases {
+        assert_eq!(Some(outcome), scanned.get(id), "{suite} {language} {id}");
+    }
+}
 
 #[test]
 #[ignore = "requires the pinned QT3 submodule"]
 fn native_xpath31_baseline() {
-    let baseline =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/baselines/xpath-31.json");
-    let status = Command::new(env!("CARGO_BIN_EXE_qt-runner"))
-        .arg("--compare-baseline")
-        .arg(baseline)
-        .status()
-        .unwrap();
-    assert!(status.success());
+    compare("qt3", "xpath");
+}
+
+#[test]
+#[ignore = "requires the pinned QT3 submodule"]
+fn native_xquery31_baseline() {
+    compare("qt3", "xquery");
+}
+
+#[test]
+#[ignore = "requires the pinned QT4 submodule"]
+fn qt4_xpath31_baseline() {
+    compare("qt4", "xpath");
+}
+
+#[test]
+#[ignore = "requires the pinned QT4 submodule"]
+fn qt4_xquery31_baseline() {
+    compare("qt4", "xquery");
 }

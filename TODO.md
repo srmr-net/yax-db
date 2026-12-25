@@ -51,7 +51,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Build a shared lexer, expression parser and AST with language-specific entry points and source diagnostics.
 - [x] Implement namespace and dynamic contexts, variable bindings, focus, atomization and basic conversions.
 - [x] Add expected-result tests and a [QT3 test-set adapter](docs/query-engine.md#verification) with skip reporting.
-- [x] Run both pinned catalogs, [record the native XPath 3.1 baseline](docs/qt-conformance.md#current-state) and compare indexed and scan outcomes.
+- [x] Track [XPath and XQuery 3.1 baselines](docs/qt-conformance.md#2-run-and-compare) for QT3 and QT4 and check indexed and scan-only results in CI.
 - [x] Implement structured native XPath errors, XML Schema constructor functions and QT error-code matching.
 - [x] Implement native calendar and duration arithmetic and comparisons.
 - [x] Evaluate QT XPath `assert` expressions against typed `$result` values, including maps and arrays.
@@ -59,7 +59,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Bind QT environment parameters and check XPath equality expressions and QName permutations.
 - [x] Check serialized strings, regular expressions and serialization errors in the QT runner.
 - [ ] Support schema-dependent QT environments.
-- [ ] Add isolated workers, timeouts and automated CI comparison against the QT3 baseline.
+- [ ] Add isolated workers and per-case timeouts to the QT runner.
 
 ### Native XPath
 
