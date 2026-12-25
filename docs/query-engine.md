@@ -19,7 +19,10 @@ are distinct from [standard errors](qt-conformance.md#5-standard-error-codes).
   sequential `let` bindings, simple `for … return` expressions, quantified `some` and `every` expressions, context
   items and named paths using
   `/`, `//` and `@`. XQuery accepts version declarations for 1.0, 3.0 and 3.1
-  using the same native language subset. Strings support character references.
+  using the same native language subset. XQuery normalizes physical CRLF and CR
+  line endings to LF before decoding character references. An explicit `&#13;`
+  remains a carriage return. Malformed references raise `XPST0003` and numeric
+  references to invalid XML characters raise `XQST0090`.
 - Both languages support nested `if (condition) then expression else expression`.
   The engine parses both branches and evaluates only the selected one.
   For example, `if (exists(@price)) then xs:decimal(@price) else ()`
@@ -415,7 +418,8 @@ raises `XQST0046`. A relative declaration without a static base raises
 
 For `base-uri()`, the bound document URI takes precedence. Constructed trees
 retain the creating query’s base, even when evaluated in another context.
-Nested `xml:base` values apply from root to leaf. An unusable value leaves
+Nested `xml:base` values apply from root to leaf. Malformed percent escapes
+raise `FORG0001`. Other unresolvable values leave
 the base unknown until an absolute URI establishes it again. Detached
 attributes, text, comments, namespace nodes and processing instructions
 have no base URI. Once attached, ordinary child nodes and attributes
@@ -424,6 +428,9 @@ No resource function performs implicit network or filesystem access.
 
 - Register snapshots with `bind_document` and lists of document URIs with
   `bind_collection`. Use an empty collection name for the default.
+  An optional `set_document_resolver` callback handles unbound document URIs.
+  The host controls access. Each evaluation caches successful lookups and
+  errors so `doc-available()` and `doc()` agree and repeated reads share identity.
 - Register UTF-8 text with `bind_text` for `unparsed-text` and `json-doc`.
   For unbound text URIs, `set_text_resolver` accepts a host callback.
   The host controls access and supplies UTF-8 text or a standard error.
@@ -631,6 +638,9 @@ exactly zero items.
 ```
 
 `cast as` atomizes the operand and uses the XML Schema conversion rules.
+Array members are atomized recursively before the singleton check. An empty
+array casts to the empty sequence when the target ends in `?`. Maps and
+ordinary function items raise `FOTY0013` during atomization.
 A target ending in `?` accepts empty input. `castable as` returns false for
 conversion failures and propagates errors raised while evaluating the operand.
 

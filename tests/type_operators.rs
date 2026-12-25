@@ -135,3 +135,38 @@ fn type_errors_are_static_even_in_unselected_branches() {
         XQST0052
     );
 }
+
+#[test]
+fn array_casts_atomize_members_before_checking_cardinality() {
+    for source in [
+        "[] castable as xs:int?",
+        "[[1]] cast as xs:int eq 1",
+        "not([1,2] castable as xs:int)",
+        "not([] castable as xs:int)",
+    ] {
+        for query in [Query::xpath(source), Query::xquery(source)] {
+            assert_eq!(
+                query
+                    .unwrap()
+                    .evaluate_xml(&DynamicContext::default())
+                    .unwrap(),
+                "true",
+                "{source}"
+            );
+        }
+    }
+    for (source, code) in [
+        ("map{} castable as xs:int", FOTY0013),
+        ("error(())", FOER0000),
+        ("error#1(())", FOER0000),
+    ] {
+        assert_eq!(
+            Query::xpath(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}

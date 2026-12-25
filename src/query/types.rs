@@ -227,12 +227,18 @@ pub(super) fn cast<'a>(
     optional: bool,
     ns: &HashMap<String, String>,
 ) -> Result<Sequence<'a>, ErrorCode> {
-    match items.as_slice() {
-        [] if optional => Ok(vec![]),
-        [item] => schema::construct(target, item.atomize()?, ns)
-            .map(|values| values.into_iter().map(Item::Atomic).collect()),
-        _ => Err(XPTY0004),
+    // Array atomization can yield zero, one or many values. Inspect only
+    // the prefix needed to establish singleton cardinality.
+    let mut expanded = lazy::Stream::items(items).expanded();
+    let Some(first) = expanded.next() else {
+        return if optional { Ok(vec![]) } else { Err(XPTY0004) };
+    };
+    let value = first.map_err(|e| e.code)?.atomize()?;
+    if expanded.next().is_some() {
+        return Err(XPTY0004);
     }
+    schema::construct(target, value, ns)
+        .map(|values| values.into_iter().map(Item::Atomic).collect())
 }
 
 impl Operator {

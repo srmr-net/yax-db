@@ -1070,3 +1070,42 @@ fn xml_to_json_handles_deeply_nested_stored_arrays() {
         &[&expected],
     );
 }
+
+#[test]
+fn document_resolution_is_opt_in_and_stable_within_an_evaluation() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let bound = Document::from_xml("<bound/>").unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.bind_document("urn:bound", &bound);
+    let counter = calls.clone();
+    ctx.set_document_resolver(move |uri| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        match uri {
+            "urn:dynamic" => Ok(Document::from_xml("<doc/>").unwrap()),
+            _ => Err(FODC0002),
+        }
+    });
+    check_in(
+        "doc-available('urn:dynamic'), doc('urn:dynamic') is doc('urn:dynamic'),
+        document-uri(doc('urn:dynamic')), base-uri(doc('urn:dynamic')/*),
+        empty(document-uri(doc('urn:dynamic')/*)), name(doc('urn:bound')/*),
+        doc-available('urn:absent'), doc-available('urn:absent')",
+        &ctx,
+        &[
+            "true",
+            "true",
+            "urn:dynamic",
+            "urn:dynamic",
+            "true",
+            "bound",
+            "false",
+            "false",
+        ],
+    );
+    // check_in evaluates once per language, with fresh success and failure caches.
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+}

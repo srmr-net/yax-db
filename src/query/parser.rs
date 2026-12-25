@@ -60,6 +60,11 @@ pub(super) enum Kind {
     Type(types::Operator, Box<Expr>),
     Constructor(String, Box<Expr>),
     Path(Start, Vec<Step>),
+    ComputedStep {
+        input: Box<Expr>,
+        step: Box<Expr>,
+        intermediate: bool,
+    },
     Filter(Box<Expr>, Vec<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Unary(bool, Box<Expr>),
@@ -268,6 +273,16 @@ pub(super) fn parse(
     language: Language,
     target: Option<&str>,
 ) -> Result<(Expr, StaticContext, Externals, Declarations), Error> {
+    if language == Language::XQuery
+        && let Some(offset) = source.find(crate::import::invalid_xml_char)
+    {
+        return Err(Error::new(
+            source,
+            offset,
+            XPST0003,
+            "illegal character in XQuery source",
+        ));
+    }
     let mut p = Parser::new(source, context, language)?;
     if language == Language::XQuery
         && p.peek() == "xquery"
@@ -921,8 +936,8 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn expanded_uri(&self, uri: &str) -> Result<String, Error> {
         let decoded;
         let uri = if self.language == Language::XQuery && uri.contains('&') {
-            decoded = quick_xml::escape::unescape(uri)
-                .map_err(|_| self.coded(XPST0003, "invalid URI reference"))?;
+            decoded = direct::decode_references(uri)
+                .map_err(|code| self.coded(code, "invalid URI reference"))?;
             decoded.as_ref()
         } else {
             uri
@@ -1173,10 +1188,17 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn string_literal(&mut self, s: &str) -> Result<String, Error> {
         let q = &s[..1];
         let mut value = s[1..s.len() - 1].replace(&q.repeat(2), q);
-        if self.language == Language::XQuery && value.contains('&') {
-            value = quick_xml::escape::unescape(&value)
-                .map_err(|_| self.coded(XPST0003, "invalid XQuery character reference"))?
-                .into_owned();
+        if self.language == Language::XQuery {
+            // Normalize physical line endings before expanding references so
+            // an explicit carriage return (&#13;) survives unchanged.
+            if value.contains('\r') {
+                value = value.replace("\r\n", "\n").replace('\r', "\n");
+            }
+            if value.contains('&') {
+                value = direct::decode_references(&value)
+                    .map_err(|code| self.coded(code, "invalid XQuery character reference"))?
+                    .into_owned();
+            }
         }
         self.pos += 1;
         Ok(value)
@@ -2358,7 +2380,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                     offset,
                 };
                 let right = self.postfix()?;
-                return Ok(Kind::Binary("/".into(), Box::new(left), Box::new(right)));
+                return Ok(Kind::ComputedStep {
+                    input: Box::new(left),
+                    step: Box::new(right),
+                    intermediate: matches!(self.peek(), "/" | "//"),
+                });
             }
             let (axis, test) = if self.take("..") {
                 (Parent, Test::Any)

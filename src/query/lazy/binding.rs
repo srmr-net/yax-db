@@ -307,7 +307,10 @@ fn reads(e: &Expr, name: &QName) -> usize {
             v.iter().map(|e| reads(e, name)).sum()
         }
         Kind::Map(v) => v.iter().map(|(k, v)| reads(k, name) + reads(v, name)).sum(),
-        Kind::Binary(op, l, r) if matches!(op.as_str(), "!" | "/") => reads(l, name) + repeated(r),
+        Kind::ComputedStep {
+            input: l, step: r, ..
+        } => reads(l, name) + repeated(r),
+        Kind::Binary(op, l, r) if op == "!" => reads(l, name) + repeated(r),
         Kind::Binary(_, l, r) => reads(l, name) + reads(r, name),
         Kind::If {
             condition,

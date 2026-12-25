@@ -98,6 +98,7 @@ impl ConstructedTree {
 #[derive(Debug, Clone)]
 enum Tree<'a> {
     Borrowed(&'a Document),
+    Resolved(std::sync::Arc<Document>, std::sync::Arc<str>),
     // A function result must outlive the evaluation that created it.
     Generated(std::sync::Arc<Document>, Option<std::sync::Arc<str>>),
 }
@@ -128,6 +129,20 @@ impl<'a> Node<'a> {
             root: 0,
         })
     }
+    pub(super) fn resolved(doc: Document, uri: &str) -> Self {
+        Self {
+            tree: Tree::Resolved(doc.into(), uri.into()),
+            pre: 0,
+            root: 0,
+            stored: false,
+        }
+    }
+    pub(super) fn resolved_uri(&self) -> Option<&str> {
+        match &self.tree {
+            Tree::Resolved(_, uri) => Some(uri),
+            _ => None,
+        }
+    }
     pub(super) fn generated(doc: Document, pre: usize) -> Self {
         Self {
             tree: Tree::Generated(std::sync::Arc::new(doc), None),
@@ -144,6 +159,7 @@ impl<'a> Node<'a> {
     }
     pub(super) fn base(&self) -> Option<&str> {
         match &self.tree {
+            Tree::Resolved(_, uri) => Some(uri),
             Tree::Generated(_, base) => base.as_deref(),
             _ => None,
         }
@@ -174,13 +190,13 @@ impl<'a> Node<'a> {
     pub(super) fn borrowed(&self) -> Option<&'a Document> {
         match self.tree {
             Tree::Borrowed(doc) => Some(doc),
-            Tree::Generated(..) => None,
+            Tree::Generated(..) | Tree::Resolved(..) => None,
         }
     }
     pub(super) fn document(&self) -> &Document {
         match &self.tree {
             Tree::Borrowed(doc) => doc,
-            Tree::Generated(doc, _) => doc,
+            Tree::Generated(doc, _) | Tree::Resolved(doc, _) => doc,
         }
     }
     pub(super) fn at(&self, pre: usize) -> Self {

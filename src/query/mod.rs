@@ -445,6 +445,7 @@ pub struct DynamicContext<'a> {
     evaluation: Arc<Evaluation<'a>>,
     call_depth: usize,
 }
+type DocumentResolver = dyn Fn(&str) -> Result<Document, ErrorCode> + Send + Sync;
 type TextResolver = dyn Fn(&str) -> Result<String, ErrorCode> + Send + Sync;
 // Error is lifetime independent, but fn:error can carry borrowed nodes.
 // Keep payloads in the evaluation and let replayed errors identify them.
@@ -456,6 +457,7 @@ struct ErrorValue<'a> {
 type ErrorValues<'a> = std::sync::Mutex<Vec<ErrorValue<'a>>>;
 #[derive(Default)]
 struct Evaluation<'a> {
+    resolved_documents: std::sync::Mutex<HashMap<String, Result<Node<'a>, ErrorCode>>>,
     clock: OnceLock<chrono::DateTime<chrono::Utc>>,
     error_values: std::sync::Weak<ErrorValues<'a>>,
 }
@@ -473,6 +475,7 @@ struct Resources<'a> {
     stylesheets: HashMap<String, Stylesheet>,
     documents: HashMap<String, &'a Document>,
     texts: HashMap<String, String>,
+    document_resolver: Option<Arc<DocumentResolver>>,
     text_resolver: Option<Arc<TextResolver>>,
     parameter_resolver: Option<Arc<TextResolver>>,
     entity_resolver: Option<Arc<TextResolver>>,
@@ -551,6 +554,14 @@ impl<'a> DynamicContext<'a> {
         Arc::make_mut(&mut self.resources)
             .documents
             .insert(uri.into(), doc);
+    }
+    /// Resolve unbound doc() and doc-available() URIs. The host controls access.
+    /// Results are cached for the evaluation to preserve document identity.
+    pub fn set_document_resolver(
+        &mut self,
+        resolver: impl Fn(&str) -> Result<Document, ErrorCode> + Send + Sync + 'static,
+    ) {
+        Arc::make_mut(&mut self.resources).document_resolver = Some(Arc::new(resolver));
     }
     /// Expose UTF-8 text to unparsed-text() and json-doc(). No implicit I/O occurs.
     pub fn bind_text(&mut self, uri: impl Into<String>, text: impl Into<String>) {
@@ -995,6 +1006,36 @@ impl Query {
                 let items = self.eval(e, ctx, locals)?;
                 return operators::unary(*negative, items).map_err(|(code, msg)| error(code, msg));
             }
+            Kind::ComputedStep {
+                input,
+                step,
+                intermediate,
+            } => {
+                let a = self.eval(input, ctx, locals)?;
+                if a.iter().any(|v| !matches!(v, Item::Node(_))) {
+                    return Err(error(XPTY0019, "path requires nodes"));
+                }
+                // The step sees the original focus positions, including duplicates.
+                // Only node results are sorted and deduplicated below.
+
+                let mut nested = ctx.clone();
+                let size = a.len();
+                let mut out = vec![];
+                for (i, item) in a.into_iter().enumerate() {
+                    nested.focus = Some((item, i + 1, size));
+                    out.extend(self.eval(step, &nested, locals)?);
+                }
+                if *intermediate && out.iter().any(|v| !matches!(v, Item::Node(_))) {
+                    return Err(error(XPTY0019, "intermediate path step requires nodes"));
+                }
+                if out.iter().any(|v| matches!(v, Item::Node(_))) {
+                    if !out.iter().all(|v| matches!(v, Item::Node(_))) {
+                        return Err(error(XPTY0018, "mixed node and non-node path results"));
+                    }
+                    axes::normalize(&mut out)
+                }
+                return Ok(out);
+            }
             Kind::Binary(op, left, right) => {
                 if matches!(op.as_str(), "to" | "!") {
                     return self.stream(expr, ctx, locals)?.materialize(self, expr);
@@ -1032,28 +1073,6 @@ impl Query {
                     return Ok(value);
                 }
                 let a = self.eval(left, ctx, locals)?;
-                if op == "/" {
-                    if a.iter().any(|v| !matches!(v, Item::Node(_))) {
-                        return Err(error(XPTY0019, "path requires nodes"));
-                    }
-                    // The step sees the original focus positions, including duplicates.
-                    // Only node results are sorted and deduplicated below.
-
-                    let mut nested = ctx.clone();
-                    let size = a.len();
-                    let mut out = vec![];
-                    for (i, item) in a.into_iter().enumerate() {
-                        nested.focus = Some((item, i + 1, size));
-                        out.extend(self.eval(right, &nested, locals)?);
-                    }
-                    if out.iter().any(|v| matches!(v, Item::Node(_))) {
-                        if !out.iter().all(|v| matches!(v, Item::Node(_))) {
-                            return Err(error(XPTY0018, "mixed node and non-node path results"));
-                        }
-                        axes::normalize(&mut out)
-                    }
-                    return Ok(out);
-                }
                 if matches!(op.as_str(), "and" | "or") {
                     let first = effective_boolean(&a)
                         .ok_or_else(|| error(FORG0006, "invalid boolean operand"))?;

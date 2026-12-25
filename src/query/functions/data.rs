@@ -84,11 +84,22 @@ pub(super) fn call<'a>(
         })
     };
     let doc = |u: &str| {
-        r.documents
-            .get(u)
-            .and_then(|d| Node::stored(d, 0))
+        if let Some(node) = r.documents.get(u).and_then(|d| Node::stored(d, 0)) {
+            return Ok(Item::Node(node));
+        }
+        let resolver = r
+            .document_resolver
+            .as_ref()
+            .ok_or((FODC0002, "document not bound"))?;
+        ctx.evaluation
+            .resolved_documents
+            .lock()
+            .unwrap()
+            .entry(u.to_owned())
+            .or_insert_with(|| resolver(u).map(|doc| Node::resolved(doc, u)))
+            .clone()
             .map(Item::Node)
-            .ok_or((FODC0002, "document not bound"))
+            .map_err(|code| (code, "cannot resolve document"))
     };
     match name {
         "load-xquery-module" => {

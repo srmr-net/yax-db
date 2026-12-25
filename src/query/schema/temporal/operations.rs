@@ -159,7 +159,9 @@ impl<'a> Calendar<'a> {
             if name == "time" {
                 return Err(XPTY0004);
             }
-            let months = Months::new(amount.abs().to_u32().ok_or(FODT0001)?);
+            // Distinguish an unrepresentable duration from a representable
+            // month count that would shift the date outside the calendar.
+            let months = Months::new(amount.abs().to_u32().ok_or(FODT0002)?);
             self.day = if amount.is_sign_negative() {
                 self.day.checked_sub_months(months)
             } else {

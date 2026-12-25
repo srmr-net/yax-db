@@ -295,18 +295,8 @@ impl<'a> Reader<'a, '_> {
             if quote.is_some() {
                 literal = literal.replace(['\n', '\t'], " ");
             }
-            let decoded = quick_xml::escape::unescape(&literal).map_err(|err| match err {
-                quick_xml::escape::EscapeError::InvalidCharRef(_) => Error::new(
-                    self.source,
-                    self.pos,
-                    XQST0090,
-                    "illegal character reference",
-                ),
-                _ => self.err("invalid XML reference"),
-            })?;
-            valid_chars(&decoded).map_err(|_| {
-                Error::new(self.source, self.pos, XQST0090, "illegal XML character")
-            })?;
+            let decoded = decode_references(&literal)
+                .map_err(|code| Error::new(self.source, self.pos, code, "invalid XML reference"))?;
             text.push_str(&decoded);
             self.pos += raw.len();
         }
@@ -316,6 +306,19 @@ impl<'a> Reader<'a, '_> {
         Ok(parts)
     }
 }
+pub(super) fn decode_references(s: &str) -> Result<std::borrow::Cow<'_, str>, ErrorCode> {
+    use quick_xml::escape::{EscapeError::InvalidCharRef, ParseCharRefError::*};
+    let decoded = quick_xml::escape::unescape(s).map_err(|err| match err {
+        InvalidCharRef(IllegalCharacter(_) | InvalidCodepoint(_)) => XQST0090,
+        InvalidCharRef(InvalidNumber(e)) if *e.kind() == std::num::IntErrorKind::PosOverflow => {
+            XQST0090
+        }
+        _ => XPST0003,
+    })?;
+    valid_chars(&decoded).map_err(|_| XQST0090)?;
+    Ok(decoded)
+}
+
 fn normalize(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }

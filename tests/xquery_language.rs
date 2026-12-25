@@ -400,3 +400,103 @@ fn qt4_operations_in_standard_31_syntax() {
         assert_eq!(err.code, expected, "{source}");
     }
 }
+
+#[test]
+fn physical_line_endings_are_normalized_before_character_references() {
+    assert_eq!(
+        run("string-to-codepoints('a\r\nb\rc&#13;&#xA;')"),
+        "97 10 98 10 99 13 10"
+    );
+    assert_eq!(
+        run("string-to-codepoints('&#x10000;&#x10FFFF;')"),
+        "65536 1114111"
+    );
+    for reference in [
+        "&#0;",
+        "&#x1F;",
+        "&#xD800;",
+        "&#xFFFE;",
+        "&#65535;",
+        "&#x110000;",
+        "&#999999999999999;",
+    ] {
+        for source in [format!("'{reference}'"), format!("<e>{reference}</e>")] {
+            assert_eq!(
+                Query::xquery(&source).unwrap_err().code,
+                XQST0090,
+                "{source}"
+            );
+        }
+    }
+    for source in ["'&#xZZ;'", "'&unknown;'", "'&#-1;'"] {
+        assert_eq!(
+            Query::xquery(source).unwrap_err().code,
+            XPST0003,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn language_inheritance_stops_at_the_visible_root() {
+    assert_eq!(
+        run(
+            r#"let $e := <e xml:lang="fr-CA"><a x="1"/><b xml:lang="en"/></e>
+        return (lang("fr",attribute xml:lang {"fr"}),lang("fr",$e/a/@x),lang("fr",$e/b))"#
+        ),
+        "false true false"
+    );
+}
+
+#[test]
+fn intermediate_path_steps_and_final_steps_report_distinct_errors() {
+    for (suffix, code) in [("", XPTY0018), ("/a", XPTY0019), ("//a", XPTY0019)] {
+        let source = format!("<r><a/><a/></r>/a/(if (position() eq 1) then 1 else .){suffix}");
+        assert_eq!(
+            Query::xquery(&source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn general_comparison_resolves_untyped_qnames_in_static_context() {
+    assert_eq!(
+        run(
+            r#"declare namespace a = "urn:t"; declare namespace b = "urn:t";
+      let $x := xs:untypedAtomic("a:n"), $y := xs:QName("b:n") return ($x = $y, $y = $x, $x != $y)"#
+        ),
+        "true true false"
+    );
+    assert_eq!(
+        run("try {xs:QName('fn:f') = xs:untypedAtomic('missing:f')} catch err:FONS0004 {true()}"),
+        "true"
+    );
+}
+
+#[test]
+fn invalid_xml_base_percent_escape_is_a_lexical_error() {
+    assert_eq!(
+        run(r#"try {base-uri(<e xml:base="%gg"/>)} catch err:FORG0001 {true()}"#),
+        "true"
+    );
+    assert_eq!(
+        run(r#"base-uri(<e xml:base="https://example.org/a%20b"/>)"#),
+        "https://example.org/a%20b"
+    );
+}
+
+#[test]
+fn invalid_source_characters_and_expanded_name_references_are_distinct() {
+    for source in ["'\0'", "(: \u{FFFF} :) 1", "'\u{FFFE}'"] {
+        assert_eq!(Query::xquery(source).unwrap_err().code, XPST0003);
+    }
+    assert_eq!(
+        Query::xquery("Q{urn:&#xD800;}n").unwrap_err().code,
+        XQST0090
+    );
+}

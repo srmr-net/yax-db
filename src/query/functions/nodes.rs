@@ -171,17 +171,20 @@ pub(super) fn call<'a>(
         "nilled" if matches!(n.kind(), NodeKind::Element(_)) => Boolean(false),
         "nilled" => return Ok(vec![]),
         "document-uri" => {
-            let Some(uri) = ctx
-                .resources
-                .documents
-                .iter()
-                .filter(|(_, doc)| p == 0 && std::ptr::eq(**doc, d))
-                .map(|(u, _)| u)
-                .min()
-            else {
+            if p != 0 {
+                return Ok(vec![]);
+            }
+            let Some(uri) = n.resolved_uri().or_else(|| {
+                ctx.resources
+                    .documents
+                    .iter()
+                    .filter(|(_, doc)| std::ptr::eq(**doc, d))
+                    .map(|(u, _)| u.as_str())
+                    .min()
+            }) else {
                 return Ok(vec![]);
             };
-            text_type("anyURI", uri.clone())
+            text_type("anyURI", uri.to_owned())
         }
         // A detached leaf has no parent from which to inherit a base URI.
         // The owner of a computed attribute is only a storage detail.
@@ -213,8 +216,15 @@ pub(super) fn call<'a>(
                 .into_iter()
                 .rev()
             {
-                // An unusable xml:base leaves the property unknown. An
-                // absolute declaration further down can still establish it.
+                // A malformed percent escape is a lexical error, independent
+                // of whether a relative URI has a usable base.
+                if uri.match_indices('%').any(|(i, _)| {
+                    !uri.as_bytes()
+                        .get(i + 1..i + 3)
+                        .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+                }) {
+                    return Err((FORG0001, "invalid percent escape in xml:base"));
+                }
                 base = resolve_uri(uri, base.as_deref()).ok();
             }
             let Some(base) = base else { return Ok(vec![]) };
@@ -259,6 +269,7 @@ pub(super) fn call<'a>(
             let lang = strings::string(&input)?.to_ascii_lowercase();
             Boolean(
                 ancestors(d, p)
+                    .take_while(|&i| i >= n.root_pre())
                     .find_map(|i| attribute(d, i, "lang"))
                     .is_some_and(|actual| {
                         let actual = actual.to_ascii_lowercase();

@@ -107,6 +107,12 @@ impl Set<'_> {
             let bytes = fs::read(file).map_err(|_| FOUT1170)?;
             String::from_utf8(bytes).map_err(|_| FOUT1200)
         };
+        let document_text = local_text.clone();
+        ctx.set_document_resolver(move |uri| {
+            use yax_db::query::ErrorCode::FODC0002;
+            let xml = document_text(uri).map_err(|_| FODC0002)?;
+            Document::from_xml(&xml).map_err(|_| FODC0002)
+        });
         ctx.set_text_resolver(local_text.clone());
         ctx.set_xml_entity_resolver(local_text);
         let mut context_select = None;

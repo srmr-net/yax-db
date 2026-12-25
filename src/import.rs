@@ -40,8 +40,12 @@ use ImportError::Invalid;
 pub(crate) const MAX_DEPTH: usize = 1024;
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
+pub(crate) fn invalid_xml_char(c: char) -> bool {
+    matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}')
+}
+
 pub(crate) fn valid_chars(s: &str) -> Result<(), ImportError> {
-    if s.contains(|c| matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}')) {
+    if s.contains(invalid_xml_char) {
         return Err(Invalid("illegal XML 1.0 character"));
     }
     Ok(())

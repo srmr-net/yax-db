@@ -263,13 +263,9 @@ pub(in crate::query) fn callable(f: &FunctionItem<'_>) -> Signature {
 }
 pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
-        "error" => (n <= 3, |n| {
+        "error" => (n <= 3, |_| {
             (
-                vec![
-                    atomic("QName", if n == 1 { One } else { Optional }),
-                    string(),
-                    any(),
-                ],
+                vec![atomic("QName", Optional), string(), any()],
                 atomic("error", One),
             )
         }),

@@ -48,7 +48,27 @@ impl Query {
         }
         let fault = |(c, m)| Error::new(&self.source, offset, c, m);
         let compare = |a: &Atomic, b: &Atomic| {
-            operators::compare(op, a.clone(), b.clone(), true, tz, &self.collation).map_err(fault)
+            // A QName cast uses the static bindings of the comparison site.
+            let operand = |value: &Atomic, other: &Atomic| {
+                if matches!(value, Atomic::UntypedAtomic(_))
+                    && matches!(other.primitive(), Atomic::QName(_))
+                {
+                    return schema::construct("QName", value.clone(), &self.namespaces)
+                        .map_err(|code| fault((code, "invalid QName comparison operand")))?
+                        .pop()
+                        .ok_or_else(|| fault(operators::TYPE));
+                }
+                Ok(value.clone())
+            };
+            operators::compare(
+                op,
+                operand(a, b)?,
+                operand(b, a)?,
+                true,
+                tz,
+                &self.collation,
+            )
+            .map_err(fault)
         };
         let atom = |v: StepResult<'a>| operators::atomize(&v?).map_err(fault);
         let mut xs = left.expanded();

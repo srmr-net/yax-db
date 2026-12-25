@@ -123,9 +123,9 @@ pub(super) fn matches(
     ignore: bool,
     normalize_space: bool,
 ) -> Check<bool> {
-    // Ignore catalog padding around a single document or element. Keep
-    // fragment whitespace intact, including standalone text nodes.
-    let expected = if matches!(items,[Item::Node(n)] if matches!(n.kind(),NodeKind::Document | NodeKind::Element(_)))
+    // Only trim catalog padding around element/document sequences.
+    // Whitespace between elements or in a text result remains significant.
+    let expected = if !items.is_empty() && items.iter().all(|item| matches!(item,Item::Node(n) if matches!(n.kind(),NodeKind::Document | NodeKind::Element(_))))
         && expected.trim_start().starts_with('<')
         && expected.trim_end().ends_with('>')
     {
@@ -181,6 +181,12 @@ mod tests {
             .unwrap();
         assert!(matches(&items, "\n<out> a </out>\n", false, false).unwrap());
         assert!(!matches(&items, "<out>a</out>", false, false).unwrap());
+        let siblings = Query::xquery("<a/>,<b/>")
+            .unwrap()
+            .evaluate(&DynamicContext::default())
+            .unwrap();
+        assert!(matches(&siblings, " <a/><b/>\n ", false, false).unwrap());
+        assert!(!matches(&siblings, "<a/> <b/>", false, false).unwrap());
         let text = vec![Item::Atomic(Atomic::String(" a ".into()))];
         assert!(!matches(&text, "a", false, false).unwrap());
     }

@@ -83,6 +83,10 @@ fn invalid_temporal_operations_have_standard_errors() {
             FOAR0001,
         ),
         ("xs:dayTimeDuration('PT1S') div 0", FODT0002),
+        (
+            "xs:dateTime('2008-05-12T12:59:00') + xs:yearMonthDuration('P4026720960Y')",
+            FODT0002,
+        ),
         ("xs:dayTimeDuration('PT1S') * xs:double('NaN')", FOCA0005),
         ("xs:dayTimeDuration('PT1S') * xs:double('INF')", FODT0002),
         (

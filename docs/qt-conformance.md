@@ -14,12 +14,12 @@ still planned.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,633 | 21,630 |
+| Passed | 21,635 | 21,632 |
 | Compilation rejected | 4 | 7 |
 | Unverified or skipped | 825 | 1,572 |
 | Unsupported during evaluation | 15 | 14 |
-| Explicit mismatches | 3 | 9 |
-| Passes / in scope | 96.23% | 93.10% |
+| Explicit mismatches | 1 | 7 |
+| Passes / in scope | 96.24% | 93.11% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -40,8 +40,16 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 29,703 (94.15%) | 6 | 1,802 | 22 | 16 |
-| QT4 | 33,108 | 29,804 (90.02%) | 0 | 3,257 | 21 | 26 |
+| QT3 | 31,549 | 29,719 (94.20%) | 6 | 1,801 | 22 | 1 |
+| QT4 | 33,108 | 29,822 (90.07%) | 0 | 3,256 | 21 | 9 |
+
+Character handling, shared evaluation fixes and suite-local XML resolution
+added 16 QT3 and 18 QT4 XQuery passes. Each XPath catalog gained two passes.
+No previous passes were lost. The sole explicit QT3 mismatch in both
+languages is `format-date-011`, corrected in QT4. The remaining QT4
+XQuery mismatches cover four cases using 4.0 syntax, two namespace
+expectations, regular expression captures, predicate evaluation and
+processing instruction tokenization.
 
 Environment parameters, expression assertions and more precise static errors
 added 652 QT3 and 603 QT4 XQuery passes. XPath gained 508 and
@@ -104,7 +112,7 @@ accepts the `liberal` option and enables no nonstandard syntax.
 Date and time formatting gained 17 QT3 and 14 QT4 XQuery passes.
 Eight previously skipped `olson-timezone` cases also pass in each XPath
 catalog. The runner ignores surrounding XML whitespace in expectations
-for single elements while retaining whitespace inside the element.
+for element sequences while retaining whitespace inside and between elements.
 The only remaining formatting mismatch is QT3 `format-date-011`, whose
 week-of-month expectation was corrected in QT4.
 
@@ -327,8 +335,10 @@ literal entity text in string expectations. The default base
 is a virtual URI under `https://suite.invalid/` for the test set directory.
 A catalog base URI overrides it and `UNDEFINED` clears it. An explicit text
 binding takes precedence over suite files. The runner checks canonical file
-paths against the suite root and never fetches external URIs. It explicitly
-enables the same restricted suite files for XML general entities.
+paths against the suite root and never fetches external URIs. The same
+suite-local resolver supplies unbound XML documents to `doc()` and
+`doc-available()` and provides XML general entities. Explicitly bound
+documents take precedence.
 
 The [XML assertion checker](../tools/qt-runner/src/assertions/xml.rs)
 compares inline and file-backed expected fragments against the serialized
