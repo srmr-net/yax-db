@@ -646,6 +646,7 @@ pub(super) fn parse(
             && (p.next_is("context")
                 || p.next_is("variable")
                 || p.next_is("function")
+                || p.next_is("updating")
                 || p.next_is("option")
                 || p.next_is("%"))
         {
@@ -1693,7 +1694,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut visibility = None;
         let mut category = None;
         let mut duplicate = false;
-        while self.take("%") {
+        // XQUF compatibility syntax allows bare "updating" anywhere in
+        // a declaration's annotation list. Inline functions and tests need %.
+        while self.take("%") || (site == AnnotationSite::Declaration && self.peek() == "updating") {
             let name = self.name(XQ)?;
             if name.uri == XQ && matches!(name.local.as_str(), "private" | "public") {
                 duplicate |= visibility.replace(name.local == "private").is_some();

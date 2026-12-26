@@ -475,9 +475,64 @@ fn updating_functions_in_transforms_and_imports() {
 }
 
 #[test]
+fn legacy_updating_declarations_share_annotation_and_linking_rules() {
+    use yax_db::query::{Language, StaticContext};
+    let mut sc = StaticContext::default();
+    sc.register_module(
+        "urn:legacy",
+        "urn:legacy-lib",
+        r#"
+        module namespace e="urn:legacy";
+        declare updating %public function e:run($n) { e:change($n) };
+        declare %private updating function e:change($n) { rename node $n as 'changed' };
+    "#,
+    )
+    .unwrap();
+    let import = "import module namespace e='urn:legacy';";
+    let query = sc
+        .compile(Language::XQuery, &format!("{import} e:run(/r)"))
+        .unwrap();
+    assert_eq!(query.expression_class(), ExpressionClass::Updating);
+    let d = doc();
+    let ctx = DynamicContext::default();
+    let result = query.plan_updates(&d, &ctx).unwrap().apply().unwrap();
+    assert_eq!(result.query("name(/*)").unwrap(), ["changed"]);
+    assert_eq!(
+        sc.compile(Language::XQuery, &format!("{import} e:change(/r)"))
+            .unwrap_err()
+            .code,
+        XPST0017
+    );
+    let source = "declare updating function local:noop() { () }; local:noop#0 instance of %updating function(*)";
+    assert_eq!(transformed(source).unwrap(), "true");
+}
+
+#[test]
 fn updating_function_static_errors() {
     for (source, expected) in [
         ("declare %updating variable $x := (); 1", XUST0032),
+        ("declare updating variable $x := (); 1", XUST0032),
+        (
+            "declare updating updating function local:f(){()}; 1",
+            XUST0033,
+        ),
+        (
+            "declare updating %simple function local:f(){()}; 1",
+            XUST0033,
+        ),
+        (
+            "declare %updating updating function local:f(){()}; 1",
+            XUST0033,
+        ),
+        (
+            "declare updating function local:f() as xs:string {()}; 1",
+            XUST0028,
+        ),
+        ("declare updating function local:f(){42}; 1", XUST0002),
+        (
+            "declare updating function local:f(){()}; count(local:f())",
+            XUST0001,
+        ),
         (
             "declare %updating %updating function local:f(){()}; 1",
             XUST0033,

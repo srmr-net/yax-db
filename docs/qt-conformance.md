@@ -12,14 +12,19 @@ The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
 XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 1,241 passed (82.29%), 41 failed assertions or returned unexpected
-errors, 22 were rejected at compilation, one was unsupported during evaluation
-and 203 were skipped. Adding `transform with` gained 186 passes over the
+in scope, 1,267 passed (84.02%), 24 failed assertions or returned unexpected
+errors, 10 were rejected at compilation, one was unsupported during evaluation
+and 206 were skipped. Adding `transform with` gained 186 passes over the
 initial baseline of 998, including all 102 previously failing or rejected
 cases in the 105-case `upd-TransformWith` set.
 
-Each case starts from fresh fixtures. The catalog flag `update="true"`
-enables updates. The compiled expression class determines execution.
+All 31 `upd-FunctionDeclaration` cases pass. Legacy declarations and
+dispatch by linked expression class added 26 passes. Three unflagged
+updates targeting constructed nodes now skip for lack of a mutable source.
+
+Each case starts from fresh fixtures. Within the update profile the
+compiled expression class determines execution, including when a converted
+case omits `update="true"` on a call to an updating function.
 Simple and vacuous steps evaluate normally. Intermediate values are
 discarded after evaluation, and errors propagate to the case assertions.
 The final step supplies the result. After each successful updating step,

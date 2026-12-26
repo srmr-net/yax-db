@@ -119,7 +119,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Classify typed update expressions and plan snapshot-bound pending updates with conflict checks.
 - [x] Parse and plan insert, delete, rename, replace and replace-value expressions.
 - [x] Evaluate copy-modify-return expressions on private XDM trees.
-- [x] Link and evaluate named `declare %updating function` calls.
+- [x] Link and evaluate named `declare %updating function` and legacy `declare updating function` calls.
 - [x] Support updating inline functions, function tests and dynamic updating invocation.
 - [x] Apply ordered pending updates, validate final trees, fix namespaces and assign stable IDs.
 - [x] Publish XQuery updates through the atomic writer with generation checks and crash recovery.

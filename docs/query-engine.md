@@ -259,6 +259,12 @@ modify local:retitle($b, "XML")
 return $b
 ```
 
+The legacy declaration `declare updating function local:retitle(...)`
+has the same category as `declare %updating function`. The keyword can
+appear before or after visibility annotations, as in
+`declare %private updating function`. Use only one category per declaration.
+Inline functions and function tests still use the annotation syntax.
+
 Direct calls also work in library modules and top-level update plans.
 Use `Query::plan_updates` for the latter. The strict update mode requires
 an updating or vacuous body, such as `()`, and prohibits a declared return

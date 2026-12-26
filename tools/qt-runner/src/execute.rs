@@ -364,10 +364,10 @@ impl Set<'_> {
                 Ok(q) => q,
                 Err(e) => return handle(e, "REJECTED"),
             };
-            // XQUTS marks update-enabled stages, including simple transforms
-            // and readbacks. Only updating expressions produce pending updates.
-            if step.get("update") != "true" || query.expression_class() != ExpressionClass::Updating
-            {
+            // Converted XQUTS steps can omit the update flag on an updating
+            // call or include it on a simple readback. Trust the linked class
+            // only within the dedicated update profile.
+            if !self.updates || query.expression_class() != ExpressionClass::Updating {
                 let items = match query.evaluate(&ctx) {
                     Ok(v) => v,
                     Err(e) => return handle(e, "FAIL"),
@@ -746,6 +746,9 @@ mod tests {
         let xml = r#"<?xml version="1.0" encoding="ISO-8859-1"?><r><x/></r>"#;
         fs::write(root.join("doc.xml"), xml).unwrap();
         let env = r#"<dependency type="spec" value="XQUF10+"/><dependency type="feature" value="XQUpdate"/><environment><source role="$doc" mutable="true" file="doc.xml"/></environment>"#;
+        let noop = r#"<test>declare updating function local:noop() { () }; local:noop()</test>
+            <result><assert-empty/></result>"#;
+        run_case(&root, &format!("{env}{noop}"), true).unwrap();
         let steps = r#"<test update="true">rename node $doc/r/x as 'a'</test>
             <test update="true">.</test>
             <test update="true">copy $c := $doc modify delete node $c/r/a return $c</test>

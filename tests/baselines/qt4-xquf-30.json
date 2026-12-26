@@ -1,5 +1,5 @@
 {
-  "base_commit": "b4ce85b085707b2067c6b77b7105c681015688c5",
+  "base_commit": "35c88767ddd506d4d87263bb8226f4610ee42c79",
   "config": {
     "catalog_order_sha256": "a9e39c66159f692d74c0c111b791a81da5e7130b5ac13a5c354f3f0091b269bc",
     "format": 1,
@@ -9,15 +9,15 @@
     "suite": "qt4"
   },
   "counts": {
-    "FAIL": 41,
+    "FAIL": 24,
     "NA": 2,
-    "PASS": 1241,
-    "REJECTED": 22,
-    "SKIP": 203,
+    "PASS": 1267,
+    "REJECTED": 10,
+    "SKIP": 206,
     "UNSUPPORTED": 1
   },
   "reasons": {
-    "REJECTED: unexpected trailing input": 15,
+    "REJECTED: unexpected trailing input": 3,
     "REJECTED: unknown function or arity": 6,
     "REJECTED: update in a simple expression": 1,
     "SKIP: dependency feature schemaValidation": 67,
@@ -30,7 +30,7 @@
     "SKIP: unverified assert: XPST0003 at 1:22: reserved function name": 1,
     "SKIP: unverified assert: XPST0003 at 1:30: expected )": 1,
     "SKIP: unverified error code": 11,
-    "SKIP: update without mutable source": 58,
+    "SKIP: update without mutable source": 61,
     "UNSUPPORTED: function call nesting limit exceeded": 1
   },
   "sets": {
@@ -44,7 +44,7 @@
     "upd-FLWORExpression": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-FullAxis": "PPPPPPPPPPPPPP",
     "upd-FunctionCall": "PPPPPP",
-    "upd-FunctionDeclaration": "RPRFFRPRPRPFPFFFRPFFRRRRFFFFRFF",
+    "upd-FunctionDeclaration": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-InsertExpressions": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSPPPPPSSSSSSSSPPPPPPPPPFPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPFPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-MinOther": "P",
     "upd-NSBindingConflictErrs": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
@@ -66,13 +66,13 @@
     "upd-RevalidationDeclarationStrictandSkip": "S",
     "upd-SoapUpdates": "S",
     "upd-StaticTyping": "SSSSSSSSSSSSSSSSSSSSSSSSSSS",
-    "upd-SwitchExpression": "PPPPPPFPPPPPP",
+    "upd-SwitchExpression": "PPPPPPSPPPPPP",
     "upd-TransformExpressions": "PPPPPPPPPPPPPNRPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-TransformWith": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
-    "upd-TryCatchExpression": "PPPPPPPPPPFPPPFPPPPPPPFPF",
+    "upd-TryCatchExpression": "PPPPPPPPPPFPPPSPPPPPPPFPF",
     "upd-TypeswitchExpression": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
-    "upd-UpdatingFunctionCall": "PPPPPPPPPPPPPPFPPPPPPPPPPPPPPPPPP",
-    "upd-UpdatingFunctions": "PPPPPPPPPPRPRRPPPPPPPPPPPPPPPPPPPPPUPP",
+    "upd-UpdatingFunctionCall": "PPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPP",
+    "upd-UpdatingFunctions": "PPPPPPPPPPPPRRPPPPPPPPPPPPPPPPPPPPPUPP",
     "upd-VariableDeclaration": "PP",
     "upd-applyUpdates": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-fn-put": "RFFFFFFRFFRFR",
@@ -80,5 +80,5 @@
     "upd-propagateNamespace": "FFFFFF",
     "upd-setToUntyped": "SSSSSSSSSS"
   },
-  "source_sha256": "51d3c134a3cdc3c62f1b394b97184810e30d8d985f0eba073cfec4111992742f"
+  "source_sha256": "b115a1030bc616beef42ea21680b312e4830d9f43fd36b71d575effe906809e1"
 }
