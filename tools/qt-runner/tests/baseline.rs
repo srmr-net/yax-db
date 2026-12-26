@@ -17,6 +17,9 @@ fn read(path: &Path) -> Value {
 
 fn baseline(suite: &str, language: &str) -> PathBuf {
     // Keep the original QT3 paths for existing comparison commands.
+    if language == "xquf" {
+        return repo().join("tests/baselines/qt4-xquf-30.json");
+    }
     let prefix = if suite == "qt3" { "" } else { "qt4-" };
     repo().join(format!("tests/baselines/{prefix}{language}-31.json"))
 }
@@ -25,19 +28,25 @@ fn baseline(suite: &str, language: &str) -> PathBuf {
 fn snapshots_are_consistent_without_submodules() {
     for suite in ["qt3", "qt4"] {
         let mut catalog = None;
-        for language in ["xpath", "xquery"] {
+        for language in ["xpath", "xquery", "xquf"] {
+            if language == "xquf" && suite == "qt3" {
+                continue;
+            }
             let doc = read(&baseline(suite, language));
             let config = &doc["config"];
             assert_eq!(config["format"], 1);
             assert_eq!(config["suite"], suite);
-            assert_eq!(config["profile"], format!("{language}31"));
+            assert_eq!(config["profile"], profile(language));
             assert_eq!(config["scan"], false);
             let identity = (
                 config["revision"].as_str().unwrap().to_owned(),
                 config["catalog_order_sha256"].as_str().unwrap().to_owned(),
             );
             if let Some(previous) = catalog.replace(identity.clone()) {
-                assert_eq!(previous, identity, "different {suite} catalogs");
+                assert_eq!(previous.0, identity.0, "different {suite} revisions");
+                if language != "xquf" {
+                    assert_eq!(previous.1, identity.1, "different {suite} catalogs");
+                }
             }
             let mut counts = BTreeMap::new();
             for row in doc["sets"].as_object().unwrap().values() {
@@ -64,14 +73,28 @@ fn snapshots_are_consistent_without_submodules() {
     }
 }
 
+fn profile(language: &str) -> String {
+    if language == "xquf" {
+        "xquf30".into()
+    } else {
+        format!("{language}31")
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned QT4 submodule"]
+fn qt4_xquf30_baseline() {
+    compare("qt4", "xquf");
+}
+
 fn compare(suite: &str, language: &str) {
     let dir = repo().join("target/qt-regression");
     fs::create_dir_all(&dir).unwrap();
     let run = |scan: bool| {
         let mode = if scan { "scan" } else { "indexed" };
-        let path = dir.join(format!("{suite}-{language}31-{mode}.json"));
+        let path = dir.join(format!("{suite}-{}-{mode}.json", profile(language)));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_qt-runner"));
-        cmd.args(["--suite", suite, "--language", &format!("{language}31")])
+        cmd.args(["--suite", suite, "--language", &profile(language)])
             .arg("--report")
             .arg(&path);
         if scan {

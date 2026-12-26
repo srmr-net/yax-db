@@ -187,6 +187,13 @@ two million. These are medians over three runs.
 
 ## Conformance checkpoint
 
+### XQuery Update 3.0 on QT4
+
+The [update profile](qt-conformance.md#xquery-update-30) passes 998 of
+1,508 in-scope cases. Indexed and scan-only reports agree. The largest
+single syntax gap is `transform with`, with 79 compilation rejections
+in the 105-case set.
+
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed

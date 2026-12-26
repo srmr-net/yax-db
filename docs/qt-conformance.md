@@ -3,8 +3,34 @@
 The [Rust runner](../tools/qt-runner/src/main.rs) uses the native typed
 evaluator. [Tracked baselines](#2-run-and-compare) cover XPath and XQuery
 3.1 on both pinned catalogs.
-The language and suite choices are independent. Version 4.0 evaluation is
+The separate XQuery Update profile uses QT4 only. Version 4.0 evaluation is
 still planned.
+
+## XQuery Update 3.0
+
+The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
+including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
+XQUF 1.0+ and 3.0+ dependencies. The [initial baseline](../tests/baselines/qt4-xquf-30.json)
+contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
+in scope, 998 passed (66.18%), 140 failed assertions or returned unexpected
+errors, 165 were rejected at compilation and 205 were skipped.
+
+Each case starts from fresh fixtures. After each successful updating step,
+the runner binds the candidate as the context document, source variable
+and document URI for subsequent steps. It checks expected query errors
+during compilation, planning and application. The runner uses in-memory
+snapshots. Storage publication and crash recovery have separate Rust tests.
+
+```sh
+cargo test --locked -p qt-runner --test baseline qt4_xquf30_baseline -- --ignored
+cargo run --locked -p qt-runner -- --suite qt4 --language xquf30 --report target/xquf.json
+```
+
+The regression test compares indexed execution with the baseline and
+checks every case against scan-only execution. The report lists individual
+errors and skip reasons. Updates requiring multiple mutable documents or
+no mutable source are skipped after available checks. Schema validation,
+static typing and revalidation dependencies also limit coverage.
 
 ## Current state
 
@@ -287,7 +313,7 @@ The runner checks for local changes in the selected suite.
 
 ## 2. Run and compare
 
-The four indexed baselines were generated from `80cc2ed`. Each file records
+The four indexed 3.1 baselines were generated from `80cc2ed`. Each file records
 the suite revision, language, ordered case digest and per-case outcomes.
 
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
@@ -335,7 +361,7 @@ git diff --no-index tests/baselines/xpath-31.json target/xpath-31.json
 
 A difference gives `git diff --no-index` exit status 1. After review, copy
 the candidate into place and rerun the checks. When updating a submodule,
-regenerate both language profiles for that catalog together. Keep the full
+regenerate all profiles for that catalog together. Keep the full
 reports under `target/` and commit only the compact snapshots.
 
 Each baseline stores one character per case in catalog order within its

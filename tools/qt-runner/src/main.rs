@@ -16,7 +16,7 @@ use yax_db::query::Language;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Check<T> = std::result::Result<T, (&'static str, String)>;
 
-const HELP: &str = "qt-runner [--suite qt3|qt4] [--language xpath31|xquery31] [--scan]
+const HELP: &str = "qt-runner [--suite qt3|qt4] [--language xpath31|xquery31|xquf30] [--scan]
           [--set NAME] [--case NAME] [--report FILE]
           [--write-baseline FILE | --compare-baseline FILE]";
 #[derive(Default)]
@@ -84,6 +84,7 @@ fn main() -> Result<()> {
     let lang = match opt.profile.as_str() {
         "xpath31" => Language::XPath,
         "xquery31" => Language::XQuery,
+        "xquf30" if opt.suite == "qt4" => Language::XQuery,
         _ => return Err(HELP.into()),
     };
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -107,6 +108,10 @@ fn main() -> Result<()> {
     let mut reasons = BTreeMap::<String, usize>::new();
     for entry in catalog.named("test-set") {
         let name = entry.get("name");
+        let updates = opt.profile == "xquf30";
+        if updates && !entry.get("file").starts_with("upd/") {
+            continue;
+        }
         if opt.set.as_deref().is_some_and(|s| s != name) {
             continue;
         }
@@ -126,6 +131,7 @@ fn main() -> Result<()> {
                 .to_str()
                 .ok_or("non-UTF8 catalog path")?,
             lang,
+            updates,
             scan: opt.scan,
         };
         let mut codes = String::new();

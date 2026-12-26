@@ -117,30 +117,34 @@ fn version_matches(token: &str, language: Language) -> bool {
     version == "31" || matches!(version, "10+" | "20+" | "30+" | "31+")
 }
 
-pub fn eligible(set: &Element, case: &Element, lang: Language) -> Check<()> {
+pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) -> Check<()> {
     let mut unknown = None;
     for d in set.named("dependency").chain(case.named("dependency")) {
         let value = d.get("value");
         if d.get("type") == "spec" {
-            let matches = value.split_whitespace().any(|v| version_matches(v, lang));
+            let matches = value.split_whitespace().any(|v| {
+                version_matches(v, lang) || updates && matches!(v, "XQUF10+" | "XQUF30+" | "XQUF30")
+            });
             if matches == matches!(d.get("satisfied"), "false" | "0") {
                 return Err(("NA", format!("spec {value}")));
             }
-        } else if matches!(
-            (d.get("type"), value),
-            ("default-language", "en")
-                | ("language", "en" | "de" | "fr" | "it")
-                | ("format-integer-sequence", "١")
-        ) || d.get("type") == "feature"
-            && matches!(
-                value,
-                "serialization"
-                    | "simple-uca-fallback"
-                    | "advanced-uca-fallback"
-                    | "olson-timezone"
-                    | "higherOrderFunctions"
-                    | "non_unicode_codepoint_collation"
+        } else if updates && d.get("type") == "feature" && value == "XQUpdate"
+            || matches!(
+                (d.get("type"), value),
+                ("default-language", "en")
+                    | ("language", "en" | "de" | "fr" | "it")
+                    | ("format-integer-sequence", "١")
             )
+            || d.get("type") == "feature"
+                && matches!(
+                    value,
+                    "serialization"
+                        | "simple-uca-fallback"
+                        | "advanced-uca-fallback"
+                        | "olson-timezone"
+                        | "higherOrderFunctions"
+                        | "non_unicode_codepoint_collation"
+                )
         {
             if matches!(d.get("satisfied"), "false" | "0") {
                 return Err(("SKIP", format!("excluded feature {value}")));
@@ -164,8 +168,13 @@ mod tests {
             parse(r#"<test-set><dependency type="spec" value="XP20+ XQ40+"/></test-set>"#).unwrap();
         let case=parse(r#"<test-case><dependency type="spec" value="XP30" satisfied="false"/><test>1 &lt; 2</test></test-case>"#).unwrap();
         assert_eq!(case.child("test").unwrap().text, "1 < 2");
-        assert!(eligible(&set, &case, Language::XPath).is_ok());
-        assert_eq!(eligible(&set, &case, Language::XQuery).unwrap_err().0, "NA");
+        assert!(eligible(&set, &case, Language::XPath, false).is_ok());
+        assert_eq!(
+            eligible(&set, &case, Language::XQuery, false)
+                .unwrap_err()
+                .0,
+            "NA"
+        );
         assert!(!version_matches("XP40+", Language::XPath));
     }
 }

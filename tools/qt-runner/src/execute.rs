@@ -27,6 +27,7 @@ pub struct Set<'a> {
     pub filename: &'a str,
     pub lang: Language,
     pub scan: bool,
+    pub updates: bool,
 }
 
 fn permits_error(result: &Element) -> bool {
@@ -35,19 +36,24 @@ fn permits_error(result: &Element) -> bool {
 
 impl Set<'_> {
     pub fn run(&self, case: &Element) -> Check<()> {
-        catalog::eligible(self.set, case, self.lang)?;
+        catalog::eligible(self.set, case, self.lang, self.updates)?;
         let result = case.child("result").ok_or_else(|| skip("missing result"))?;
         let test = case.child("test").ok_or_else(|| skip("missing test"))?;
-        let source = if let Some(file) = test.attr("file") {
-            read(self.dir, file, self.root)?
-        } else if test.children.is_empty() {
-            test.text.clone()
-        } else {
-            return Err(skip("nested test variants"));
-        };
-        if test.attr("update").is_some() || case.named("test").count() != 1 {
+        let steps: Vec<_> = case.named("test").collect();
+        if !self.updates && (test.attr("update").is_some() || steps.len() != 1) {
             return Err(skip("update sequence"));
         }
+        if steps[..steps.len() - 1]
+            .iter()
+            .any(|t| t.get("update") != "true")
+        {
+            return Err(skip("intermediate non-updating query"));
+        }
+        // Each new context borrows its snapshot through the final assertion.
+        let snapshots: Vec<std::cell::OnceCell<Document>> = (0..steps.len())
+            .map(|_| std::cell::OnceCell::new())
+            .collect();
+        let mut mutable = None;
         let mut sc = StaticContext::default();
         // A deterministic, hierarchical URI for inline catalog expressions.
         // Only suite-local text files and explicit bindings are accessible.
@@ -225,11 +231,30 @@ impl Set<'_> {
                     "description" | "created" | "modified" => {}
                     "source" if matches!(entry.get("validation"), "" | "skip") => {
                         let role = entry.get("role");
+                        if self.updates
+                            && entry.get("mutable") == "true"
+                            && mutable.replace(docs.len()).is_some()
+                        {
+                            return Err(skip("multiple mutable documents"));
+                        }
                         if !role.is_empty() && role != "." && !role.starts_with('$') {
                             return Err(skip("source role"));
                         }
                         let xml = read(dir, entry.get("file"), self.root)?;
-                        let doc = Document::from_xml(&xml)
+                        // The converted XQUTS fixtures declare Latin-1 but use
+                        // only ASCII bytes, which are identical in UTF-8.
+                        const LATIN1: &str = r#"<?xml version="1.0" encoding="ISO-8859-1"?>"#;
+                        let source = if self.updates
+                            && xml.is_ascii()
+                            && xml
+                                .get(..LATIN1.len())
+                                .is_some_and(|decl| decl.eq_ignore_ascii_case(LATIN1))
+                        {
+                            &xml[LATIN1.len()..]
+                        } else {
+                            &xml
+                        };
+                        let doc = Document::from_xml(source)
                             .map_err(|_| skip("unsupported source document"))?;
                         docs.push((
                             role,
@@ -324,13 +349,52 @@ impl Set<'_> {
                 Err(("FAIL", e.to_string()))
             }
         };
-        let query = match sc.compile(self.lang, source.trim_start_matches('\u{feff}')) {
-            Ok(q) => q,
-            Err(e) => return handle(e, "REJECTED"),
-        };
-        let items = match query.evaluate(&ctx) {
-            Ok(items) => items,
-            Err(e) => return handle(e, "FAIL"),
+        let mut current = mutable.map(|i| &docs[i].2);
+        let mut steps = steps.into_iter().zip(&snapshots).peekable();
+        let (query, items) = loop {
+            let (step, slot) = steps.next().unwrap();
+            let source = if let Some(file) = step.attr("file") {
+                read(self.dir, file, self.root)?
+            } else if step.children.is_empty() {
+                step.text.clone()
+            } else {
+                return Err(skip("nested test variants"));
+            };
+            let query = match sc.compile(self.lang, source.trim_start_matches('\u{feff}')) {
+                Ok(q) => q,
+                Err(e) => return handle(e, "REJECTED"),
+            };
+            if step.get("update") != "true" {
+                let items = match query.evaluate(&ctx) {
+                    Ok(v) => v,
+                    Err(e) => return handle(e, "FAIL"),
+                };
+                break (query, items);
+            }
+            let Some(base) = current else {
+                return Err(skip("update without mutable source"));
+            };
+            let candidate = match query.plan_updates(base, &ctx).and_then(|plan| plan.apply()) {
+                Ok(doc) => doc,
+                Err(yax_db::query::update::UpdateError::Query(e)) => return handle(e, "FAIL"),
+                Err(e) => return Err(("FAIL", e.to_string())),
+            };
+            if steps.peek().is_none() {
+                break (query, vec![]);
+            }
+            let doc = slot.get_or_init(|| candidate);
+            current = Some(doc);
+            let (role, uri, _) = &docs[mutable.unwrap()];
+            ctx.bind_document(uri, doc);
+            let node = Item::Node(Node::stored(doc, 0).unwrap());
+            ctx.set_focus(node.clone(), 1, 1).unwrap();
+            if let Some(var) = role.strip_prefix('$') {
+                ctx.bind(
+                    sc.variable_name(var)
+                        .map_err(|_| skip("invalid source role"))?,
+                    vec![node],
+                );
+            }
         };
         // Bind the original XDM sequence once, only for cases with XPath assertions.
         // Assertion errors cannot satisfy an expected error on the query itself.
@@ -401,6 +465,9 @@ mod tests {
         outcome_in(Path::new("."), case)
     }
     fn outcome_in(root: &Path, case: &str) -> Check<()> {
+        run_case(root, case, false)
+    }
+    fn run_case(root: &Path, case: &str, updates: bool) -> Check<()> {
         let catalog = catalog::parse("<catalog/>").unwrap();
         let case = catalog::parse(&format!("<test-case>{case}</test-case>")).unwrap();
         Set {
@@ -409,8 +476,13 @@ mod tests {
             dir: root,
             filename: "test-set.xml",
             root,
-            lang: Language::XPath,
+            lang: if updates {
+                Language::XQuery
+            } else {
+                Language::XPath
+            },
             scan: false,
+            updates,
         }
         .run(&case)
     }
@@ -641,5 +713,34 @@ mod tests {
             </collection></environment>
             <test>(collection()[1], collection()[2], collection()[3]?n, string(uri-collection()))</test>
             <result><assert-deep-eq>1,2,3,'urn:a'</assert-deep-eq></result>"#).unwrap();
+    }
+
+    #[test]
+    fn update_steps_rebind_the_document_and_check_errors() {
+        let dir = std::env::temp_dir().join(format!("yax-qt-upd-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let xml = r#"<?xml version="1.0" encoding="ISO-8859-1"?><r><x/></r>"#;
+        fs::write(root.join("doc.xml"), xml).unwrap();
+        let env = r#"<dependency type="spec" value="XQUF10+"/><dependency type="feature" value="XQUpdate"/><environment><source role="$doc" mutable="true" file="doc.xml"/></environment>"#;
+        let steps = r#"<test update="true">rename node $doc/r/x as 'a'</test>
+            <test update="true">rename node /r/a as 'b'</test>
+            <test>exists($doc/r/b) and . is $doc and doc('doc.xml') is $doc</test>
+            <result><assert-true/></result>"#;
+        run_case(&root, &format!("{env}{steps}"), true).unwrap();
+        let err = r#"<test update="true">rename node /r/x as 'a', rename node /r/x as 'b'</test><result><error code="XUDY0015"/></result>"#;
+        run_case(&root, &format!("{env}{err}"), true).unwrap();
+        assert_eq!(
+            run_case(
+                &root,
+                &format!("{env}{err}").replace("XUDY0015", "XUDY0017"),
+                true
+            )
+            .unwrap_err()
+            .0,
+            "FAIL"
+        );
+        assert_eq!(fs::read_to_string(root.join("doc.xml")).unwrap(), xml);
+        fs::remove_dir_all(dir).unwrap();
     }
 }
