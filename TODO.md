@@ -124,7 +124,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Apply ordered pending updates, validate final trees, fix namespaces and assign stable IDs.
 - [x] Publish XQuery updates through the atomic writer with generation checks and crash recovery.
 - [x] Establish a [QT4 XQuery Update baseline](docs/qt-conformance.md#xquery-update-30) and compare indexed and scan-only execution.
-- [ ] Implement `transform with` and verify the `upd-TransformWith` set.
+- [x] Implement `transform with` and verify the `upd-TransformWith` set.
 - [ ] Support source-free updates and multiple mutable documents in the update runner.
 
 ### Native XSLT 3.0 and future 4.0 support

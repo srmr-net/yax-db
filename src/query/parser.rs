@@ -35,7 +35,8 @@ enum AnnotationSite {
 
 #[derive(Debug, Clone)]
 pub(super) struct Transform {
-    pub bindings: Vec<(QName, Expr)>,
+    // A transform-with binds its single copy to the focus, without a user-visible variable.
+    pub bindings: Vec<(Option<QName>, Expr)>,
     pub modify: Expr,
     pub result: Expr,
 }
@@ -146,7 +147,8 @@ enum TypeUse {
 }
 
 const TYPE_PRECEDENCE: std::ops::RangeInclusive<u8> = 10..=13;
-const UNARY_PRECEDENCE: u8 = 15;
+const TRANSFORM_PRECEDENCE: u8 = 14;
+const UNARY_PRECEDENCE: u8 = 16;
 
 fn precedence(s: &str) -> u8 {
     match s {
@@ -164,8 +166,8 @@ fn precedence(s: &str) -> u8 {
         "treat" => 11,
         "castable" => 12,
         "cast" => 13,
-        "=>" => 14,
-        "!" => 16,
+        "=>" => 15,
+        "!" => 17,
         _ => 0,
     }
 }
@@ -1140,7 +1142,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 self.single()?
             };
             self.scope.push(name.clone());
-            bindings.push((name, source));
+            bindings.push((Some(name), source));
             if !self.take(",") {
                 break;
             }
@@ -1151,16 +1153,40 @@ impl<'a, 'c> Parser<'a, 'c> {
         let result = self.single()?;
         self.scope.truncate(outer);
         self.depth -= 1;
-        let transform = Arc::new(Transform {
-            bindings,
-            modify,
-            result,
-        });
+        Ok(self.register_transform(
+            offset,
+            Transform {
+                bindings,
+                modify,
+                result,
+            },
+        ))
+    }
+
+    fn register_transform(&mut self, offset: usize, transform: Transform) -> Expr {
+        let transform = Arc::new(transform);
         self.transforms.push(transform.clone());
-        Ok(Expr {
+        Expr {
             offset,
             kind: Kind::Transform(transform),
-        })
+        }
+    }
+
+    fn transform_with(&mut self, source: Expr, offset: usize) -> Result<Expr, Error> {
+        self.expect("with")?;
+        let modify = self.enclosed()?;
+        let result = Expr {
+            offset,
+            kind: Kind::Context,
+        };
+        Ok(self.register_transform(
+            offset,
+            Transform {
+                bindings: vec![(None, source)],
+                modify,
+                result,
+            },
+        ))
     }
     fn updating_invoke(&mut self) -> Result<Expr, Error> {
         if self.depth >= 64 {
@@ -1300,13 +1326,24 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut previous = 0;
         let mut count = 0;
         let mut recursive_ops = 0;
-        while precedence(self.peek()) >= min {
+        loop {
             let op = self.tokens[self.pos];
-            let prec = precedence(op.text);
+            let prec = if self.language == Language::XQuery
+                && op.text == "transform"
+                && self.next_is("with")
+            {
+                TRANSFORM_PRECEDENCE
+            } else {
+                precedence(op.text)
+            };
+            if prec < min {
+                break;
+            }
             // Type operators take a type on the right, not an expression.
             // They may only chain in descending precedence order.
             if (previous == prec && matches!(prec, 3 | 5))
-                || (TYPE_PRECEDENCE.contains(&previous) && prec >= previous)
+                || ((TYPE_PRECEDENCE.contains(&previous) || previous == TRANSFORM_PRECEDENCE)
+                    && prec >= previous)
                 || (previous == precedence("=>") && prec > previous)
             {
                 return Err(self.coded(XPST0003, "operator requires parentheses"));
@@ -1318,6 +1355,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             previous = prec;
             self.pos += 1;
+            if prec == TRANSFORM_PRECEDENCE {
+                expr = self.transform_with(expr, op.start)?;
+                continue;
+            }
             if op.text == "=>" {
                 // Arrow calls pass the complete left sequence as argument one.
                 let start = self.tokens[self.pos].start;

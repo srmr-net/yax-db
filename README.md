@@ -84,6 +84,14 @@ earlier copies. All updates in `modify` see the original copies and must
 target them or their descendants. The `return` expression sees the updated
 trees and can return any ordinary query result.
 
+For one node, `transform with` makes the copy the context item (`.`) and
+returns it after applying the updates. The original document stays unchanged.
+Parenthesize the transform to navigate its result.
+
+```sh
+cargo run -- xquery books.yax '(/books transform with { insert node <book>XML</book> into . })/book'
+```
+
 ### Plan and commit XQuery updates
 
 Compile update syntax with `Query::xquery` and inspect the resulting pending

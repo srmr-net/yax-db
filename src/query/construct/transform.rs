@@ -1,9 +1,18 @@
-//! XQuery copy-modify-return. Both passes build private XDM fragments.
+//! XQuery copy-modify-return and transform-with. Both passes build private XDM fragments.
 //! Inserted nodes always come from the pre-modification snapshot.
 use super::*;
 use NodeKind::{Document as Root, Element, Value};
 use ValueKind::{Attribute, Comment, ProcessingInstruction, Text};
 use update::{Action, Placement, Sink};
+
+fn bind_copy<'a>(ctx: &mut DynamicContext<'a>, name: &Option<QName>, copy: Node<'a>) {
+    if let Some(name) = name {
+        ctx.bind(name.clone(), vec![Item::Node(copy)]);
+    } else {
+        ctx.set_focus(Item::Node(copy), 1, 1)
+            .expect("singleton focus");
+    }
+}
 
 impl Query {
     pub(in crate::query) fn transform_context<'a>(
@@ -28,7 +37,7 @@ impl Query {
             let copy = copy_root(&node, self.copy_namespaces).map_err(|code| {
                 Error::new(&self.source, source.offset, code, "cannot copy node")
             })?;
-            ctx.bind(name.clone(), vec![Item::Node(copy.clone())]);
+            bind_copy(&mut ctx, name, copy.clone());
             roots.push(copy);
         }
         let sink = Arc::new(std::sync::Mutex::new(Sink::new(roots.clone())));
@@ -53,7 +62,7 @@ impl Query {
                     "cannot apply transform updates",
                 )
             })?;
-            ctx.bind(name.clone(), vec![Item::Node(result)]);
+            bind_copy(&mut ctx, name, result);
         }
         Ok(ctx)
     }

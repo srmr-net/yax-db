@@ -1,7 +1,7 @@
 use super::*;
 use yax_db::{
     Document,
-    query::{DynamicContext, Item, Node, QName, StaticContext},
+    query::{DynamicContext, Item, Node, QName, StaticContext, update::ExpressionClass},
 };
 
 fn skip(reason: impl Into<String>) -> (&'static str, String) {
@@ -364,12 +364,20 @@ impl Set<'_> {
                 Ok(q) => q,
                 Err(e) => return handle(e, "REJECTED"),
             };
-            if step.get("update") != "true" {
+            // XQUTS marks update-enabled stages, including simple transforms
+            // and readbacks. Only updating expressions produce pending updates.
+            if step.get("update") != "true" || query.expression_class() != ExpressionClass::Updating
+            {
                 let items = match query.evaluate(&ctx) {
                     Ok(v) => v,
                     Err(e) => return handle(e, "FAIL"),
                 };
-                break (query, items);
+                if steps.peek().is_none() {
+                    break (query, items);
+                }
+                // Evaluate intermediate values for errors, then discard them.
+                // A private copy must never replace a mutable source.
+                continue;
             }
             let Some(base) = current else {
                 return Err(skip("update without mutable source"));
@@ -716,6 +724,21 @@ mod tests {
     }
 
     #[test]
+    fn update_enabled_steps_evaluate_values_and_propagate_errors_without_a_source() {
+        for case in [
+            r#"<test update="true">copy $c := &lt;x/&gt; modify rename node $c as 'y' return name($c)</test>
+               <result><assert-string-value>y</assert-string-value></result>"#,
+            r#"<test update="true">()</test><result><assert-empty/></result>"#,
+            r#"<test update="true">copy $c := () modify () return $c</test>
+               <test>42</test><result><error code="XUTY0013"/></result>"#,
+            r#"<test update="true">error()</test>
+               <test>42</test><result><error code="FOER0000"/></result>"#,
+        ] {
+            run_case(Path::new("."), case, true).unwrap_or_else(|err| panic!("{case}: {err:?}"));
+        }
+    }
+
+    #[test]
     fn update_steps_rebind_the_document_and_check_errors() {
         let dir = std::env::temp_dir().join(format!("yax-qt-upd-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -724,6 +747,8 @@ mod tests {
         fs::write(root.join("doc.xml"), xml).unwrap();
         let env = r#"<dependency type="spec" value="XQUF10+"/><dependency type="feature" value="XQUpdate"/><environment><source role="$doc" mutable="true" file="doc.xml"/></environment>"#;
         let steps = r#"<test update="true">rename node $doc/r/x as 'a'</test>
+            <test update="true">.</test>
+            <test update="true">copy $c := $doc modify delete node $c/r/a return $c</test>
             <test update="true">rename node /r/a as 'b'</test>
             <test>exists($doc/r/b) and . is $doc and doc('doc.xml') is $doc</test>
             <result><assert-true/></result>"#;

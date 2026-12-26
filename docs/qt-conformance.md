@@ -10,12 +10,19 @@ still planned.
 
 The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
-XQUF 1.0+ and 3.0+ dependencies. The [initial baseline](../tests/baselines/qt4-xquf-30.json)
+XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 998 passed (66.18%), 140 failed assertions or returned unexpected
-errors, 165 were rejected at compilation and 205 were skipped.
+in scope, 1,241 passed (82.29%), 41 failed assertions or returned unexpected
+errors, 22 were rejected at compilation, one was unsupported during evaluation
+and 203 were skipped. Adding `transform with` gained 186 passes over the
+initial baseline of 998, including all 102 previously failing or rejected
+cases in the 105-case `upd-TransformWith` set.
 
-Each case starts from fresh fixtures. After each successful updating step,
+Each case starts from fresh fixtures. The catalog flag `update="true"`
+enables updates. The compiled expression class determines execution.
+Simple and vacuous steps evaluate normally. Intermediate values are
+discarded after evaluation, and errors propagate to the case assertions.
+The final step supplies the result. After each successful updating step,
 the runner binds the candidate as the context document, source variable
 and document URI for subsequent steps. It checks expected query errors
 during compilation, planning and application. The runner uses in-memory

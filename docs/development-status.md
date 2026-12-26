@@ -189,10 +189,11 @@ two million. These are medians over three runs.
 
 ### XQuery Update 3.0 on QT4
 
-The [update profile](qt-conformance.md#xquery-update-30) passes 998 of
-1,508 in-scope cases. Indexed and scan-only reports agree. The largest
-single syntax gap is `transform with`, with 79 compilation rejections
-in the 105-case set.
+The [update profile](qt-conformance.md#xquery-update-30) passes 1,241 of
+1,508 in-scope cases. Dispatching update-enabled steps by expression class
+resolved 55 unexpected `XUST0002` errors and two skipped cases. All 105 `upd-TransformWith` cases pass. The operator
+shares private copy construction and update application with
+`copy ... modify ... return`. Its body sees the copy at position 1 of 1.
 
 ### XQuery 3.1 on QT3 and QT4
 

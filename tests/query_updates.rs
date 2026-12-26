@@ -753,3 +753,47 @@ fn lookup_exposes_the_categories_visible_in_the_module() {
         "true false true"
     );
 }
+
+#[test]
+fn transform_with_scopes_focus_and_returns_fresh_copies() {
+    let result = transformed(
+        r#"
+        let $original := /r/a[1]
+        let $copy := $original transform with {
+            replace value of node . with concat(position(), '/', last()),
+            rename node . as 'copy'
+        }
+        return <result same="{$original is $copy}">{$copy, /r/a[1]}</result>
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        r#"<result same="false"><copy id="1">1/1</copy><a id="1">old</a></result>"#
+    );
+    assert_eq!(transformed("<r><a/></r> transform with { replace node a with (a transform with { rename node . as 'b' }) }").unwrap(),"<r><b/></r>");
+}
+
+#[test]
+fn transform_with_checks_operand_body_and_precedence() {
+    for (source, expected) in [
+        ("() transform with {}", XUTY0013),
+        ("/r/a transform with {}", XUTY0013),
+        ("-<n>1</n> transform with {}", XUTY0013),
+        ("<n/> transform with { 1 }", XUST0002),
+        ("(delete node /r) transform with {}", XUST0001),
+        (
+            "let $x := /r return $x transform with { delete node $x/a }",
+            XUDY0014,
+        ),
+        ("<n/> transform with {} transform with {}", XPST0003),
+        ("<n/> transform with {} ! name()", XPST0003),
+    ] {
+        assert_eq!(transformed(source).unwrap_err().code, expected, "{source}");
+    }
+    assert_eq!(
+        transformed("<n>3</n> transform with {} cast as xs:integer + 2").unwrap(),
+        "5"
+    );
+    assert!(Query::xpath("a transform with {}").is_err());
+}
