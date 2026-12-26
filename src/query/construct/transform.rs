@@ -127,6 +127,11 @@ struct Changes<'b, 'a> {
 
 type Retained = Vec<(usize, u64)>;
 
+pub(in crate::query) fn apply_constructed<'a>(sink: &Sink<'a>) -> Result<Vec<Node<'a>>, ErrorCode> {
+    let changes = Changes::compile(sink)?;
+    sink.roots.iter().map(|root| changes.apply(root)).collect()
+}
+
 pub(in crate::query) fn apply_updates<'a>(
     sink: &Sink<'a>,
     base: &'a Document,
@@ -154,11 +159,7 @@ impl<'b, 'a> Changes<'b, 'a> {
         let mut changes = Self::default();
         let mut affected = std::collections::BTreeMap::new();
         for (entry, &mode) in sink.entries.iter().zip(&sink.modes) {
-            let (root, p) = sink
-                .roots
-                .iter()
-                .find_map(|r| r.document().resolve(entry.target).map(|p| (r, p)))
-                .ok_or(XUDY0021)?;
+            let (root, p) = sink.resolve(entry.target).ok_or(XUDY0021)?;
             let target = root.at(p);
             let parent = || {
                 target

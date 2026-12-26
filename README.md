@@ -92,6 +92,23 @@ Parenthesize the transform to navigate its result.
 cargo run -- xquery books.yax '(/books transform with { insert node <book>XML</book> into . })/book'
 ```
 
+### Update constructed nodes without a database
+
+Use `Query::apply_constructed_updates` for an updating query that builds
+its own trees. The Rust API returns one rebuilt root per targeted tree,
+in first-target order. The XQuery result sequence remains empty.
+
+```rust
+use yax_db::query::{DynamicContext, Query};
+
+let query = Query::xquery("let $a := <a><b/></a> return insert node 'XML' into $a/b").unwrap();
+let roots = query.apply_constructed_updates(&DynamicContext::default()).unwrap();
+assert_eq!(roots[0].string_value(), "XML");
+```
+
+All changes are validated together. This API never publishes a snapshot.
+Use a snapshot-bound plan for stored targets.
+
 ### Plan and commit XQuery updates
 
 Compile update syntax with `Query::xquery` and inspect the resulting pending

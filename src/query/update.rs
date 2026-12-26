@@ -311,6 +311,8 @@ pub struct PendingUpdateList<'a> {
 #[derive(Debug)]
 pub(super) struct Sink<'a> {
     pub(super) roots: Vec<Node<'a>>,
+    // Only source-free evaluations may register new target trees.
+    constructed: Option<std::collections::HashMap<uuid::Uuid, usize>>,
     pub(super) modes: Vec<CopyNamespaces>,
     pub(super) entries: Vec<PendingUpdate<'a>>,
     conflicts: std::collections::HashSet<(NodeRef, ErrorCode)>,
@@ -320,12 +322,21 @@ impl<'a> Sink<'a> {
     pub(super) fn new(roots: Vec<Node<'a>>) -> Self {
         Self {
             roots,
+            constructed: None,
             modes: vec![],
             entries: vec![],
             conflicts: Default::default(),
         }
     }
-    pub(super) fn rollback(&mut self, checkpoint: usize) {
+    pub(super) fn checkpoint(&self) -> (usize, usize) {
+        (self.entries.len(), self.roots.len())
+    }
+    pub(super) fn rollback(&mut self, (checkpoint, roots): (usize, usize)) {
+        for root in self.roots.drain(roots..) {
+            if let Some(index) = &mut self.constructed {
+                index.remove(&root.document().metadata().database_uuid);
+            }
+        }
         self.modes.truncate(checkpoint);
         for entry in self.entries.drain(checkpoint..) {
             if let Some(code) = entry.action.conflict() {
@@ -333,11 +344,50 @@ impl<'a> Sink<'a> {
             }
         }
     }
-    fn push(&mut self, update: PendingUpdate<'a>, mode: CopyNamespaces) -> Result<()> {
-        let (root, pre) = self
+    // A FLWOR may construct a separate tree for every tuple. Index these
+    // roots by identity while retaining first-target order in the vector.
+    fn register_target(
+        &mut self,
+        node: &Node<'a>,
+        target: NodeRef,
+    ) -> std::result::Result<(), ErrorCode> {
+        if let Some(index) = &mut self.constructed {
+            if !node.is_constructed() {
+                return Err(Unsupported);
+            }
+            let i = index.entry(target.database_uuid).or_insert_with(|| {
+                self.roots.push(node.at(node.root_pre()));
+                self.roots.len() - 1
+            });
+            if !std::ptr::eq(self.roots[*i].document(), node.document()) {
+                return Err(Unsupported);
+            }
+        } else if !self
             .roots
             .iter()
-            .find_map(|root| root.document().resolve(update.target).map(|p| (root, p)))
+            .any(|r| std::ptr::eq(r.document(), node.document()))
+        {
+            return Err(if self.roots.first().is_some_and(|r| r.is_constructed()) {
+                XUDY0014
+            } else {
+                Unsupported
+            });
+        }
+        Ok(())
+    }
+    pub(super) fn resolve(&self, target: NodeRef) -> Option<(&Node<'a>, usize)> {
+        let root = if let Some(index) = &self.constructed {
+            &self.roots[*index.get(&target.database_uuid)?]
+        } else {
+            self.roots
+                .iter()
+                .find(|r| r.document().metadata().database_uuid == target.database_uuid)?
+        };
+        Some((root, root.document().resolve(target)?))
+    }
+    fn push(&mut self, update: PendingUpdate<'a>, mode: CopyNamespaces) -> Result<()> {
+        let (root, pre) = self
+            .resolve(update.target)
             .ok_or(UpdateError::InvalidTarget)?;
         let table = root.document().table();
         let kind = |p: usize| table.records()[p].kind();
@@ -585,6 +635,45 @@ impl Query {
         base: &'a Document,
         context: &DynamicContext<'a>,
     ) -> Result<PendingUpdateList<'a>> {
+        let mut context = context.clone();
+        context
+            .set_focus(
+                Item::Node(Node::stored(base, 0).expect("document root")),
+                1,
+                1,
+            )
+            .expect("singleton focus");
+        let sink = self.evaluate_updates(context, PendingUpdateList::new(base).sink)?;
+        Ok(PendingUpdateList { base, sink })
+    }
+
+    /// Evaluate an updating or vacuous query without supplying a database.
+    /// Only constructed nodes can be targets. Return the rebuilt roots once
+    /// each, in first-target order, after validating the entire update list.
+    /// These roots are host results. The XQuery result sequence is empty.
+    pub fn apply_constructed_updates<'a>(
+        &self,
+        context: &DynamicContext<'a>,
+    ) -> Result<Vec<Node<'a>>> {
+        let mut sink = Sink::new(vec![]);
+        sink.constructed = Some(Default::default());
+        let sink = self.evaluate_updates(context.clone(), sink)?;
+        construct::apply_constructed(&sink).map_err(|code| {
+            Error::new(
+                &self.source,
+                self.expr.offset,
+                code,
+                "invalid constructed update result",
+            )
+            .into()
+        })
+    }
+
+    fn evaluate_updates<'a>(
+        &self,
+        mut context: DynamicContext<'a>,
+        sink: Sink<'a>,
+    ) -> Result<Sink<'a>> {
         if self.expression_class() == ExpressionClass::Simple {
             return Err(Error::new(
                 &self.source,
@@ -594,22 +683,11 @@ impl Query {
             )
             .into());
         }
-        let mut context = context.clone();
-        context
-            .set_focus(
-                Item::Node(Node::stored(base, 0).expect("document root")),
-                1,
-                1,
-            )
-            .expect("singleton focus");
-        let sink = Arc::new(std::sync::Mutex::new(PendingUpdateList::new(base).sink));
+        let sink = Arc::new(std::sync::Mutex::new(sink));
         context.updates = Some(sink.clone());
         self.evaluate(&context)?;
         let mut list = sink.lock().unwrap();
-        Ok(PendingUpdateList {
-            base,
-            sink: std::mem::replace(&mut *list, Sink::new(vec![])),
-        })
+        Ok(std::mem::replace(&mut *list, Sink::new(vec![])))
     }
 
     pub(super) fn collect_update<'a>(
@@ -684,22 +762,12 @@ impl Query {
                 Replace(_, source, false) => Action::ReplaceNode(self.update_content(source, ctx)?),
             };
             let mut sink = sink.lock().unwrap();
-            if !sink
-                .roots
-                .iter()
-                .any(|root| std::ptr::eq(root.document(), node.document()))
-            {
-                let code = if sink.roots[0].reference().is_some() {
-                    Unsupported
-                } else {
-                    XUDY0014
-                };
-                return Err(fail(code, "update target is outside the allowed trees"));
-            }
             let reference = node
                 .document()
                 .node_ref(node.pre())
                 .ok_or_else(|| fail(Unsupported, "missing target"))?;
+            sink.register_target(&node, reference)
+                .map_err(|code| fail(code, "update target is outside the allowed trees"))?;
             sink.push(
                 PendingUpdate {
                     target: reference,

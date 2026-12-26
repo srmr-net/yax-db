@@ -12,22 +12,22 @@ The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
 XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 1,267 passed (84.02%), 24 failed assertions or returned unexpected
+in scope, 1,328 passed (88.06%), 24 failed assertions or returned unexpected
 errors, 10 were rejected at compilation, one was unsupported during evaluation
-and 206 were skipped. Adding `transform with` gained 186 passes over the
+and 145 were skipped. Adding `transform with` gained 186 passes over the
 initial baseline of 998, including all 102 previously failing or rejected
 cases in the 105-case `upd-TransformWith` set.
 
 All 31 `upd-FunctionDeclaration` cases pass. Legacy declarations and
-dispatch by linked expression class added 26 passes. Three unflagged
-updates targeting constructed nodes now skip for lack of a mutable source.
+dispatch by linked expression class added 26 passes. Source-free execution
+added 61 passes, including all 58 remaining `upd-AdditionalTyping` cases.
 
 Each case starts from fresh fixtures. Within the update profile the
 compiled expression class determines execution, including when a converted
 case omits `update="true"` on a call to an updating function.
 Simple and vacuous steps evaluate normally. Intermediate values are
 discarded after evaluation, and errors propagate to the case assertions.
-The final step supplies the result. After each successful updating step,
+The final step supplies the result. After each successful update to a mutable fixture,
 the runner binds the candidate as the context document, source variable
 and document URI for subsequent steps. It checks expected query errors
 during compilation, planning and application. The runner uses in-memory
@@ -40,8 +40,9 @@ cargo run --locked -p qt-runner -- --suite qt4 --language xquf30 --report target
 
 The regression test compares indexed execution with the baseline and
 checks every case against scan-only execution. The report lists individual
-errors and skip reasons. Updates requiring multiple mutable documents or
-no mutable source are skipped after available checks. Schema validation,
+errors and skip reasons. Without a mutable source, the runner applies updates to constructed trees
+and discards their private roots after each step. Multiple mutable documents
+remain unsupported. Schema validation,
 static typing and revalidation dependencies also limit coverage.
 
 ## Current state

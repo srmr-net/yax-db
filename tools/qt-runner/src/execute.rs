@@ -379,17 +379,23 @@ impl Set<'_> {
                 // A private copy must never replace a mutable source.
                 continue;
             }
-            let Some(base) = current else {
-                return Err(skip("update without mutable source"));
+            let applied = if let Some(base) = current {
+                query
+                    .plan_updates(base, &ctx)
+                    .and_then(|plan| plan.apply())
+                    .map(Some)
+            } else {
+                // Constructed roots are private to this step. There is no
+                // fixture to rebind and the XQuery result is empty.
+                query.apply_constructed_updates(&ctx).map(|_| None)
             };
-            let candidate = match query.plan_updates(base, &ctx).and_then(|plan| plan.apply()) {
-                Ok(doc) => doc,
+            let candidate = match applied {
                 Err(yax_db::query::update::UpdateError::Query(e)) => return handle(e, "FAIL"),
                 Err(e) => return Err(("FAIL", e.to_string())),
+                Ok(_) if steps.peek().is_none() => break (query, vec![]),
+                Ok(None) => continue,
+                Ok(Some(doc)) => doc,
             };
-            if steps.peek().is_none() {
-                break (query, vec![]);
-            }
             let doc = slot.get_or_init(|| candidate);
             current = Some(doc);
             let (role, uri, _) = &docs[mutable.unwrap()];
@@ -729,6 +735,11 @@ mod tests {
             r#"<test update="true">copy $c := &lt;x/&gt; modify rename node $c as 'y' return name($c)</test>
                <result><assert-string-value>y</assert-string-value></result>"#,
             r#"<test update="true">()</test><result><assert-empty/></result>"#,
+            r#"<test>insert node &lt;b/&gt; into &lt;a/&gt;</test><result><assert-empty/></result>"#,
+            r#"<test update="true">insert node attribute x {2} into &lt;a x='1'/&gt;</test>
+               <result><error code="XUDY0021"/></result>"#,
+            r#"<test update="true">delete node &lt;x/&gt;</test>
+               <test>.</test><result><error code="XPDY0002"/></result>"#,
             r#"<test update="true">copy $c := () modify () return $c</test>
                <test>42</test><result><error code="XUTY0013"/></result>"#,
             r#"<test update="true">error()</test>

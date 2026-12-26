@@ -167,6 +167,9 @@ impl<'a> Node<'a> {
     pub(super) fn order_key(&self) -> (u64, usize) {
         (self.document().tree_order, self.pre)
     }
+    pub(super) fn is_constructed(&self) -> bool {
+        matches!(self.tree, Tree::Generated(..))
+    }
     pub(super) fn root_pre(&self) -> usize {
         self.root
     }

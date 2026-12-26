@@ -71,7 +71,7 @@ impl Query {
                 let checkpoint = ctx
                     .updates
                     .as_ref()
-                    .map(|sink| sink.lock().unwrap().entries.len());
+                    .map(|sink| sink.lock().unwrap().checkpoint());
                 let epoch = binding::begin_try();
                 let err = match self.eval(body, ctx, locals) {
                     Ok(items) => return Ok(Stream::items(items)),

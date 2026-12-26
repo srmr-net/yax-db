@@ -1,5 +1,5 @@
 {
-  "base_commit": "35c88767ddd506d4d87263bb8226f4610ee42c79",
+  "base_commit": "39dcb2ee65945a41235a41baa64f8819a2711afb",
   "config": {
     "catalog_order_sha256": "a9e39c66159f692d74c0c111b791a81da5e7130b5ac13a5c354f3f0091b269bc",
     "format": 1,
@@ -11,9 +11,9 @@
   "counts": {
     "FAIL": 24,
     "NA": 2,
-    "PASS": 1267,
+    "PASS": 1328,
     "REJECTED": 10,
-    "SKIP": 206,
+    "SKIP": 145,
     "UNSUPPORTED": 1
   },
   "reasons": {
@@ -30,11 +30,10 @@
     "SKIP: unverified assert: XPST0003 at 1:22: reserved function name": 1,
     "SKIP: unverified assert: XPST0003 at 1:30: expected )": 1,
     "SKIP: unverified error code": 11,
-    "SKIP: update without mutable source": 61,
     "UNSUPPORTED: function call nesting limit exceeded": 1
   },
   "sets": {
-    "upd-AdditionalTyping": "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSPPSSS",
+    "upd-AdditionalTyping": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-AddressBookUpdates": "S",
     "upd-AttrDataModelErrs": "PPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-CommaExpression": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
@@ -66,12 +65,12 @@
     "upd-RevalidationDeclarationStrictandSkip": "S",
     "upd-SoapUpdates": "S",
     "upd-StaticTyping": "SSSSSSSSSSSSSSSSSSSSSSSSSSS",
-    "upd-SwitchExpression": "PPPPPPSPPPPPP",
+    "upd-SwitchExpression": "PPPPPPPPPPPPP",
     "upd-TransformExpressions": "PPPPPPPPPPPPPNRPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-TransformWith": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
-    "upd-TryCatchExpression": "PPPPPPPPPPFPPPSPPPPPPPFPF",
+    "upd-TryCatchExpression": "PPPPPPPPPPFPPPPPPPPPPPFPF",
     "upd-TypeswitchExpression": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
-    "upd-UpdatingFunctionCall": "PPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPP",
+    "upd-UpdatingFunctionCall": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-UpdatingFunctions": "PPPPPPPPPPPPRRPPPPPPPPPPPPPPPPPPPPPUPP",
     "upd-VariableDeclaration": "PP",
     "upd-applyUpdates": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPPPPPPP",
@@ -80,5 +79,5 @@
     "upd-propagateNamespace": "FFFFFF",
     "upd-setToUntyped": "SSSSSSSSSS"
   },
-  "source_sha256": "b115a1030bc616beef42ea21680b312e4830d9f43fd36b71d575effe906809e1"
+  "source_sha256": "c00dce376064a726fbd2fcd011cd589fcbb61568b212ade0e96b9868e92e7328"
 }

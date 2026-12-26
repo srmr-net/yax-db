@@ -852,3 +852,64 @@ fn transform_with_checks_operand_body_and_precedence() {
     );
     assert!(Query::xpath("a transform with {}").is_err());
 }
+
+#[test]
+fn source_free_updates_rebuild_each_target_tree_once() {
+    let query = q(r#"let $a := <a><x>old</x></a>, $b := <b/>
+        return (insert node $a/x into $b, rename node $a/x as 'y',
+                replace value of node $a/x with 'new', insert node <z/> into $b)"#);
+    let roots = query
+        .apply_constructed_updates(&DynamicContext::default())
+        .unwrap();
+    let xml: Vec<_> = roots
+        .iter()
+        .map(|root| {
+            assert!(root.reference().is_none());
+            let mut bytes = vec![];
+            root.write_xml(&mut bytes).unwrap();
+            String::from_utf8(bytes).unwrap()
+        })
+        .collect();
+    assert_eq!(xml, ["<b><x>old</x><z/></b>", "<a><y>new</y></a>"]);
+}
+
+#[test]
+fn source_free_updates_rollback_roots_and_conflicts() {
+    let d = doc();
+    let ctx = DynamicContext::default();
+    let roots = q(r#"let $x := <x/> return try {
+        delete node <abandoned/>, rename node $x as 'wrong', error()
+    } catch * { rename node $x as 'right' }"#)
+    .apply_constructed_updates(&ctx)
+    .unwrap();
+    assert_eq!(roots.len(), 1);
+    let mut xml = vec![];
+    roots[0].write_xml(&mut xml).unwrap();
+    assert_eq!(xml, b"<right/>");
+    for (source, expected) in [
+        (
+            "let $x := <x/> return (rename node $x as 'a', rename node $x as 'b')",
+            XUDY0015,
+        ),
+        (
+            "delete node <ok/>, insert node attribute id {2} into <a id='1'/>",
+            XUDY0021,
+        ),
+        ("replace node <x/> with <y/>", XUDY0009),
+        ("delete node 42", XUTY0007),
+        ("42", XUST0002),
+    ] {
+        assert_eq!(
+            code(q(source).apply_constructed_updates(&ctx).unwrap_err()),
+            expected,
+            "{source}"
+        );
+    }
+    assert!(q("()").apply_constructed_updates(&ctx).unwrap().is_empty());
+    assert!(
+        q("delete node /r")
+            .apply_constructed_updates(&DynamicContext::document(&d))
+            .is_err()
+    );
+    assert!(q("delete node <x/>").plan_updates(&d, &ctx).is_err());
+}
