@@ -122,7 +122,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Link and evaluate named `declare %updating function` calls.
 - [x] Support updating inline functions, function tests and dynamic updating invocation.
 - [x] Apply ordered pending updates, validate final trees, fix namespaces and assign stable IDs.
-- [ ] Integrate the XQuery Update Facility with atomic edit batches.
+- [x] Publish XQuery updates through the atomic writer with generation checks and crash recovery.
 
 ### Native XSLT 3.0 and future 4.0 support
 

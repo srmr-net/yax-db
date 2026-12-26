@@ -288,3 +288,86 @@ fn mapped_update_candidate_round_trips_without_mutating_the_base() {
     assert_eq!(reopened.query("/r/Q{urn:p}a/@id").unwrap(), ["1", "2"]);
     assert_eq!(fs::read(&path).unwrap(), bytes);
 }
+
+#[test]
+fn publish_bound_query_and_preserve_namespace_scope() {
+    use yax_db::{
+        CommitError, Edit,
+        query::{DynamicContext, Query},
+    };
+    let dir = Fixture::new();
+    let path = dir.0.join("db.yax");
+    let base = Document::from_xml("<r xmlns:p='urn:p'><x>old</x></r>").unwrap();
+    base.save_new(&path).unwrap();
+    let plan = |s: &str| {
+        Query::xquery(s)
+            .unwrap()
+            .plan_updates(&base, &DynamicContext::default())
+            .unwrap()
+    };
+    let empty = plan("delete nodes /r/missing");
+    assert_eq!(empty.commit(&path).unwrap().metadata(), base.metadata());
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        plan("delete node /r").commit(&path),
+        Err(CommitError::Update(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let insert =
+        plan("declare copy-namespaces no-preserve, no-inherit; insert node <a><b/></a> into /r");
+    let other = dir.0.join("other.yax");
+    Document::from_xml("<r/>")
+        .unwrap()
+        .save_new(&other)
+        .unwrap();
+    assert!(matches!(insert.commit(&other), Err(CommitError::Conflict)));
+    let published = insert.commit(&path).unwrap();
+    assert_eq!(published.metadata().generation, 2);
+    for stale in [empty, insert] {
+        assert!(matches!(stale.commit(&path), Err(CommitError::Conflict)));
+    }
+    let reopened = Document::open(&path).unwrap();
+    // SAFETY: this private file is only replaced via managed commits.
+    #[allow(unsafe_code)]
+    let pinned = unsafe { Document::open_mapped(&path) }.unwrap();
+    let edited = reopened
+        .commit(&path, &[Edit::Value(base.node_ref(3).unwrap(), "new")])
+        .unwrap();
+    for doc in [&published, &reopened, &pinned, &edited] {
+        assert_eq!(doc.resolve(published.node_ref(4).unwrap()), Some(4));
+        assert_eq!(doc.query("count(/r/a/b)").unwrap(), ["1"]);
+        assert!(
+            doc.query("namespace-uri-for-prefix('p',/r/a)")
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn invalid_namespace_scope_flags_are_rejected_even_with_valid_digest() {
+    use yax_db::query::{DynamicContext, Query};
+    let dir = Fixture::new();
+    let path = dir.0.join("flags.yax");
+    let base = Document::from_xml("<r/>").unwrap();
+    base.save_new(&path).unwrap();
+    Query::xquery("declare copy-namespaces preserve, no-inherit; insert node <a/> into /r")
+        .unwrap()
+        .plan_updates(&base, &DynamicContext::default())
+        .unwrap()
+        .commit(&path)
+        .unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    // The only namespace group has no declarations and the blob store is empty.
+    let flag = bytes.len() - 32 - 4 - 1;
+    assert_eq!(bytes[flag], 1);
+    for invalid in [0, 4, 255] {
+        bytes[flag] = invalid;
+        sign(&mut bytes);
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            Document::open(&path).err().unwrap().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+}

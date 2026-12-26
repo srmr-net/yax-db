@@ -78,8 +78,10 @@ can have a different shape.
 
 Retained records keep their IDs. New records receive consecutive IDs in
 final preorder. Check generation and ID arithmetic for overflow. A failed
-candidate consumes no IDs on the base. The eventual commit must recheck
-the live snapshot under the exclusive writer lock.
+candidate consumes no IDs on the base. `PendingUpdateList::commit(path)` checks
+the live snapshot under the exclusive writer lock before applying the plan.
+Query evaluation finishes before locking. Empty plans check for conflicts
+and clean up abandoned files without replacing the snapshot.
 
 ## Private batch preparation
 
@@ -114,8 +116,8 @@ Run `cargo test --lib storage::batch` for focused checks, including a
 
 ## Writer protocol
 
-`src/storage/snapshot/managed.rs` implements the protocol. The experimental
-`Document::commit` accepts the original document, destination and edits.
+`src/storage/snapshot/managed.rs` implements the protocol. Both
+`Document::commit` and `PendingUpdateList::commit` use one writer.
 It loads the live snapshot under lock and checks UUID, generation, next ID
 and SHA-256 against the base before rebuilding. The digest check catches
 divergent copies with the same generation. Only this path advances a
@@ -198,7 +200,7 @@ retries and historical rollback are outside this design.
 ## Verification
 
 Run `cargo test process_death_at_commit_boundaries` to kill a child writer
-with SIGKILL during both initial creation and replacement. Checkpoints cover
+with SIGKILL during creation, edit replacement and XQuery replacement. Checkpoints cover
 the locked destination, empty candidate, body without digest, flush, file
 sync, validation, rename and directory sync before acknowledgement.
 The parent checks lock release, recovery, cleanup and retry behavior.

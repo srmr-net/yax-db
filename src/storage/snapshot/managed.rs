@@ -368,15 +368,26 @@ pub(crate) fn write_atomic(
     })
 }
 
-/// Failure to publish an edit batch. Inspect I/O errors for [OutcomeUnknown].
+/// Failure to publish edits or XQuery updates. Check [CommitError::outcome_unknown] before retrying.
 #[derive(Debug, thiserror::Error)]
 pub enum CommitError {
     #[error("snapshot changed since the batch was prepared")]
     Conflict,
     #[error("invalid edit batch: {0}")]
     Invalid(#[source] batch::Error),
+    #[error("invalid XQuery update: {0}")]
+    Update(#[source] Box<crate::query::update::UpdateError>),
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+impl CommitError {
+    /// A rename may have succeeded. Reconcile this token with the live
+    /// snapshot before considering a retry.
+    pub fn outcome_unknown(&self) -> Option<&OutcomeUnknown> {
+        let Self::Io(error) = self else { return None };
+        error.get_ref()?.downcast_ref()
+    }
 }
 
 impl Document {
@@ -390,14 +401,41 @@ impl Document {
         path: impl AsRef<Path>,
         edits: &[Edit<'_>],
     ) -> Result<Document, CommitError> {
-        let lock = Locked::acquire(path.as_ref(), true)?;
+        self.commit_with(path.as_ref(), |live| {
+            batch::rebuild(live, self.metadata(), edits)
+                .map(Some)
+                .map_err(CommitError::Invalid)
+        })
+    }
+
+    // Only internal rebuilders may supply a candidate. Query evaluation and
+    // user callbacks must finish before acquiring this non-reentrant lock.
+    pub(crate) fn commit_with(
+        &self,
+        path: &Path,
+        prepare: impl FnOnce(&Document) -> Result<Option<Document>, CommitError>,
+    ) -> Result<Document, CommitError> {
+        let lock = Locked::acquire(path, true)?;
         let (live, digest) = read_snapshot(&mut lock.writable()?)?;
         if !matches_base(&live, digest, self)? {
             return Err(CommitError::Conflict);
         }
-        let candidate =
-            batch::rebuild(&live, self.metadata(), edits).map_err(CommitError::Invalid)?;
-        lock.snapshot(&candidate, Some(live.metadata().generation))?;
+        let Some(candidate) = prepare(&live)? else {
+            // An empty plan still checks the captured snapshot and recovers
+            // abandoned staging files, but never replaces the live inode.
+            lock.discard_abandoned()?;
+            return Ok(live);
+        };
+        let base = live.metadata();
+        let next = candidate.metadata();
+        if next.database_uuid != base.database_uuid
+            || base.generation.checked_add(1) != Some(next.generation)
+            || next.next_id < base.next_id
+        {
+            return Err(CommitError::Invalid(batch::Error::Stale));
+        }
+        drop(live);
+        lock.snapshot(&candidate, Some(base.generation))?;
         Ok(candidate)
     }
 }

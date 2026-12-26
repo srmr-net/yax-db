@@ -112,7 +112,7 @@ impl BlobStore {
 
 #[derive(Debug, Default, Clone)]
 struct Storage {
-    // Transient XDM copies can have a parent without inheriting its namespaces.
+    // XDM copies can have a parent without inheriting its namespaces.
     namespace_boundaries: std::collections::HashSet<usize>,
     // Literal children and stripped subtree copies see their parent's
     // declarations, but not prefixes inferred solely from its own names.
@@ -290,10 +290,12 @@ impl DocumentBuilder {
     }
 
     pub(crate) fn inherit_declarations_only(&mut self, pre: usize) {
+        self.storage.declarations.entry(pre).or_default();
         self.storage.declarations_only.insert(pre);
     }
 
     pub(crate) fn isolate_namespaces(&mut self, pre: usize) {
+        self.storage.declarations.entry(pre).or_default();
         self.storage.namespace_boundaries.insert(pre);
     }
 

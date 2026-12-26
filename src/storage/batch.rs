@@ -410,6 +410,12 @@ impl<'a> Output<'a> {
                 self.bindings.insert(n.prefix, n.uri);
                 let pre = self.builder.start_element(n)?;
                 if let Some((doc, p, _)) = source {
+                    if !doc.inherits_namespaces(p) {
+                        self.builder.isolate_namespaces(pre);
+                    }
+                    if doc.inherits_declarations_only(p) {
+                        self.builder.inherit_declarations_only(pre);
+                    }
                     for (prefix, uri) in doc.declarations(p) {
                         if prefix != n.prefix || uri == n.uri {
                             self.builder.declare(pre, prefix, uri)?;

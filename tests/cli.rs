@@ -479,3 +479,38 @@ fn xquery_transform_leaves_snapshot_unchanged() {
     );
     assert_eq!(fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn update_requires_current_generation_and_explicit_write_command() {
+    let w = Workspace::new("update");
+    let path = w.0.join("db.yax");
+    Document::from_xml("<r/>").unwrap().save_new(&path).unwrap();
+    let insert = "insert node <a/> into /r";
+    fs::write(w.0.join("add.xq"), insert).unwrap();
+    assert_eq!(
+        w.run(&["update", "db.yax", "--generation", "1", "--file", "add.xq"]),
+        b"generation 2\n"
+    );
+    let bytes = fs::read(&path).unwrap();
+    for args in [
+        &["xquery", "db.yax", insert][..],
+        &["update", "db.yax", insert],
+        &["update", "db.yax", "--generation", "1", insert],
+        &["update", "db.yax", "--generation", "2", "delete node /r"],
+        &["update", "db.yax", "--generation", "2", "42"],
+    ] {
+        assert!(!w.cmd(args).output().unwrap().status.success(), "{args:?}");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    assert_eq!(
+        w.run(&[
+            "update",
+            "db.yax",
+            "--generation",
+            "2",
+            "delete nodes /r/missing"
+        ]),
+        b"generation 2\n"
+    );
+    assert_eq!(w.run(&["query", "db.yax", "count(/r/a)"]), b"1\n");
+}

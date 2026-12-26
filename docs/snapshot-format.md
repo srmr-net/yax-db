@@ -16,7 +16,7 @@ All ranges are half-open. Sections follow each other without padding.
 | 28..44 | Database UUID in RFC byte order |
 | 44..52 | Generation (u64, at least 1) |
 | 52..60 | Next unallocated ID (u64) |
-| 60..64 | Number of elements with local namespace declarations (u32) |
+| 60..64 | Number of namespace groups (u32) |
 
 ## Records
 
@@ -42,8 +42,12 @@ Strings in the first three sections use a u32 byte length followed by UTF-8.
    Zero denotes no name or the empty namespace.
 2. Each prefix entry stores a u32 PRE followed by a nonempty prefix string.
    Entries are strictly increasing by PRE.
-3. Each namespace group begins with the owning element PRE and a positive
-   declaration count (both u32), followed by pairs of prefix and URI strings.
+3. Each namespace group begins with the owning element PRE and a u32 count.
+   A positive count gives the number of prefix and URI string pairs.
+   Zero introduces a scope flags byte followed by the actual u32 pair count,
+   which may be zero. Bit 0 isolates the element from inherited namespaces.
+   Bit 1 restricts inheritance to declarations. Reject zero flags and unknown
+   bits. Older readers reject extended groups. Ordinary groups are unchanged.
    Groups are ordered by increasing PRE. Writers sort prefixes within each
    group. The empty prefix denotes the default namespace and an empty URI
    clears it. Readers reject duplicate prefixes and conflicts with names on

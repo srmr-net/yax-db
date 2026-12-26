@@ -1,4 +1,4 @@
-//! XQuery Update planning and private candidate construction. No disk writes.
+//! XQuery Update planning, private candidate construction and explicit atomic publication.
 use super::{parser::control::Control, *};
 use crate::{Name, NodeKind, NodeRef, SnapshotMetadata, ValueKind};
 use NodeKind::{Document as Root, Element, Value};
@@ -380,6 +380,25 @@ impl<'a> PendingUpdateList<'a> {
         }
         construct::apply_updates(&self.sink, self.base)
     }
+    /// Publish this plan against its exact captured snapshot. The exclusive
+    /// writer rechecks identity, generation, allocation state and digest.
+    /// An empty plan checks the base without advancing its generation.
+    /// On conflict, reopen and replan. Check [crate::CommitError::outcome_unknown]
+    /// before retrying an I/O failure.
+    pub fn commit(
+        &self,
+        path: impl AsRef<std::path::Path>,
+    ) -> std::result::Result<Document, crate::CommitError> {
+        self.base.commit_with(path.as_ref(), |_| {
+            if self.entries().is_empty() {
+                return Ok(None);
+            }
+            self.apply()
+                .map(Some)
+                .map_err(|error| crate::CommitError::Update(Box::new(error)))
+        })
+    }
+
     /// Preflight the complete incoming list before changing either index or entries.
     pub fn merge(&mut self, other: Self) -> Result<()> {
         if !std::ptr::eq(self.base, other.base) {

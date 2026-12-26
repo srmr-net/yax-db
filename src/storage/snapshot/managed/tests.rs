@@ -148,6 +148,10 @@ fn equal_generation_with_divergent_contents_conflicts() {
     let current = base.commit(path, &[Edit::Value(target, "live")]).unwrap();
     assert_eq!(fork.metadata(), current.metadata());
     assert!(matches!(
+        query_plan(&fork).commit(path),
+        Err(CommitError::Conflict)
+    ));
+    assert!(matches!(
         fork.commit(path, &[Edit::Value(target, "overwrite")]),
         Err(CommitError::Conflict)
     ));
@@ -187,7 +191,7 @@ pub(super) fn checkpoint(stage: &str) {
     }
 }
 
-fn terminate_writer(path: &Path, stage: &str) {
+fn terminate_writer(path: &Path, stage: &str, query: bool) {
     use std::{
         os::unix::process::ExitStatusExt,
         process::{Command, Stdio},
@@ -200,6 +204,7 @@ fn terminate_writer(path: &Path, stage: &str) {
         .arg("--nocapture")
         .env(STAGE, stage)
         .env(TARGET, path)
+        .env("YAX_TEST_XQUERY", if query { "yes" } else { "no" })
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
@@ -236,8 +241,12 @@ fn process_death_at_commit_boundaries() {
         let path = PathBuf::from(path);
         if path.exists() {
             let base = Document::open(&path).unwrap();
-            base.commit(&path, &[Edit::Value(base.node_ref(2).unwrap(), "new")])
-                .unwrap();
+            if std::env::var("YAX_TEST_XQUERY").as_deref() == Ok("yes") {
+                query_plan(&base).commit(&path).unwrap();
+            } else {
+                base.commit(&path, &[Edit::Value(base.node_ref(2).unwrap(), "new")])
+                    .unwrap();
+            }
         } else {
             Document::from_xml("<r>new</r>")
                 .unwrap()
@@ -246,7 +255,7 @@ fn process_death_at_commit_boundaries() {
         }
         panic!("missed checkpoint");
     }
-    for create in [false, true] {
+    for (create, query) in [(false, false), (true, false), (false, true)] {
         for stage in [
             "locked",
             "created",
@@ -265,7 +274,7 @@ fn process_death_at_commit_boundaries() {
             if create {
                 fs::remove_file(path).unwrap();
             }
-            terminate_writer(path, stage);
+            terminate_writer(path, stage, query);
             let published = matches!(stage, "renamed" | "durable");
             assert_eq!(temp.exists(), !published && stage != "locked", "{stage}");
             if temp.exists() {
@@ -305,7 +314,11 @@ fn process_death_at_commit_boundaries() {
                         io::ErrorKind::AlreadyExists
                     );
                 } else {
-                    let expected = batch::rebuild(&base, base.metadata(), &edits).unwrap();
+                    let expected = if query {
+                        query_plan(&base).apply().unwrap()
+                    } else {
+                        batch::rebuild(&base, base.metadata(), &edits).unwrap()
+                    };
                     assert_eq!(
                         live.metadata(),
                         if published {
@@ -315,7 +328,11 @@ fn process_death_at_commit_boundaries() {
                         }
                     );
                     assert!(!temp.exists());
-                    let retry = base.commit(path, &edits);
+                    let retry = if query {
+                        query_plan(&base).commit(path)
+                    } else {
+                        base.commit(path, &edits)
+                    };
                     if published {
                         assert!(matches!(retry, Err(CommitError::Conflict)));
                     } else {
@@ -424,4 +441,59 @@ fn interrupted_and_short_writes_preserve_snapshot_digest() {
         Document::decode(&writer.0).unwrap().metadata(),
         doc.metadata()
     );
+}
+
+fn query_plan(base: &Document) -> crate::query::update::PendingUpdateList<'_> {
+    use crate::query::{DynamicContext, Query};
+    Query::xquery("replace value of node /r/text() with 'new', insert node <added id='x'/> into /r")
+        .unwrap()
+        .plan_updates(base, &DynamicContext::default())
+        .unwrap()
+}
+
+#[test]
+fn query_publication_sync_failures() {
+    let Fixture(ref path) = Fixture::new();
+    let base = Document::open(path).unwrap();
+    let plan = query_plan(&base);
+    let old = fs::read(path).unwrap();
+    FAIL_FILE_SYNC.set(true);
+    assert!(matches!(plan.commit(path), Err(CommitError::Io(_))));
+    assert_eq!(fs::read(path).unwrap(), old);
+    assert!(!temporary(path).exists());
+    FAIL_SYNC.set(true);
+    let Err(error) = plan.commit(path) else {
+        panic!("expected directory sync failure")
+    };
+    let token = error.outcome_unknown().unwrap();
+    let live = Document::open(path).unwrap();
+    assert_eq!(token.metadata, live.metadata());
+    assert_eq!(token.base_generation, Some(1));
+    assert_eq!(token.digest, live.write_snapshot(&mut io::sink()).unwrap());
+    assert!(matches!(plan.commit(path), Err(CommitError::Conflict)));
+}
+
+#[test]
+fn query_and_edit_compete_for_one_generation() {
+    let Fixture(ref path) = Fixture::new();
+    // SAFETY: this private fixture is only modified by atomic replacement.
+    #[allow(unsafe_code)]
+    let base = unsafe { Document::open_mapped(path) }.unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| {
+            barrier.wait();
+            base.commit(path, &[Edit::Value(base.node_ref(2).unwrap(), "edit")])
+        });
+        let plan = query_plan(&base);
+        barrier.wait();
+        match (plan.commit(path), other.join().unwrap()) {
+            (Ok(winner), Err(CommitError::Conflict)) | (Err(CommitError::Conflict), Ok(winner)) => {
+                assert_eq!(winner.metadata().generation, 2);
+                assert_eq!(Document::open(path).unwrap().metadata(), winner.metadata());
+            }
+            _ => panic!("expected exactly one successful writer"),
+        }
+    });
+    assert_eq!(base.value(2), Some("old"));
 }

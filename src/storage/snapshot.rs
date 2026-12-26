@@ -14,6 +14,10 @@ pub use managed::{CommitError, OutcomeUnknown};
 const MAGIC: &[u8; 8] = b"YAXDB\0\x02\0";
 const HEADER_LEN: usize = 64;
 const DIGEST_LEN: usize = 32;
+// A zero declaration count escapes to an extended namespace group.
+// Older readers reject that sentinel instead of silently losing XDM scope.
+const ISOLATED: u8 = 1;
+const DECLARATIONS_ONLY: u8 = 2;
 
 /// Persistent identity and allocation state for one snapshot generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +171,12 @@ impl Document {
         }
         for (&pre, bindings) in &storage.declarations {
             put_count(out, pre)?;
+            let flags = (u8::from(!self.inherits_namespaces(pre)) * ISOLATED)
+                | (u8::from(self.inherits_declarations_only(pre)) * DECLARATIONS_ONLY);
+            if flags != 0 {
+                put_count(out, 0)?;
+                out.write_all(&[flags])?;
+            }
             put_count(out, bindings.len())?;
             for (prefix, uri) in bindings {
                 put_string(out, prefix)?;
@@ -350,9 +360,22 @@ impl<'a> Parsed<'a> {
         previous = 0;
         for _ in 0..declarations {
             let pre = input.u32()? as usize;
-            let n = input.u32()?;
-            if pre <= previous || pre >= count || n == 0 {
+            let mut n = input.u32()?;
+            if pre <= previous || pre >= count {
                 return Err(invalid("invalid namespace owner"));
+            }
+            if n == 0 {
+                let flags = input.take(1)?[0];
+                if flags == 0 || flags & !(ISOLATED | DECLARATIONS_ONLY) != 0 {
+                    return Err(invalid("invalid namespace scope flags"));
+                }
+                if flags & ISOLATED != 0 {
+                    storage.namespace_boundaries.insert(pre);
+                }
+                if flags & DECLARATIONS_ONLY != 0 {
+                    storage.declarations_only.insert(pre);
+                }
+                n = input.u32()?;
             }
             previous = pre;
             let bindings = storage.declarations.entry(pre).or_default();

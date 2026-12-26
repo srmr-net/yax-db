@@ -141,7 +141,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 
 ## XQuery Update planning
 
-[`Query::plan_updates`](../README.md#plan-xquery-updates-in-rust) evaluates
+[`Query::plan_updates`](../README.md#plan-and-commit-xquery-updates) evaluates
 `insert node(s)`, `delete node(s)`, `replace node`, `replace value of node`
 and `rename node`. The parser accepts updates in sequences, FLWOR returns,
 conditional branches, switch cases and try/catch bodies. A caught error
@@ -174,7 +174,9 @@ replacement and deletion against the original tree. It checks namespace
 conflicts and final expanded attribute names. Storage validates document
 shape, XML content and depth, then exposes the candidate with a rebuilt
 ID index. See [update application](transaction-design.md#xquery-update-application).
-Atomic publication through the storage transaction remains pending.
+`PendingUpdateList::commit(path)` and CLI `update --generation` use the
+same locked writer and recovery protocol as edit batches. Empty plans
+still check the base. Process termination tests cover both writer paths.
 
 ## Streaming benchmark
 

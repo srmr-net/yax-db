@@ -14,6 +14,8 @@ const HELP: &str = "Usage:
   yax-db query <input.yax> <xpath> [prefix=URI ...]
   yax-db xquery <input.yax> <expression>
   yax-db xquery <input.yax> --file <query.xq|->
+  yax-db update <input.yax> --generation N <expression>
+  yax-db update <input.yax> --generation N --file <query.xq|->
   yax-db export <input.yax> [output.xml|-]
   yax-db nodes <input.yax>
   yax-db edit <input.yax> --generation N <operation>
@@ -31,6 +33,7 @@ Edits are experimental. Recheck nodes before retrying a failed edit.
 
 Use - for standard input or output. Export defaults to stdout.
 Query prints one string value per result. Use =URI for a default namespace.
+Update commits an XQuery update and prints the resulting generation.
 XQuery writes XML to stdout. Declare namespaces in the query prolog.
 Import local modules with at paths inside the query directory (cwd for inline/stdin).
 Import requires a new destination. Export refuses to overwrite snapshots.";
@@ -74,7 +77,21 @@ fn read_library(root: &Path, location: &str) -> Result<String, String> {
     fs::read_to_string(file).map_err(|e| e.to_string())
 }
 
-fn xquery(input: &str, args: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
+fn open_generation(input: &str, generation: &str) -> CliResult<Document> {
+    let expected = decimal(generation, "generation")?;
+    let base = Document::open(input)?;
+    let actual = base.metadata().generation;
+    if actual != expected {
+        return Err(format!("generation conflict: expected {expected}, found {actual}").into());
+    }
+    Ok(base)
+}
+
+fn xquery(
+    doc: &Document,
+    args: &[String],
+    destination: Option<&Path>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
     let mut context = StaticContext::default();
     let mut source = String::new();
     let mut query_path = None;
@@ -106,11 +123,15 @@ fn xquery(input: &str, args: &[String]) -> Result<Vec<u8>, Box<dyn Error>> {
     let module_root = root.clone();
     context.set_module_resolver(move |_, uri| read_library(&module_root, uri));
     let query = context.compile(Language::XQuery, expression)?;
-    let doc = Document::open(input)?;
-    let mut ctx = DynamicContext::document(&doc);
+    let mut ctx = DynamicContext::document(doc);
     ctx.set_parameter_resolver(move |uri| {
         read_library(&root, uri).map_err(|_| yax_db::query::ErrorCode::FOUT1170)
     });
+    if let Some(path) = destination {
+        let plan = query.plan_updates(doc, &ctx)?;
+        let updated = plan.commit(path)?;
+        return Ok(format!("generation {}\n", updated.metadata().generation).into_bytes());
+    }
     Ok(query.evaluate_bytes(&ctx)?)
 }
 
@@ -131,19 +152,16 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         [cmd, input, flag, generation, operation @ ..]
             if cmd == "edit" && flag == "--generation" =>
         {
-            let expected = decimal(generation, "generation")?;
-            let base = Document::open(input)?;
-            let actual = base.metadata().generation;
-            if actual != expected {
-                return Err(
-                    format!("generation conflict: expected {expected}, found {actual}").into(),
-                );
-            }
+            let base = open_generation(input, generation)?;
             let next = apply_edit(&base, input, operation)?;
             writeln!(out, "generation {}", next.metadata().generation)?;
         }
+        [cmd, input, flag, generation, args @ ..] if cmd == "update" && flag == "--generation" => {
+            let base = open_generation(input, generation)?;
+            out.write_all(&xquery(&base, args, Some(Path::new(input)))?)?;
+        }
         [cmd, input, args @ ..] if cmd == "xquery" => {
-            out.write_all(&xquery(input, args)?)?;
+            out.write_all(&xquery(&Document::open(input)?, args, None)?)?;
         }
         [cmd, input, expr, bindings @ ..] if cmd == "query" => {
             let namespaces = bindings

@@ -84,7 +84,7 @@ earlier copies. All updates in `modify` see the original copies and must
 target them or their descendants. The `return` expression sees the updated
 trees and can return any ordinary query result.
 
-### Plan XQuery updates in Rust
+### Plan and commit XQuery updates
 
 Compile update syntax with `Query::xquery` and inspect the resulting pending
 updates with `plan_updates`. Every selector reads the original snapshot.
@@ -112,7 +112,20 @@ support `into`, `as first into`, `as last into`, `before` and `after`.
 `PendingUpdateList::apply()` returns a validated in-memory candidate. It
 preserves surviving node IDs and allocates fresh IDs for copies. The source
 document and file stay unchanged. Treat candidate IDs as provisional until
-publication. Ordinary evaluation and the CLI reject top-level updating queries.
+publication. For a plan built from an open snapshot, call
+`plan.commit("books.yax")?` to validate and publish it atomically.
+Ordinary evaluation and the `xquery` command remain read-only.
+
+```sh
+yax-db nodes books.yax
+yax-db update books.yax --generation 1 'insert node <book/> into /books'
+yax-db update books.yax --generation 2 --file changes.xq
+```
+
+Use the generation reported by `nodes`. An empty plan checks the base and
+leaves the generation unchanged. On conflict, reopen and review the query
+against the current data. If `CommitError::outcome_unknown()` returns a
+token, [reconcile the snapshot](docs/transaction-design.md#readers-and-recovery) before retrying.
 
 ### Import an XQuery library
 
