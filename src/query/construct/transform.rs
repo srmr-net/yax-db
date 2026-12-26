@@ -35,17 +35,17 @@ impl Query {
         let mut modify = ctx.clone();
         modify.updates = Some(sink.clone());
         self.eval(&t.modify, &modify, &mut vec![])?;
-        let entries = std::mem::take(&mut sink.lock().unwrap().entries);
-        let mut changes = Changes::default();
-        for entry in &entries {
-            changes
-                .by_target
-                .entry(entry.target)
-                .or_default()
-                .push(&entry.action);
-        }
+        let sink = sink.lock().unwrap();
+        let changes = Changes::compile(&sink).map_err(|code| {
+            Error::new(
+                &self.source,
+                t.modify.offset,
+                code,
+                "invalid transform updates",
+            )
+        })?;
         for ((name, _), root) in t.bindings.iter().zip(roots) {
-            let result = changes.apply(&root, self.copy_namespaces).map_err(|code| {
+            let result = changes.apply(&root).map_err(|code| {
                 Error::new(
                     &self.source,
                     t.modify.offset,
@@ -60,7 +60,7 @@ impl Query {
 }
 
 fn build(_: BuildError) -> ErrorCode {
-    Unsupported
+    XUDY0021
 }
 
 fn finish<'a>(b: DocumentBuilder, pre: usize, source: &Node<'_>) -> Result<Node<'a>, ErrorCode> {
@@ -98,42 +98,211 @@ fn copy_root<'a>(source: &Node<'_>, mode: CopyNamespaces) -> Result<Node<'a>, Er
     finish(b, pre, source)
 }
 
+/// Compile against original identities, then emit the net effect once in
+/// document order. Lists at a common insertion position retain query order.
 #[derive(Default)]
-struct Changes<'b, 'a> {
-    by_target: HashMap<crate::NodeRef, Vec<&'b Action<'a>>>,
+struct Effects<'b, 'a> {
+    name: Option<Name<'b>>,
+    value: Option<&'b str>,
+    attributes: Vec<&'b Node<'a>>,
+    inserts: Vec<(Placement, &'b [Node<'a>], CopyNamespaces)>,
+    replacement: Option<(&'b [Node<'a>], CopyNamespaces)>,
+    delete: bool,
 }
 
-fn renamed<'a>(actions: &[&'a Action<'_>]) -> Option<Name<'a>> {
-    actions.iter().find_map(|action| match action {
-        Action::RenameComputed { prefix, name } => Some(Name {
-            prefix,
-            local: &name.local,
-            uri: &name.uri,
-        }),
-        Action::Rename(name) => Some(*name),
-        _ => None,
+#[derive(Default)]
+struct Changes<'b, 'a> {
+    by_target: HashMap<crate::NodeRef, Effects<'b, 'a>>,
+    empty: Effects<'b, 'a>,
+}
+
+type Retained = Vec<(usize, u64)>;
+
+pub(in crate::query) fn apply_updates<'a>(
+    sink: &Sink<'a>,
+    base: &'a Document,
+) -> Result<Document, update::UpdateError> {
+    let fail = |code| Error::new("", 0, code, "invalid pending update result");
+    let changes = Changes::compile(sink).map_err(fail)?;
+    let mut b = DocumentBuilder::default();
+    let mut retained = vec![];
+    changes
+        .emit(
+            &sink.roots[0],
+            &mut b,
+            &mut Content::default(),
+            &mut retained,
+        )
+        .map_err(fail)?;
+    crate::storage::batch::finish_updates(b, base.metadata(), retained).map_err(|err| match err {
+        crate::EditError::InvalidXml | crate::EditError::Build(_) => fail(XUDY0021).into(),
+        other => other.into(),
     })
 }
 
 impl<'b, 'a> Changes<'b, 'a> {
-    fn at(&self, node: &Node<'_>) -> &[&'b Action<'a>] {
-        self.by_target
-            .get(&node.document().node_ref(node.pre()).unwrap())
-            .map_or(&[], Vec::as_slice)
+    fn compile(sink: &'b Sink<'a>) -> Result<Self, ErrorCode> {
+        let mut changes = Self::default();
+        let mut affected = std::collections::BTreeMap::new();
+        for (entry, &mode) in sink.entries.iter().zip(&sink.modes) {
+            let (root, p) = sink
+                .roots
+                .iter()
+                .find_map(|r| r.document().resolve(entry.target).map(|p| (r, p)))
+                .ok_or(XUDY0021)?;
+            let target = root.at(p);
+            let parent = || {
+                target
+                    .document()
+                    .table()
+                    .parent(p)
+                    .filter(|_| p != target.root_pre())
+                    .map(|i| root.at(i))
+            };
+            let effects = changes.by_target.entry(entry.target).or_default();
+            match &entry.action {
+                Action::Rename(n) => effects.name = Some(*n),
+                Action::RenameComputed { prefix, name } => {
+                    effects.name = Some(Name {
+                        prefix,
+                        uri: &name.uri,
+                        local: &name.local,
+                    })
+                }
+                Action::ReplaceValue(s) => effects.value = Some(s),
+                Action::Delete => effects.delete = true,
+                Action::ReplaceNode(nodes) => effects.replacement = Some((nodes, mode)),
+                Action::Insert(pos, nodes) => {
+                    let split = nodes.partition_point(|n| matches!(n.kind(), Value(Attribute(_))));
+                    if split < nodes.len() {
+                        effects.inserts.push((*pos, &nodes[split..], mode));
+                    }
+                    if split > 0 {
+                        let owner = if matches!(pos, Placement::Before | Placement::After) {
+                            parent().ok_or(XUDY0029)?
+                        } else {
+                            target.clone()
+                        };
+                        let key = reference(&owner);
+                        changes
+                            .by_target
+                            .entry(key)
+                            .or_default()
+                            .attributes
+                            .extend(&nodes[..split]);
+                        affected.insert(owner.order_key(), owner);
+                    }
+                    continue;
+                }
+            }
+            if let Some(name) = effects.name
+                && (!crate::import::ncname(name.local)
+                    || !crate::storage::valid_declaration(name.prefix, name.uri)
+                    || matches!(target.kind(), Value(ProcessingInstruction(_)))
+                        && (!name.uri.is_empty() || name.local.eq_ignore_ascii_case("xml"))
+                    || matches!(target.kind(), Value(Attribute(_)))
+                        && name.uri.is_empty()
+                        && name.local == "xmlns")
+            {
+                return Err(XUDY0021);
+            }
+            if let Some(s) = effects.value {
+                if crate::import::valid_chars(s).is_err() {
+                    return Err(XUDY0021);
+                }
+                match target.kind() {
+                    Value(Comment) if s.contains("--") || s.ends_with('-') => return Err(XQDY0072),
+                    Value(ProcessingInstruction(_)) if s.contains("?>") => return Err(XQDY0026),
+                    _ => (),
+                }
+            }
+            let owner = match target.kind() {
+                Value(Attribute(_)) => parent(),
+                Element(_) if effects.name.is_some() => Some(target),
+                _ => None,
+            };
+            if let Some(owner) = owner {
+                affected.insert(owner.order_key(), owner);
+            }
+        }
+        // Detached subtrees must also satisfy final attribute constraints.
+        for owner in affected.values() {
+            changes.validate_element(owner)?;
+        }
+        Ok(changes)
     }
 
-    fn apply(&self, root: &Node<'a>, mode: CopyNamespaces) -> Result<Node<'a>, ErrorCode> {
+    fn at(&self, n: &Node<'_>) -> &Effects<'b, 'a> {
+        self.by_target.get(&reference(n)).unwrap_or(&self.empty)
+    }
+
+    fn validate_element(&self, n: &Node<'a>) -> Result<(), ErrorCode> {
+        let d = n.document();
+        let p = n.pre();
+        let existing = functions::nodes::bindings(d, p);
+        let mut added = HashMap::new();
+        let mut names = HashSet::new();
+        let mut binding = |name: Name<'_>, attribute: bool| -> Result<(), ErrorCode> {
+            if attribute && name.prefix.is_empty() {
+                return Ok(());
+            }
+            if existing
+                .get(name.prefix)
+                .is_some_and(|uri| *uri != name.uri)
+            {
+                return Err(XUDY0023);
+            }
+            if added
+                .insert(name.prefix.to_owned(), name.uri.to_owned())
+                .is_some_and(|uri| uri != name.uri)
+            {
+                return Err(XUDY0024);
+            }
+            Ok(())
+        };
+        let effects = self.at(n);
+        if let Some(name) = effects.name {
+            binding(name, false)?;
+        }
+        let mut attr = |name: Name<'_>| -> Result<(), ErrorCode> {
+            if !names.insert((name.uri.to_owned(), name.local.to_owned())) {
+                return Err(XUDY0021);
+            }
+            Ok(())
+        };
+        for i in d.table().attributes(p).unwrap() {
+            let a = self.at(&n.at(i));
+            if let Some(name) = a.name {
+                binding(name, true)?;
+            }
+            if let Some((nodes, _)) = a.replacement {
+                for node in nodes {
+                    let name = node.document().name(node.pre()).unwrap();
+                    binding(name, true)?;
+                    attr(name)?;
+                }
+            } else if !a.delete {
+                attr(a.name.unwrap_or_else(|| d.name(i).unwrap()))?;
+            }
+        }
+        for node in &effects.attributes {
+            let name = node.document().name(node.pre()).unwrap();
+            binding(name, true)?;
+            attr(name)?;
+        }
+        Ok(())
+    }
+
+    fn apply(&self, root: &Node<'a>) -> Result<Node<'a>, ErrorCode> {
         if self.by_target.is_empty() {
             return Ok(root.clone());
         }
         let mut b = DocumentBuilder::fragment();
-        let mut content = Content::default();
         let attr = matches!(root.kind(), Value(Attribute(_)));
         if attr {
             b.start_element(Name::unqualified("owner")).map_err(build)?;
         }
-        self.emit(root, &mut b, &mut content, mode)?;
-        content.flush(&mut b).map_err(build)?;
+        self.emit(root, &mut b, &mut Content::default(), &mut vec![])?;
         if attr {
             b.end_element().map_err(build)?;
         }
@@ -145,19 +314,12 @@ impl<'b, 'a> Changes<'b, 'a> {
         n: &Node<'a>,
         b: &mut DocumentBuilder,
         parent: &mut Content,
-        mode: CopyNamespaces,
+        retained: &mut Retained,
     ) -> Result<(), ErrorCode> {
-        let actions = self.at(n);
-        if n.pre() != n.root_pre() && actions.iter().any(|a| matches!(a, Action::Delete)) {
-            return Ok(());
-        }
-        if let Some(nodes) = actions.iter().find_map(|a| {
-            if let Action::ReplaceNode(nodes) = a {
-                Some(nodes)
-            } else {
-                None
-            }
-        }) {
+        let e = self.at(n);
+        // Replacement detaches the original node. A subsequent delete
+        // targets that detached node, never the replacement sequence.
+        if let Some((nodes, mode)) = e.replacement {
             for node in nodes {
                 append(parent, b, node, mode)?;
             }
@@ -165,40 +327,41 @@ impl<'b, 'a> Changes<'b, 'a> {
         }
         let doc = n.document();
         let p = n.pre();
-        let name = renamed(actions).or_else(|| doc.name(p));
-        let value = actions.iter().find_map(|a| {
-            if let Action::ReplaceValue(s) = a {
-                Some(s.as_str())
-            } else {
-                None
-            }
-        });
-        let text = || value.or_else(|| doc.value(p)).unwrap_or_default();
+        if p != n.root_pre() && e.delete {
+            return Ok(());
+        }
+        let name = e.name.or_else(|| doc.name(p));
+        let text = || e.value.or_else(|| doc.value(p)).unwrap_or_default();
+        if !matches!(n.kind(), Value(Text | Attribute(_))) {
+            parent.flush(b).map_err(build)?;
+            parent.has_child = true;
+        }
+        // Text is buffered until the next non-text child. Only the first
+        // nonempty contributor to the run owns the resulting record.
+        if n.reference().is_some()
+            && p != 0
+            && (n.kind() != Value(Text) || (parent.text.is_empty() && !text().is_empty()))
+        {
+            retained.push((b.next_pre(), doc.table().records()[p].id()));
+        }
         match n.kind() {
-            Value(Attribute(_)) => {
-                attribute(parent, b, name.unwrap(), text())?;
-            }
-            Value(Text) if n.root_pre() == p => {
+            Value(Attribute(_)) => attribute(parent, b, name.unwrap(), text())?,
+            Value(Text) if p == n.root_pre() => {
                 b.text(text()).map_err(build)?;
             }
             Value(Text) => parent.text.push_str(text()),
-            Value(Comment) | Value(ProcessingInstruction(_)) => {
-                parent.flush(b).map_err(build)?;
-                if let Some(name) = name {
-                    b.processing_instruction(name.local, text())
-                        .map_err(build)?;
-                } else {
-                    b.comment(text()).map_err(build)?;
-                }
-                parent.has_child = true;
+            Value(Comment) => {
+                b.comment(text()).map_err(build)?;
+            }
+            Value(ProcessingInstruction(_)) => {
+                b.processing_instruction(name.unwrap().local, text())
+                    .map_err(build)?;
             }
             Value(ValueKind::Namespace(_)) => {
                 b.namespace_node(name.map_or("", |q| q.local), text())
                     .map_err(build)?;
             }
             Root | Element(_) => {
-                parent.flush(b).map_err(build)?;
-                parent.has_child = true;
                 let mut content = Content::default();
                 if let Some(name) = name {
                     let owner = b.start_element(name).map_err(build)?;
@@ -212,64 +375,72 @@ impl<'b, 'a> Changes<'b, 'a> {
                     }
                     for (prefix, uri) in doc.declarations(p) {
                         if prefix == name.prefix && uri != name.uri {
+                            if prefix.is_empty() && uri.is_empty() {
+                                continue;
+                            }
                             return Err(XUDY0023);
                         }
                         b.declare(owner, prefix, uri).map_err(build)?;
                         content.prefixes.insert(prefix.into(), uri.into());
                     }
                     for i in doc.table().attributes(p).unwrap() {
-                        self.emit(&n.at(i), b, &mut content, mode)?;
+                        self.emit(&n.at(i), b, &mut content, retained)?;
+                    }
+                    for attr in &e.attributes {
+                        attribute(
+                            &mut content,
+                            b,
+                            attr.document().name(attr.pre()).unwrap(),
+                            &attr.string_value(),
+                        )?;
                     }
                 }
-                let children = || {
-                    std::iter::successors(doc.table().first_child(p), |&i| {
-                        doc.table().next_sibling(i)
-                    })
-                };
-                // Attributes from any insertion position belong to the parent,
-                // before its child sequence. Validate the final expanded names.
-                let insert = |content: &mut Content,
-                              b: &mut DocumentBuilder,
-                              at: &Node<'a>,
-                              positions: &[Placement],
-                              attrs: bool|
-                 -> Result<(), ErrorCode> {
-                    for action in self.at(at) {
-                        if let Action::Insert(pos, nodes) = action
-                            && positions.contains(pos)
-                        {
-                            for node in nodes {
-                                if matches!(node.kind(), Value(Attribute(_))) == attrs {
-                                    append(content, b, node, mode)?;
-                                }
-                            }
-                        }
-                    }
-                    Ok(())
-                };
-                use Placement::*;
-                insert(&mut content, b, n, &[First, Into, Last], true)?;
-                for i in children() {
-                    insert(&mut content, b, &n.at(i), &[Before, After], true)?;
-                }
-                if let Some(s) = value {
+                // Replacing element content supersedes every child update,
+                // including insertions, but preserves the updated attributes.
+                if let Some(s) = e.value {
                     content.text.push_str(s);
                 } else {
-                    insert(&mut content, b, n, &[First], false)?;
-                    for i in children() {
+                    use Placement::*;
+                    e.insert(First, &mut content, b)?;
+                    for i in std::iter::successors(doc.table().first_child(p), |&i| {
+                        doc.table().next_sibling(i)
+                    }) {
                         let child = n.at(i);
-                        insert(&mut content, b, &child, &[Before], false)?;
+                        let edits = self.at(&child);
+                        edits.insert(Before, &mut content, b)?;
                         stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-                            self.emit(&child, b, &mut content, mode)
+                            self.emit(&child, b, &mut content, retained)
                         })?;
-                        insert(&mut content, b, &child, &[After], false)?;
+                        edits.insert(After, &mut content, b)?;
                     }
-                    insert(&mut content, b, n, &[Into], false)?;
-                    insert(&mut content, b, n, &[Last], false)?;
+                    e.insert(Into, &mut content, b)?;
+                    e.insert(Last, &mut content, b)?;
                 }
                 content.flush(b).map_err(build)?;
                 if name.is_some() {
                     b.end_element().map_err(build)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn reference(n: &Node<'_>) -> crate::NodeRef {
+    n.document().node_ref(n.pre()).unwrap()
+}
+
+impl Effects<'_, '_> {
+    fn insert(
+        &self,
+        position: Placement,
+        content: &mut Content,
+        b: &mut DocumentBuilder,
+    ) -> Result<(), ErrorCode> {
+        for &(pos, nodes, mode) in &self.inserts {
+            if pos == position {
+                for node in nodes {
+                    append(content, b, node, mode)?;
                 }
             }
         }
@@ -283,14 +454,6 @@ fn attribute(
     name: Name<'_>,
     value: &str,
 ) -> Result<(), ErrorCode> {
-    if !name.prefix.is_empty()
-        && content
-            .prefixes
-            .get(name.prefix)
-            .is_some_and(|uri| uri != name.uri)
-    {
-        return Err(XUDY0023);
-    }
     content
         .attribute(b, name, value)
         .map_err(|e| if e == XQDY0025 { XUDY0021 } else { e })?;
@@ -310,6 +473,8 @@ fn append(
             &node.string_value(),
         )
     } else {
-        content.copy(b, node, mode)
+        content
+            .copy(b, node, mode)
+            .map_err(|e| if e == Unsupported { XUDY0021 } else { e })
     }
 }

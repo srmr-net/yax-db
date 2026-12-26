@@ -400,3 +400,40 @@ fn run_sequence(mut seed: u32) {
     fs::remove_file(&path).unwrap();
     fs::remove_file(path.with_extension("yax.lock")).unwrap();
 }
+
+#[test]
+fn update_candidate_checks_exhaustion_and_depth() {
+    use crate::query::{DynamicContext, Query, update::UpdateError};
+    let apply = |doc: &Document, source: &str| {
+        Query::xquery(source)
+            .unwrap()
+            .plan_updates(doc, &DynamicContext::default())
+            .unwrap()
+            .apply()
+    };
+    let mut d = Document::from_xml("<r/>").unwrap();
+    d.identity.metadata.next_id = u64::MAX;
+    assert!(matches!(
+        apply(&d, "insert node <x/> into /r"),
+        Err(UpdateError::Storage(Error::Exhausted))
+    ));
+    assert_eq!(
+        apply(&d, "rename node /r as 'new'").unwrap().node_ref(1),
+        d.node_ref(1)
+    );
+    d.identity.metadata.generation = u64::MAX;
+    assert!(matches!(
+        apply(&d, "rename node /r as 'new'"),
+        Err(UpdateError::Storage(Error::Exhausted))
+    ));
+    let deep = Document::from_xml(&format!(
+        "{}{}",
+        "<a>".repeat(MAX_DEPTH),
+        "</a>".repeat(MAX_DEPTH)
+    ))
+    .unwrap();
+    assert!(matches!(
+        apply(&deep, "insert node <extra/> into (//a)[last()]"),
+        Err(UpdateError::Storage(Error::Depth))
+    ));
+}

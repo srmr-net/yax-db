@@ -256,3 +256,35 @@ fn update_lists_cannot_cross_generations_even_for_surviving_ids() {
     ));
     assert!(latest.entries().is_empty());
 }
+
+#[test]
+fn mapped_update_candidate_round_trips_without_mutating_the_base() {
+    use yax_db::query::{DynamicContext, Query};
+    let dir = Fixture::new();
+    let path = dir.0.join("base.yax");
+    let candidate = dir.0.join("result.yax");
+    Document::from_xml("<r xmlns:p='urn:p'><p:a id='1'>long external content</p:a></r>")
+        .unwrap()
+        .save_new(&path)
+        .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    // SAFETY: the input is private and only the separate result path is written.
+    let base = unsafe { Document::open_mapped(&path).unwrap() };
+    let result =
+        Query::xquery("insert node /r/* before /r/*, replace value of node /r/*/@id with 2")
+            .unwrap()
+            .plan_updates(&base, &DynamicContext::default())
+            .unwrap()
+            .apply()
+            .unwrap();
+    result.save_new(&candidate).unwrap();
+    let reopened = Document::open(&candidate).unwrap();
+    assert_eq!(reopened.metadata(), result.metadata());
+    assert_eq!(reopened.resolve(base.node_ref(2).unwrap()), Some(5));
+    assert_eq!(
+        reopened.node_ref(2).unwrap().node_id,
+        base.metadata().next_id
+    );
+    assert_eq!(reopened.query("/r/Q{urn:p}a/@id").unwrap(), ["1", "2"]);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}

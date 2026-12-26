@@ -1,5 +1,4 @@
-//! Read-only XQuery Update planning. A list describes effects on one immutable
-//! tree. Building or merging a list never applies those effects.
+//! XQuery Update planning and private candidate construction. No disk writes.
 use super::{parser::control::Control, *};
 use crate::{Name, NodeKind, NodeRef, SnapshotMetadata, ValueKind};
 use NodeKind::{Document as Root, Element, Value};
@@ -80,6 +79,8 @@ pub struct PendingUpdate<'a> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
+    #[error(transparent)]
+    Storage(#[from] crate::EditError),
     #[error(transparent)]
     Query(#[from] Error),
     #[error("target is not a stored node in the selected snapshot")]
@@ -309,7 +310,8 @@ pub struct PendingUpdateList<'a> {
 
 #[derive(Debug)]
 pub(super) struct Sink<'a> {
-    roots: Vec<Node<'a>>,
+    pub(super) roots: Vec<Node<'a>>,
+    pub(super) modes: Vec<CopyNamespaces>,
     pub(super) entries: Vec<PendingUpdate<'a>>,
     conflicts: std::collections::HashSet<(NodeRef, ErrorCode)>,
 }
@@ -318,18 +320,20 @@ impl<'a> Sink<'a> {
     pub(super) fn new(roots: Vec<Node<'a>>) -> Self {
         Self {
             roots,
+            modes: vec![],
             entries: vec![],
             conflicts: Default::default(),
         }
     }
     pub(super) fn rollback(&mut self, checkpoint: usize) {
+        self.modes.truncate(checkpoint);
         for entry in self.entries.drain(checkpoint..) {
             if let Some(code) = entry.action.conflict() {
                 self.conflicts.remove(&(entry.target, code));
             }
         }
     }
-    fn push(&mut self, update: PendingUpdate<'a>) -> Result<()> {
+    fn push(&mut self, update: PendingUpdate<'a>, mode: CopyNamespaces) -> Result<()> {
         let (root, pre) = self
             .roots
             .iter()
@@ -347,6 +351,7 @@ impl<'a> Sink<'a> {
         {
             return Err(conflict(code));
         }
+        self.modes.push(mode);
         self.entries.push(update);
         Ok(())
     }
@@ -365,7 +370,15 @@ impl<'a> PendingUpdateList<'a> {
         &self.sink.entries
     }
     pub fn push(&mut self, update: PendingUpdate<'a>) -> Result<()> {
-        self.sink.push(update)
+        self.sink.push(update, CopyNamespaces::default())
+    }
+    /// Build a validated in-memory candidate. The base and any on-disk
+    /// snapshot remain unchanged. An empty list preserves the generation.
+    pub fn apply(&self) -> Result<Document> {
+        if self.entries().is_empty() {
+            return Ok(self.base.detached_snapshot());
+        }
+        construct::apply_updates(&self.sink, self.base)
     }
     /// Preflight the complete incoming list before changing either index or entries.
     pub fn merge(&mut self, other: Self) -> Result<()> {
@@ -381,6 +394,7 @@ impl<'a> PendingUpdateList<'a> {
         }
         self.sink.conflicts.extend(other.sink.conflicts);
         self.sink.entries.extend(other.sink.entries);
+        self.sink.modes.extend(other.sink.modes);
         Ok(())
     }
 }
@@ -667,10 +681,13 @@ impl Query {
                 .document()
                 .node_ref(node.pre())
                 .ok_or_else(|| fail(Unsupported, "missing target"))?;
-            sink.push(PendingUpdate {
-                target: reference,
-                action,
-            })
+            sink.push(
+                PendingUpdate {
+                    target: reference,
+                    action,
+                },
+                self.copy_namespaces,
+            )
             .map_err(|e| match e {
                 UpdateError::Query(e) => {
                     Error::new(&self.source, target.offset, e.code, &e.message)

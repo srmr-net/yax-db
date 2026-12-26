@@ -121,7 +121,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Evaluate copy-modify-return expressions on private XDM trees.
 - [x] Link and evaluate named `declare %updating function` calls.
 - [x] Support updating inline functions, function tests and dynamic updating invocation.
-- [ ] Validate final tree constraints, namespace fixup and fresh IDs for copied content.
+- [x] Apply ordered pending updates, validate final trees, fix namespaces and assign stable IDs.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
 
 ### Native XSLT 3.0 and future 4.0 support

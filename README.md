@@ -100,13 +100,19 @@ let query = Query::xquery(r#"
 "#).unwrap();
 let plan = query.plan_updates(&doc, &DynamicContext::default()).unwrap();
 assert_eq!(plan.entries().len(), 3);
+let candidate = plan.apply().unwrap();
+assert_eq!(candidate.query("string(/books/title/@id)").unwrap(), ["2"]);
+assert_eq!(candidate.resolve(doc.node_ref(2).unwrap()), Some(2));
 assert_eq!(doc.query("count(/books/book)").unwrap(), ["1"]);
 ```
 
 Use `delete nodes /books/book` to select multiple deletion targets or
 `replace node /books/book[1] with <book/>` to replace a subtree. Inserts
 support `into`, `as first into`, `as last into`, `before` and `after`.
-Planning is read-only. Ordinary evaluation and the CLI reject updating queries.
+`PendingUpdateList::apply()` returns a validated in-memory candidate. It
+preserves surviving node IDs and allocates fresh IDs for copies. The source
+document and file stay unchanged. Treat candidate IDs as provisional until
+publication. Ordinary evaluation and the CLI reject top-level updating queries.
 
 ### Import an XQuery library
 

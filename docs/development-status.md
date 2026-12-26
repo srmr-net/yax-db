@@ -168,8 +168,13 @@ streaming the return expression. Both the initial copies and rebuilt trees
 can be resident at once. Strict mode requires simple copy sources and
 returns, with an updating or vacuous modify clause.
 
-Stored update plans still need final XML and namespace validation and
-publication through the storage transaction. The planner cannot commit changes.
+`PendingUpdateList::apply()` builds a private candidate with the original
+database UUID. The shared transform engine resolves insertion positions,
+replacement and deletion against the original tree. It checks namespace
+conflicts and final expanded attribute names. Storage validates document
+shape, XML content and depth, then exposes the candidate with a rebuilt
+ID index. See [update application](transaction-design.md#xquery-update-application).
+Atomic publication through the storage transaction remains pending.
 
 ## Streaming benchmark
 

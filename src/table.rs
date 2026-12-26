@@ -117,6 +117,10 @@ impl Default for TableBuilder {
 }
 
 impl TableBuilder {
+    pub(crate) fn next_pre(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub(crate) fn assign_id(&mut self, pre: usize, id: u64) {
         self.nodes[pre].set_id(id);
     }

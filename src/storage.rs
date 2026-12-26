@@ -255,6 +255,10 @@ pub(crate) fn valid_declaration(prefix: &str, uri: &str) -> bool {
         && crate::import::valid_chars(uri).is_ok()
 }
 impl DocumentBuilder {
+    pub(crate) fn next_pre(&self) -> usize {
+        self.table.next_pre()
+    }
+
     pub(crate) fn fragment() -> Self {
         let mut builder = Self::default();
         builder.table.fragment = true;

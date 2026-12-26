@@ -97,6 +97,39 @@ impl<'a> Item<'a> {
             }
         })
     }
+    fn validate(self) -> Result<()> {
+        match self {
+            Self::Element(n) => check_name(n, false)?,
+            Self::Attribute(n, s) => {
+                check_name(n, true)?;
+                valid_chars(s).map_err(|_| Error::InvalidXml)?;
+            }
+            Self::Text(s) if s.is_empty() || valid_chars(s).is_err() => {
+                return Err(Error::InvalidXml);
+            }
+            Self::Comment(s)
+                if valid_chars(s).is_err()
+                    || s.contains("--")
+                    || s.ends_with('-')
+                    || s.contains('\r') =>
+            {
+                return Err(Error::InvalidXml);
+            }
+            Self::Instruction(n, s)
+                if n.len() > u32::MAX as usize
+                    || !ncname(n)
+                    || n.eq_ignore_ascii_case("xml")
+                    || valid_chars(s).is_err()
+                    || s.contains("?>")
+                    || s.contains('\r')
+                    || s.starts_with([' ', '\t', '\n']) =>
+            {
+                return Err(Error::InvalidXml);
+            }
+            _ => (),
+        }
+        Ok(())
+    }
     fn attribute(self) -> bool {
         matches!(self, Self::Attribute(..))
     }
@@ -345,6 +378,7 @@ impl<'a> Output<'a> {
         existing: Option<u64>,
         source: Option<(&'a Document, usize, bool)>,
     ) -> Result<()> {
+        item.validate()?;
         let id = match existing {
             Some(id) => id,
             None => {
@@ -354,9 +388,6 @@ impl<'a> Output<'a> {
             }
         };
         if let Item::Text(s) = item {
-            if s.is_empty() || valid_chars(s).is_err() {
-                return Err(Error::InvalidXml);
-            }
             if let Some((_, text)) = &mut self.text {
                 if s.len() > u32::MAX as usize - text.len() {
                     return Err(Error::Build(BuildError::ValueTooLong));
@@ -370,7 +401,6 @@ impl<'a> Output<'a> {
         self.flush_text()?;
         let pre = match item {
             Item::Element(n) => {
-                check_name(n, false)?;
                 self.depth += 1;
                 if self.depth > MAX_DEPTH {
                     return Err(Error::Depth);
@@ -390,9 +420,7 @@ impl<'a> Output<'a> {
                 pre
             }
             Item::Attribute(n, s) => {
-                check_name(n, true)?;
                 if !self.attributes.insert((n.uri, n.local))
-                    || valid_chars(s).is_err()
                     || (!n.prefix.is_empty()
                         && self
                             .bindings
@@ -403,29 +431,8 @@ impl<'a> Output<'a> {
                 }
                 self.builder.attribute(n, s)?
             }
-            Item::Comment(s) => {
-                if valid_chars(s).is_err()
-                    || s.contains("--")
-                    || s.ends_with('-')
-                    || s.contains('\r')
-                {
-                    return Err(Error::InvalidXml);
-                }
-                self.builder.comment(s)?
-            }
-            Item::Instruction(n, s) => {
-                if n.len() > u32::MAX as usize
-                    || !ncname(n)
-                    || n.eq_ignore_ascii_case("xml")
-                    || valid_chars(s).is_err()
-                    || s.contains("?>")
-                    || s.contains('\r')
-                    || s.starts_with([' ', '\t', '\n'])
-                {
-                    return Err(Error::InvalidXml);
-                }
-                self.builder.processing_instruction(n, s)?
-            }
+            Item::Comment(s) => self.builder.comment(s)?,
+            Item::Instruction(n, s) => self.builder.processing_instruction(n, s)?,
             Item::Text(_) => unreachable!(),
         };
         self.builder.table.assign_id(pre, id);
@@ -453,6 +460,81 @@ impl<'a> Output<'a> {
             },
         })
     }
+}
+
+/// Finish an XQuery rebuild in output order. Only surviving original
+/// records carry a retained ID. Copies never inherit their source IDs.
+pub(crate) fn finish_updates(
+    mut builder: DocumentBuilder,
+    mut meta: SnapshotMetadata,
+    retained: Vec<(usize, u64)>,
+) -> Result<Document> {
+    meta.generation = meta.generation.checked_add(1).ok_or(Error::Exhausted)?;
+    let mut retained = retained.into_iter().peekable();
+    for pre in 1..builder.next_pre() {
+        let id = if let Some((_, id)) = retained.next_if(|(p, _)| *p == pre) {
+            id
+        } else {
+            let id = meta.next_id;
+            meta.next_id = id.checked_add(1).ok_or(Error::Exhausted)?;
+            id
+        };
+        builder.table.assign_id(pre, id);
+    }
+    if retained.next().is_some() {
+        return Err(Error::Conflict);
+    }
+    let mut doc = builder.finish()?;
+    if doc.identity.positions.len() != doc.table.records().len() {
+        return Err(Error::Conflict);
+    }
+    doc.identity.metadata = meta;
+    validate_tree(&doc)?;
+    Ok(doc)
+}
+
+// Builder enforces a single document element, attribute placement and no
+// top-level text. Check every record, including newly copied subtrees.
+fn validate_tree(doc: &Document) -> Result<()> {
+    let mut ends = Vec::new();
+    let mut attributes = HashSet::new();
+    let mut bindings = HashMap::new();
+    for (pre, record) in doc.table.records().iter().enumerate().skip(1) {
+        while ends.last() == Some(&pre) {
+            ends.pop();
+        }
+        let item = Item::read(doc, pre)?;
+        item.validate()?;
+        match item {
+            Item::Element(n) => {
+                if ends.len() >= MAX_DEPTH {
+                    return Err(Error::Depth);
+                }
+                ends.push(pre + record.subtree_size() as usize);
+                attributes.clear();
+                bindings.clear();
+                bindings.insert(n.prefix, n.uri);
+                for (prefix, uri) in doc.declarations(pre) {
+                    if !super::valid_declaration(prefix, uri)
+                        || bindings.insert(prefix, uri).is_some_and(|old| old != uri)
+                    {
+                        return Err(Error::InvalidXml);
+                    }
+                }
+            }
+            Item::Attribute(n, _)
+                if !attributes.insert((n.uri, n.local))
+                    || (!n.prefix.is_empty()
+                        && bindings
+                            .insert(n.prefix, n.uri)
+                            .is_some_and(|old| old != n.uri)) =>
+            {
+                return Err(Error::InvalidXml);
+            }
+            _ => (),
+        }
+    }
+    Ok(())
 }
 
 /// Prepare a candidate against the captured generation. The caller must still

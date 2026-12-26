@@ -5,6 +5,7 @@ mod transform;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 use parser::direct::{Constructor, Part, declaration, resolve};
 use std::collections::HashSet;
+pub(super) use transform::apply_updates;
 
 impl Query {
     pub(super) fn construct<'a>(

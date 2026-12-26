@@ -72,6 +72,7 @@ pub enum ErrorCode {
     XUDY0014,
     XUDY0021,
     XUDY0023,
+    XUDY0024,
     XUDY0009,
     XUDY0015,
     XUDY0016,

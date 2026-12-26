@@ -47,6 +47,40 @@ Fresh imports receive a new UUID, generation 1, and `next_id = record_count`.
 Restoring an older backup or creating a writable fork must also assign a
 fresh UUID so divergent histories cannot reuse references.
 
+## XQuery Update application
+
+`Query::plan_updates` collects primitives against a single snapshot.
+`PendingUpdateList::apply()` builds a candidate without acquiring a writer
+lock or changing the source. An empty list preserves the generation.
+A nonempty list advances it once. Candidates derived from the same base
+can reserve overlapping IDs. Never publish them independently as successive
+versions of one database.
+
+The rebuild computes the net effect of the
+[update phases](https://www.w3.org/TR/xquery-update-30/#upd_applyUpdates)
+before emitting nodes in preorder.
+
+1. Resolve renames, attribute insertions, ordinary inserts and scalar values.
+2. Place positional inserts around original anchors. Maintain list order at
+   each position. Plain `into` appends after original children and before
+   `as last into`.
+3. Substitute replacement sequences. An anchor's surrounding inserts remain.
+4. Replace element content, retaining updated attributes.
+5. Delete original targets. Deleting an already replaced target leaves its
+   replacement intact. Coalesce adjacent text and omit empty text.
+
+Each insertion and replacement copies its original payload with the
+originating query's namespace policy. Conflicts with existing bindings raise
+`XUDY0023`. Conflicting new bindings raise `XUDY0024`. Validate final expanded
+attribute names even on detached elements. A stored document must have
+exactly one document element and no top-level text. Private XDM fragments
+can have a different shape.
+
+Retained records keep their IDs. New records receive consecutive IDs in
+final preorder. Check generation and ID arithmetic for overflow. A failed
+candidate consumes no IDs on the base. The eventual commit must recheck
+the live snapshot under the exclusive writer lock.
+
 ## Private batch preparation
 
 `src/storage/batch.rs` implements `rebuild(base, expected, edits)`. The
