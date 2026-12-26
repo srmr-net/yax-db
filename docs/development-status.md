@@ -132,8 +132,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   use Chrono's date range and default to UTC without an implicit timezone.
   Date and time pictures use ICU for geographic zones and short names.
   Time-only conversions use the reference date 1972-12-31.
-- The linker allows up to 256 libraries. Schema imports, custom annotation
-  handlers and dynamic updating calls remain pending. Native XSLT 3.0 and
+- The linker allows up to 256 libraries. Schema imports and custom annotation
+  handlers remain pending. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
@@ -149,10 +149,12 @@ discards the protected branch's pending updates. Strict mode rejects
 updates inside simple operands and mixtures of updates and non-vacuous
 values. The typed `UpdateExpr` API remains available for precomputed actions.
 
-[Named updating functions](query-engine.md#updating-functions) share the
-caller's pending update list. The linker resolves forward calls, recursion
-and library imports before checking update positions. Ordinary dynamic
-invocation of an updating function raises `XUDY0038`.
+[Updating functions](query-engine.md#updating-functions) share the caller's
+pending update list. After resolving forward calls and library imports,
+the linker infers the category of unannotated inline functions. Partial
+application and function coercion preserve the category. Use
+`invoke updating $f($node)` for an updating function item. Ordinary dynamic
+invocation raises `XUDY0038`.
 
 All selectors see the same original document. Each target uses a stable
 `NodeRef`. Lists can merge only within the same live document instance.

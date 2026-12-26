@@ -574,3 +574,182 @@ fn updating_function_in_a_simple_wrapper_and_named_reference() {
         XUDY0038
     );
 }
+
+#[test]
+fn updating_closures_capture_values_and_use_the_invoking_transform() {
+    let result = transformed(
+        r#"
+        declare function local:make($name as xs:string) as %updating function(*) {
+            %updating function($n as element()) { rename node $n as $name }
+        };
+        let $f := local:make("renamed")
+        return (
+            copy $c := <a/> modify invoke updating $f($c) return $c,
+            copy $c := <b/> modify invoke (: comment :) updating $f($c) return $c
+        )"#,
+    )
+    .unwrap();
+    assert_eq!(result, "<renamed/><renamed/>");
+    assert_eq!(
+        transformed(
+            r#"
+        declare variable $f := function($n) { local:remove($n) };
+        declare %updating function local:remove($n) { delete node $n };
+        copy $c := <r><x/><y/></r> modify invoke updating $f($c/x) return $c"#
+        )
+        .unwrap(),
+        "<r><y/></r>"
+    );
+}
+
+#[test]
+fn dynamic_updates_plan_and_propagate_through_coercion_and_partials() {
+    let query = q(r#"
+        declare %updating function local:apply(
+            $f as %updating("required") function(element()) as item()*, $n
+        ) { invoke updating $f($n) };
+        let $rename := %updating function($name,$node) { rename node $node as $name }
+        return local:apply($rename("b",?), /r/a[1])"#);
+    assert_eq!(query.expression_class(), ExpressionClass::Updating);
+    let d = doc();
+    let list = query.plan_updates(&d, &DynamicContext::default()).unwrap();
+    assert_eq!(list.entries().len(), 1);
+    assert_eq!(list.entries()[0].target, d.node_ref(2).unwrap());
+    assert!(matches!(&list.entries()[0].action,Action::RenameComputed{name,..} if name.local=="b"));
+    for call in [
+        "local:del#1($c/x)",
+        "function-lookup(xs:QName('local:del'),1)($c/x)",
+        "local:del(?)($c/x)",
+        "%updating function($x){delete node $x}($c/x)",
+        "(if(true()) then local:del#1 else ( ))($c/x)",
+    ] {
+        let source = format!(
+            "declare %updating function local:del($node){{delete node $node}}; copy $c := <r><x/></r> modify invoke updating {call} return $c"
+        );
+        assert_eq!(transformed(&source).unwrap(), "<r/>", "{call}");
+    }
+}
+
+#[test]
+fn update_category_assertions_match_function_items() {
+    let source = r#"
+        let $f := function($n as element()) { delete node $n }
+        let $s := function(){()}
+        return (
+            $f instance of %updating function(*),
+            $f instance of %updating("required") function(element()) as item()*,
+            $f instance of %updating function(xs:string) as item()*,
+            $f instance of %simple function(*),
+            $f instance of function(*),
+            $s instance of %updating function(*),
+            $s instance of %updating("required") function(*),
+            $s instance of %updating("prohibited") function(*),
+            $f instance of %updating("allowed") function(*),
+            map{} instance of %updating("required") function(*),
+            typeswitch($f) case %updating("required") function(*) return "u" default return "s"
+        )"#;
+    assert_eq!(
+        transformed(source).unwrap(),
+        "true true false false false true false true true false u"
+    );
+    assert_eq!(
+        transformed("copy $c := /r modify invoke updating function(){()}() return name($c)")
+            .unwrap(),
+        "r"
+    );
+}
+
+#[test]
+fn dynamic_update_errors_and_rollback() {
+    let decl =
+        "let $f := %updating function($node as element()) { rename node $node as 'x' } return ";
+    for (body, code) in [
+        ("$f(/r)", XUDY0038),
+        ("count(invoke updating $f(/r))", XUST0001),
+        ("invoke updating $f(?)", XPST0003),
+        ("invoke updating $f", XPST0003),
+        (
+            "copy $c := /r modify invoke updating $f() return $c",
+            XPTY0004,
+        ),
+        (
+            "copy $c := /r modify invoke updating ($f,$f)($c) return $c",
+            XPTY0004,
+        ),
+        (
+            "copy $c := /r modify invoke updating $f($c/a/@id) return $c",
+            XPTY0004,
+        ),
+        (
+            "copy $c := /r modify invoke updating <x/>() return $c",
+            XPTY0004,
+        ),
+        (
+            "copy $c := /r modify invoke updating $f(/r) return $c",
+            XUDY0014,
+        ),
+        (
+            "copy $c := /r modify (invoke updating $f($c),invoke updating $f($c)) return $c",
+            XUDY0015,
+        ),
+        ("$f instance of %updating %simple function(*)", XUST0034),
+        (
+            "let $s as function(element()) as item()* := $f return $s",
+            XPTY0004,
+        ),
+    ] {
+        assert_eq!(
+            transformed(&format!("{decl}{body}")).unwrap_err().code,
+            code,
+            "{body}"
+        );
+    }
+    for (source, code) in [
+        ("%simple function($x){delete node $x}", XUST0001),
+        ("%updating function(){1}", XUST0002),
+        ("%updating %simple function(){()}", XUST0033),
+        ("function($n) as item()* {delete node $n}", XUST0028),
+    ] {
+        assert_eq!(Query::xquery(source).unwrap_err().code, code);
+    }
+    assert_eq!(transformed(&format!("{decl}copy $c := <a/> modify try {{invoke updating $f($c), error()}} catch * {{invoke updating $f($c)}} return $c")).unwrap(),"<x/>");
+}
+
+#[test]
+fn host_can_inspect_updating_items_without_capturing_an_update_list() {
+    use yax_db::query::{Item, StaticContext};
+    let ctx = DynamicContext::default();
+    let items = q("%updating function() { () }").evaluate(&ctx).unwrap();
+    let [Item::Function(f)] = items.as_slice() else {
+        panic!()
+    };
+    assert!(f.is_updating());
+    assert_eq!(f.invoke(vec![]).unwrap_err(), XUDY0038);
+    let sc = StaticContext::default();
+    assert!(
+        sc.matches_type(&items, "%updating('required') function(*)")
+            .unwrap()
+    );
+    assert!(!sc.matches_type(&items, "function(*)").unwrap());
+    assert!(Query::xpath("invoke updating $f()").is_err());
+    assert_eq!(
+        Query::xquery("declare %updating function local:f(){()}; invoke updating local:f()")
+            .unwrap_err()
+            .code,
+        XPST0003
+    );
+}
+
+#[test]
+fn lookup_exposes_the_categories_visible_in_the_module() {
+    assert_eq!(
+        transformed(
+            r#"declare %updating function local:f(){()};
+        (function-lookup#2 instance of function(xs:QName,xs:integer) as %updating function(*)?,
+         function-lookup#2 instance of function(xs:QName,xs:integer) as function(*)?,
+         function-lookup(xs:QName("local:f"),0) instance of %updating("required") function(*))"#
+        )
+        .unwrap(),
+        "true false true"
+    );
+}

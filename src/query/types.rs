@@ -31,7 +31,7 @@ pub(super) enum ItemType {
     Any,
     Atomic(String),
     Node(Box<Test>),
-    Function,
+    Function(Category),
     Typed(Arc<Signature>),
     Map,
     Array,
@@ -39,8 +39,26 @@ pub(super) enum ItemType {
     ArrayOf(Box<SequenceType>),
 }
 
+/// XQuery Update function assertions. An unannotated test is simple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Category {
+    #[default]
+    Simple,
+    Allowed,
+    Required,
+}
+impl Category {
+    pub fn accepts(self, updating: bool) -> bool {
+        self == Self::Allowed || (self == Self::Required) == updating
+    }
+    fn subset(self, other: Self) -> bool {
+        other == Self::Allowed || self == other
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Signature {
+    pub category: Category,
     pub params: Vec<SequenceType>,
     pub result: SequenceType,
 }
@@ -49,7 +67,8 @@ impl Signature {
     pub fn conforms_to(&self, expected: &Self) -> bool {
         // A substitute must accept every argument allowed by the expected
         // signature and return only values allowed by its result type.
-        self.params.len() == expected.params.len()
+        self.category.subset(expected.category)
+            && self.params.len() == expected.params.len()
             && expected
                 .params
                 .iter()
@@ -98,11 +117,10 @@ impl ItemType {
     pub(super) fn subtype_of(&self, target: &Self) -> bool {
         use ItemType::*;
         match (self, target) {
-            (_, Any)
-            | (Function | Typed(_) | Map | Array, Function)
-            | (Map, Map)
-            | (Array, Array) => true,
-            (MapOf(..), Map | Function) | (ArrayOf(_), Array | Function) => true,
+            (_, Any) | (Map, Map) | (Array, Array) | (MapOf(..), Map) | (ArrayOf(_), Array) => true,
+            (Function(a), Function(b)) => a.subset(*b),
+            (Typed(a), Function(b)) => a.category.subset(*b),
+            (Map | MapOf(..) | Array | ArrayOf(_), Function(b)) => b.accepts(false),
             (MapOf(k, v), MapOf(l, w)) => subtype(k, l) && v.subtype_of(w),
             (ArrayOf(a), ArrayOf(b)) => a.subtype_of(b),
             (Atomic(a), Atomic(b)) => subtype(a, b),
@@ -116,7 +134,8 @@ impl ItemType {
                 } else {
                     "integer"
                 };
-                b.params.len() == 1
+                b.category.accepts(false)
+                    && b.params.len() == 1
                     && b.params[0]
                         .subtype_of(&SequenceType::Items(Atomic(key.into()), Occurrence::One))
                     && match self {
@@ -171,7 +190,8 @@ impl SequenceType {
             Occurrence::NonEmpty => !items.is_empty(),
         };
         fits && items.iter().all(|item| match (target, item) {
-            (ItemType::Any, _) | (ItemType::Function, Item::Function(_)) => true,
+            (ItemType::Any, _) => true,
+            (ItemType::Function(category), Item::Function(f)) => category.accepts(f.is_updating()),
             (ItemType::MapOf(k, v), Item::Function(f)) => f.as_map().is_some_and(|m| {
                 m.iter()
                     .all(|(key, value)| subtype(key.type_name(), k) && v.matches(value))

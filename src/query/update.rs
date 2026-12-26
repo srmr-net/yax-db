@@ -411,7 +411,33 @@ pub(super) fn classify(
             invalid_body = Some(body.offset);
         }
     }
-    let mut functions: Vec<_> = d.functions.values().filter(|f| f.updating).collect();
+    for f in d.inlines.drain(..) {
+        let class = check_positions(&f.body, source, &mut pending)?;
+        match (f.updating.get(), class) {
+            (Some(false), ExpressionClass::Updating) => {
+                return Err(Error::new(
+                    source,
+                    f.body.offset,
+                    XUST0001,
+                    "updating body in a simple inline function",
+                ));
+            }
+            (Some(true), ExpressionClass::Simple) => invalid_body = Some(f.body.offset),
+            (None, ExpressionClass::Updating) if f.result.is_some() => {
+                return Err(Error::new(
+                    source,
+                    f.body.offset,
+                    XUST0028,
+                    "updating function cannot declare a return type",
+                ));
+            }
+            _ => {
+                f.updating
+                    .get_or_init(|| class == ExpressionClass::Updating);
+            }
+        }
+    }
+    let mut functions: Vec<_> = d.functions.values().filter(|f| f.is_updating()).collect();
     functions.sort_unstable_by_key(|f| f.body.offset);
     for f in functions {
         if check_positions(&f.body, source, &mut pending)? == ExpressionClass::Simple {
@@ -475,7 +501,7 @@ fn check_positions(
                 },
             );
         }
-        Kind::Update(offset, _) => {
+        Kind::UpdatingInvoke(offset, ..) | Kind::Update(offset, _) => {
             pending.remove(offset);
             return Ok(Updating);
         }

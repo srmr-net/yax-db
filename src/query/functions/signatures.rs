@@ -34,11 +34,18 @@ fn num() -> SequenceType {
     atomic("numeric", Optional)
 }
 fn function() -> SequenceType {
-    SequenceType::Items(ItemType::Function, One)
+    SequenceType::Items(ItemType::Function(types::Category::Allowed), One)
 }
 
 fn callback(params: Vec<SequenceType>, result: SequenceType) -> SequenceType {
-    SequenceType::Items(ItemType::Typed(Arc::new(Signature { params, result })), One)
+    SequenceType::Items(
+        ItemType::Typed(Arc::new(Signature {
+            category: types::Category::Simple,
+            params,
+            result,
+        })),
+        One,
+    )
 }
 
 // Keep arity validation and signature construction together. The parser
@@ -57,7 +64,7 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
         "function-lookup" => (n == 2, |_| {
             (
                 vec![atomic("QName", One), int()],
-                SequenceType::Items(ItemType::Function, Optional),
+                SequenceType::Items(ItemType::Function(types::Category::Simple), Optional),
             )
         }),
         "for-each" => (n == 2, |_| {
@@ -201,6 +208,7 @@ pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
             t => atomic(t, Optional),
         };
         return Signature {
+            category: types::Category::Simple,
             params: vec![atom(Optional)],
             result,
         };
@@ -213,7 +221,11 @@ pub(in crate::query) fn builtin(name: &str, n: usize) -> Signature {
     debug_assert!(valid);
     let (mut params, result) = build(n);
     params.truncate(n);
-    Signature { params, result }
+    Signature {
+        category: types::Category::Simple,
+        params,
+        result,
+    }
 }
 
 fn opt_double() -> SequenceType {
@@ -259,7 +271,11 @@ pub(in crate::query) fn callable(f: &FunctionItem<'_>) -> Signature {
     } else {
         (vec![any()], any())
     };
-    Signature { params, result }
+    Signature {
+        category: types::Category::Simple,
+        params,
+        result,
+    }
 }
 pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {

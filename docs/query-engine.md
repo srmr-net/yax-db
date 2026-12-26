@@ -262,12 +262,41 @@ return $b
 Direct calls also work in library modules and top-level update plans.
 Use `Query::plan_updates` for the latter. The strict update mode requires
 an updating or vacuous body, such as `()`, and prohibits a declared return
-type. Functions without a category annotation default to `%simple`.
+type. Named declarations without a category annotation default to `%simple`.
 A direct updating call in a simple operand raises `XUST0001`.
 
-A named reference can be inspected with `function-name` or `function-arity`.
-Ordinary dynamic invocation raises `XUDY0038`. Updating inline functions,
-function tests and dynamic updating invocation remain unsupported.
+Inline functions infer their update category from the body unless marked
+`%simple` or `%updating`. Closures capture lexical variables. Each invocation
+uses the active update list, so one closure can modify several private
+copies independently.
+
+```xquery
+let $name := "title"
+let $rename := %updating function($n as element()) {
+    rename node $n as $name
+}
+return copy $c := <book>XML</book>
+       modify invoke updating $rename($c)
+       return $c
+```
+
+The result is `<title>XML</title>`. Use the same syntax with named references,
+partial applications and functions returned by `function-lookup()`. The final
+argument list must contain no placeholders. Ordinary dynamic invocation of
+an updating function raises `XUDY0038`.
+
+Function tests can use either a wildcard or a typed signature such as
+`%updating("required") function(element()) as item()*`.
+
+| Function test | Accepted items |
+| --- | --- |
+| `function(*)`, `%simple function(*)`, `%updating("prohibited") function(*)` | Simple functions |
+| `%updating function(*)`, `%updating("allowed") function(*)` | Simple and updating functions |
+| `%updating("required") function(*)` | Updating functions |
+
+Use `FunctionItem::is_updating()` in Rust to inspect an item. Use
+`Query::plan_updates` for top-level updating calls and ordinary query
+evaluation for a transform that returns a private copy.
 
 ### Library modules and imports
 

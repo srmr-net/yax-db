@@ -120,7 +120,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Parse and plan insert, delete, rename, replace and replace-value expressions.
 - [x] Evaluate copy-modify-return expressions on private XDM trees.
 - [x] Link and evaluate named `declare %updating function` calls.
-- [ ] Support updating inline functions, function tests and dynamic updating invocation.
+- [x] Support updating inline functions, function tests and dynamic updating invocation.
 - [ ] Validate final tree constraints, namespace fixup and fresh IDs for copied content.
 - [ ] Integrate the XQuery Update Facility with atomic edit batches.
 

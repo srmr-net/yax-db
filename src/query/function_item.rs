@@ -222,13 +222,49 @@ impl<'a> FunctionItem<'a> {
         })
     }
 
+    /// Whether ordinary dynamic invocation must be rejected for this item.
+    pub fn is_updating(&self) -> bool {
+        match self.binding.as_ref() {
+            Binding::Closure { definition, .. } => definition.is_updating(),
+            Binding::Partial { target, .. } | Binding::Coerced { target, .. } => {
+                target.is_updating()
+            }
+            _ => false,
+        }
+    }
+
     fn signature(&self) -> Signature {
         match self.binding.as_ref() {
             Binding::Array(_) | Binding::Map(_) | Binding::Random(..) => {
                 functions::signatures::callable(self)
             }
-            Binding::Named { name, arity, .. } => functions::signatures::named(name, *arity),
+            Binding::Named {
+                name,
+                arity,
+                module,
+                ..
+            } => {
+                let mut signature = functions::signatures::named(name, *arity);
+                // Only a module with visible updating declarations can look
+                // up an updating item. Preserve the standard signature elsewhere.
+                if name.uri == FN
+                    && name.local == "function-lookup"
+                    && module
+                        .as_ref()
+                        .is_some_and(|m| m.query.declarations.has_updating_functions)
+                    && let SequenceType::Items(types::ItemType::Function(category), _) =
+                        &mut signature.result
+                {
+                    *category = types::Category::Allowed;
+                }
+                signature
+            }
             Binding::Closure { definition, .. } => Signature {
+                category: if definition.is_updating() {
+                    types::Category::Required
+                } else {
+                    types::Category::Simple
+                },
                 params: definition
                     .params
                     .iter()
@@ -248,12 +284,19 @@ impl<'a> FunctionItem<'a> {
                     .collect();
                 signature
             }
-            Binding::Coerced { signature, .. } => signature.as_ref().clone(),
+            Binding::Coerced { signature, .. } => Signature {
+                category: if self.is_updating() {
+                    types::Category::Required
+                } else {
+                    types::Category::Simple
+                },
+                ..signature.as_ref().clone()
+            },
         }
     }
 
     pub(super) fn matches(&self, expected: &Signature) -> bool {
-        if self.arity() != expected.params.len() {
+        if !expected.category.accepts(self.is_updating()) || self.arity() != expected.params.len() {
             return false;
         }
         if let Some(m) = self.as_map() {
@@ -273,7 +316,8 @@ impl<'a> FunctionItem<'a> {
         signature: &Arc<Signature>,
         namespaces: &Arc<HashMap<String, String>>,
     ) -> Result<Self, ErrorCode> {
-        if self.arity() != signature.params.len() {
+        if !signature.category.accepts(self.is_updating()) || self.arity() != signature.params.len()
+        {
             return Err(XPTY0004);
         }
         Ok(Self::from_binding(Binding::Coerced {
@@ -325,7 +369,7 @@ impl<'a> FunctionItem<'a> {
         self.invoke_with_context(args, depth, caller, offset, None)
     }
 
-    // Only a statically linked updating call may borrow the caller's list.
+    // Only a direct or explicit updating call may borrow the caller's list.
     // A function item can outlive its creation context and never captures it.
     pub(super) fn invoke_with_context(
         &self,
@@ -345,7 +389,7 @@ impl<'a> FunctionItem<'a> {
                     .iter()
                     .map(|v| v.clone().unwrap_or_else(|| supplied.next().unwrap()))
                     .collect();
-                target.invoke_stream(values, depth, caller, offset)
+                target.invoke_with_context(values, depth, caller, offset, updating_context)
             }
             Binding::Named {
                 module,
@@ -400,7 +444,7 @@ impl<'a> FunctionItem<'a> {
                     .map(|(arg, ty)| convert_argument(arg, Some(ty), namespaces, caller, offset))
                     .collect::<Result<Vec<_>, _>>()?;
                 let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-                    target.invoke_stream(values, depth + 1, caller, offset)
+                    target.invoke_with_context(values, depth + 1, caller, offset, updating_context)
                 })?;
                 convert_stream(out, Some(&signature.result), namespaces, caller, offset)
             }
@@ -419,14 +463,14 @@ impl<'a> FunctionItem<'a> {
                 if depth >= call_limit(name) {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }
-                let updates = if definition.updating {
+                let updates = if definition.is_updating() {
                     Some(
                         updating_context
                             .and_then(|ctx| ctx.updates.clone())
                             .ok_or_else(|| {
                                 error(
                                     XUDY0038,
-                                    "updating function requires a direct updating call",
+                                    "use invoke updating for an updating function item",
                                 )
                             })?,
                     )
@@ -575,7 +619,7 @@ impl<'a> FunctionItem<'a> {
                 evaluation,
                 scan_only,
             } => {
-                if definition.updating {
+                if definition.is_updating() {
                     return Err(error(
                         XUDY0038,
                         "dynamic invocation of an updating function",

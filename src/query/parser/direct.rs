@@ -43,11 +43,12 @@ pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
     if ncname(prev.text) && matches!(previous, Some("$" | "@" | "/" | "//" | "::" | "?")) {
         return false;
     }
-    (matches!(prev.text, "node" | "nodes")
-        && matches!(
-            previous,
-            Some("insert" | "delete" | "rename" | "replace" | "of")
-        ))
+    (prev.text == "updating" && previous == Some("invoke"))
+        || (matches!(prev.text, "node" | "nodes")
+            && matches!(
+                previous,
+                Some("insert" | "delete" | "rename" | "replace" | "of")
+            ))
         || precedence(prev.text) > 0
         || matches!(
             prev.text,
@@ -413,6 +414,7 @@ impl<'a> Parser<'a, '_> {
                     scope: self.scope.clone(),
                     pending: vec![],
                     transforms: vec![],
+                    inlines: vec![],
                     externals: vec![],
                     tokens,
                     source: self.source,
@@ -436,6 +438,7 @@ impl<'a> Parser<'a, '_> {
                 self.updates.extend(nested.updates);
                 self.pending.extend(nested.pending);
                 self.transforms.extend(nested.transforms);
+                self.inlines.extend(nested.inlines);
                 self.externals.extend(nested.externals);
                 self.constructors = nested.constructors;
                 Part::Hole(expr)

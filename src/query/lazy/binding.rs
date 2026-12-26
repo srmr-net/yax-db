@@ -334,7 +334,7 @@ fn reads(e: &Expr, name: &QName) -> usize {
         Kind::Lookup(input, key) => {
             reads(input, name) + key.as_deref().map_or(0, |k| reads(k, name))
         }
-        Kind::Invoke(f, args) => {
+        Kind::UpdatingInvoke(_, f, args) | Kind::Invoke(f, args) => {
             reads(f, name) + args.iter().flatten().map(repeated).sum::<usize>()
         }
         Kind::Control(_)

@@ -144,7 +144,7 @@ impl StaticContext {
                 .keys()
                 .filter(|k| !d.private_functions.contains(*k))
             {
-                if d.functions[key].updating {
+                if d.functions[key].is_updating() {
                     updating_exports.insert(key.clone());
                 }
                 if functions.insert(key.clone(), id).is_some() {
@@ -198,6 +198,10 @@ impl StaticContext {
                     d.imported_variables.insert(name.clone(), *id);
                 }
             }
+            d.has_updating_functions = d.functions.values().any(|f| f.is_updating())
+                || d.imported_functions
+                    .keys()
+                    .any(|key| updating_exports.contains(key));
             for parser::PendingFunction {
                 key,
                 offset,
@@ -215,7 +219,7 @@ impl StaticContext {
                 if direct
                     && d.functions
                         .get(&key)
-                        .map_or_else(|| updating_exports.contains(&key), |f| f.updating)
+                        .map_or_else(|| updating_exports.contains(&key), |f| f.is_updating())
                 {
                     d.updating_calls.insert(offset);
                 }

@@ -13,10 +13,24 @@ pub(super) struct Expr {
 }
 #[derive(Debug, Clone)]
 pub(super) struct Inline {
-    pub updating: bool,
+    // Unannotated inline bodies can call functions resolved only at link time.
+    pub updating: OnceLock<bool>,
     pub params: Vec<(QName, Option<types::SequenceType>)>,
     pub result: Option<types::SequenceType>,
     pub body: Expr,
+}
+
+impl Inline {
+    pub fn is_updating(&self) -> bool {
+        self.updating.get().copied().unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnnotationSite {
+    Declaration,
+    Inline,
+    Test,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +80,7 @@ pub(super) enum Kind {
     Reference(QName, usize),
     Inline(Arc<Inline>),
     Invoke(Box<Expr>, Vec<Option<Expr>>),
+    UpdatingInvoke(usize, Box<Expr>, Vec<Option<Expr>>),
     Call(String, Vec<Expr>),
     Type(types::Operator, Box<Expr>),
     Constructor(String, Box<Expr>),
@@ -225,6 +240,7 @@ pub(super) struct PendingFunction {
 #[derive(Debug, Default)]
 pub(super) struct Declarations {
     pub updating: bool,
+    pub has_updating_functions: bool,
     pub imports: Vec<modules::Import>,
     pub required_externals: Externals,
     pub external_names: std::collections::HashSet<QName>,
@@ -234,6 +250,7 @@ pub(super) struct Declarations {
     pub updates: std::collections::BTreeSet<usize>,
     pub updating_calls: std::collections::HashSet<usize>,
     pub transforms: Vec<Arc<Transform>>,
+    pub inlines: Vec<Arc<Inline>>,
     pub imported_functions: HashMap<(QName, usize), usize>,
     pub imported_variables: HashMap<QName, usize>,
     pub output: HashMap<String, String>,
@@ -694,7 +711,7 @@ pub(super) fn parse(
                 continue;
             }
             p.pos += 1;
-            let (visibility, updating) = p.annotations(true)?;
+            let (visibility, category) = p.annotations(AnnotationSite::Declaration)?;
             let private = visibility.unwrap_or(false);
             if p.take("function") {
                 let offset = p.tokens[p.pos].start;
@@ -724,7 +741,8 @@ pub(super) fn parse(
                 if module_uri.as_deref().is_some_and(|ns| ns != name.uri) {
                     return Err(p.coded(XQST0048, "function outside library namespace"));
                 }
-                let definition = p.function_body(updating)?;
+                let definition =
+                    p.function_body(Some(category == Some(types::Category::Required)))?;
                 if private {
                     declarations
                         .private_functions
@@ -875,6 +893,7 @@ pub(super) fn parse(
     // function. Classify result positions only after linking the whole graph.
     declarations.updates = p.updates;
     declarations.transforms = p.transforms;
+    declarations.inlines = p.inlines;
     declarations.pending = p.pending;
     // Every global is in scope throughout its module, including in
     // earlier initializers. Local FLWOR bindings remain sequential.
@@ -891,6 +910,7 @@ struct Parser<'a, 'c> {
     scope: Vec<QName>,
     pending: Vec<PendingFunction>,
     transforms: Vec<Arc<Transform>>,
+    inlines: Vec<Arc<Inline>>,
     externals: Externals,
     source: &'a str,
     tokens: Vec<Token<'a>>,
@@ -903,7 +923,7 @@ pub(super) fn parse_type(
     source: &str,
     context: &StaticContext,
 ) -> Result<types::SequenceType, Error> {
-    let mut parser = Parser::new(source, context, Language::XPath)?;
+    let mut parser = Parser::new(source, context, Language::XQuery)?;
     let ty = parser.sequence_type()?;
     if !parser.peek().is_empty() {
         return Err(parser.coded(XPST0003, "unexpected token after sequence type"));
@@ -932,6 +952,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             scope: vec![],
             pending: vec![],
             transforms: vec![],
+            inlines: vec![],
             externals: vec![],
             language,
         })
@@ -1141,7 +1162,38 @@ impl<'a, 'c> Parser<'a, 'c> {
             kind: Kind::Transform(transform),
         })
     }
+    fn updating_invoke(&mut self) -> Result<Expr, Error> {
+        if self.depth >= 64 {
+            return Err(self.error("expression nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let offset = self.tokens[self.pos].start;
+        self.pos += 2;
+        let start = self.tokens[self.pos].start;
+        let call = self.postfix()?;
+        self.depth -= 1;
+        // A named call is itself a primary expression. Require a separate
+        // argument list for the dynamic invocation, e.g. local:make()($n).
+        if call.offset == start {
+            return Err(self.coded(XPST0003, "expected dynamic argument list"));
+        }
+        let Kind::Invoke(target, args) = call.kind else {
+            return Err(self.coded(XPST0003, "expected a dynamic call after invoke updating"));
+        };
+        if args.iter().any(Option::is_none) {
+            return Err(self.coded(XPST0003, "updating invocation cannot contain placeholders"));
+        }
+        self.updates.insert(offset);
+        Ok(Expr {
+            offset,
+            kind: Kind::UpdatingInvoke(offset, target, args),
+        })
+    }
     fn single(&mut self) -> Result<Expr, Error> {
+        if self.language == Language::XQuery && self.peek() == "invoke" && self.next_is("updating")
+        {
+            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.updating_invoke());
+        }
         if self.language == Language::XQuery && self.peek() == "copy" && self.next_is("$") {
             return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.transform());
         }
@@ -1591,7 +1643,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    fn annotations(&mut self, declaration: bool) -> Result<(Option<bool>, bool), Error> {
+    fn annotations(
+        &mut self,
+        site: AnnotationSite,
+    ) -> Result<(Option<bool>, Option<types::Category>), Error> {
+        use types::Category::{Allowed, Required, Simple};
         const XQ: &str = "http://www.w3.org/2012/xquery";
         let mut visibility = None;
         let mut category = None;
@@ -1600,17 +1656,40 @@ impl<'a, 'c> Parser<'a, 'c> {
             let name = self.name(XQ)?;
             if name.uri == XQ && matches!(name.local.as_str(), "private" | "public") {
                 duplicate |= visibility.replace(name.local == "private").is_some();
-            } else if declaration
-                && name.uri == XQ
-                && matches!(name.local.as_str(), "updating" | "simple")
-            {
-                if category.replace(name.local == "updating").is_some() {
-                    return Err(self.coded(XUST0033, "duplicate function category annotation"));
+            } else if name.uri == XQ && matches!(name.local.as_str(), "updating" | "simple") {
+                if category.is_some() {
+                    return Err(self.coded(
+                        if site == AnnotationSite::Test {
+                            XUST0034
+                        } else {
+                            XUST0033
+                        },
+                        "duplicate function category annotation",
+                    ));
                 }
+                let assertion = if name.local == "simple" {
+                    Simple
+                } else if site != AnnotationSite::Test {
+                    Required
+                } else if self.take("(") {
+                    let literal = self.peek();
+                    if !literal.starts_with(['\'', '"']) {
+                        return Err(self.coded(XPST0003, "expected update assertion string"));
+                    }
+                    let value = self.string_literal(literal)?;
+                    self.expect(")")?;
+                    match value.as_str() {
+                        "required" => Required,
+                        "allowed" => Allowed,
+                        "prohibited" => Simple,
+                        _ => return Err(self.coded(XPST0003, "invalid update assertion")),
+                    }
+                } else {
+                    Allowed
+                };
+                category = Some(assertion);
                 if self.peek() == "(" {
-                    return Err(
-                        self.coded(XPST0003, "function category annotation takes no arguments")
-                    );
+                    return Err(self.coded(XPST0003, "unexpected annotation arguments"));
                 }
             } else if !user_namespace(&name) || name.uri == XQ {
                 return Err(self.coded(XQST0045, "reserved annotation namespace"));
@@ -1639,7 +1718,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
             }
         }
-        if duplicate && declaration {
+        if duplicate && site == AnnotationSite::Declaration {
             return Err(self.coded(
                 if self.peek() == "variable" {
                     XQST0116
@@ -1652,15 +1731,19 @@ impl<'a, 'c> Parser<'a, 'c> {
         if category.is_some() && self.peek() == "variable" {
             return Err(self.coded(XUST0032, "function category annotation on a variable"));
         }
-        Ok((visibility, category.unwrap_or(false)))
+        Ok((visibility, category))
     }
 
-    fn inline(&mut self) -> Result<Kind, Error> {
+    fn inline(&mut self, category: Option<types::Category>) -> Result<Kind, Error> {
         self.pos += 2;
-        Ok(Kind::Inline(self.function_body(false)?))
+        let f = self.function_body(category.map(|c| c == types::Category::Required))?;
+        if self.language == Language::XQuery {
+            self.inlines.push(f.clone());
+        }
+        Ok(Kind::Inline(f))
     }
 
-    fn function_body(&mut self, updating: bool) -> Result<Arc<Inline>, Error> {
+    fn function_body(&mut self, updating: Option<bool>) -> Result<Arc<Inline>, Error> {
         let mut params = Vec::new();
         let mut names = std::collections::HashSet::new();
         if !self.take(")") {
@@ -1690,7 +1773,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 ));
             }
         }
-        if updating && self.peek() == "as" {
+        if updating == Some(true) && self.peek() == "as" {
             return Err(self.coded(
                 XUST0028,
                 "updating functions cannot declare a return type in strict mode",
@@ -1714,7 +1797,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.expect("}")?;
         self.scope.truncate(outer);
         Ok(Arc::new(Inline {
-            updating,
+            updating: updating.map(OnceLock::from).unwrap_or_default(),
             params,
             result,
             body,
@@ -2339,13 +2422,14 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Ok(Kind::Sequence(vec![self.enclosed()?]));
             }
             if s == "%" {
-                if self.annotations(false)?.0.is_some() {
+                let (visibility, category) = self.annotations(AnnotationSite::Inline)?;
+                if visibility.is_some() {
                     return Err(self.coded(XQST0125, "inline functions cannot declare visibility"));
                 }
                 if self.peek() != "function" || !self.next_is("(") {
                     return Err(self.coded(XPST0003, "expected inline function"));
                 }
-                return self.inline();
+                return self.inline(category);
             }
         }
         if self.language == Language::XQuery
@@ -2404,7 +2488,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             return Ok(Kind::Array(v, curly));
         }
         if s == "function" && self.next_is("(") {
-            return self.inline();
+            return self.inline(None);
         }
         if s == "!" {
             return Err(self.coded(XPST0003, "simple map requires a left operand"));
@@ -2734,13 +2818,13 @@ impl<'a, 'c> Parser<'a, 'c> {
         Ok(target)
     }
 
-    fn function_test(&mut self) -> Result<types::ItemType, Error> {
+    fn function_test(&mut self, category: types::Category) -> Result<types::ItemType, Error> {
         self.pos += 2;
         if self.take("*") {
             if !self.take(")") {
                 return Err(self.coded(XPST0003, "expected ) after function wildcard"));
             }
-            return Ok(types::ItemType::Function);
+            return Ok(types::ItemType::Function(category));
         }
         if self.depth >= 64 {
             return Err(self.error("function type nesting limit exceeded"));
@@ -2764,6 +2848,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let result = self.sequence_type()?;
         self.depth -= 1;
         Ok(types::ItemType::Typed(Arc::new(types::Signature {
+            category,
             params,
             result,
         })))
@@ -2778,8 +2863,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(self.error("type nesting limit exceeded"));
             }
         }
+        let mut category = types::Category::Simple;
         if self.language == Language::XQuery && self.peek() == "%" {
-            self.annotations(false)?;
+            category = self
+                .annotations(AnnotationSite::Test)?
+                .1
+                .unwrap_or_default();
             if self.peek() != "function" {
                 return Err(self.coded(XPST0003, "expected annotated function test"));
             }
@@ -2793,7 +2882,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.expect(")")?;
                     ItemType::Any
                 }
-                "function" => self.function_test()?,
+                "function" => self.function_test(category)?,
                 kind @ ("map" | "array") => {
                     self.pos += 2;
                     let test = if self.take("*") {
