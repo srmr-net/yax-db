@@ -1212,18 +1212,21 @@ elimination, join selection and compiled plan caching. Keep cached plans
 separate from snapshot-specific indexes and include relevant static
 context, such as namespace bindings, in cache keys.
 
-## Migration and retirement criteria
+## Native engine quality gates
 
-1. Build the shared XDM, parser, contexts and typed API. Start a W3C QT3
-   test harness and record supported features, failures and skips.
-2. Expand native XPath coverage. Report unsupported XPath and XQuery
-   features explicitly and test diagnostics through the public APIs.
-3. Add schema imports and schema-aware construction. Keep
-   updates separate from read evaluation. Translate supported updates
-   into [atomic edit batches](transaction-design.md) after validation.
-4. Check XPath and XQuery against catalog expectations. Compare optimized and scan plans
-   for result types, order, identity and errors. Measure cold and reused
-   queries, allocations and peak memory.
-5. Test the owned `XPath` API
-   alongside borrowed sessions.
-   Document conformance gaps and verify performance and API compatibility.
+Apply these checks to changes in query evaluation, optimization and updates.
+
+- **Conformance.** Run the affected [QT regression profiles](qt-conformance.md#2-run-and-compare)
+  against pinned catalogs. Investigate lost passes, new crashes and changes
+  in skipped cases. Document the reason for each baseline change.
+- **Correctness.** Compare indexed and scan-only execution for item types,
+  values, order, node identity and error codes. Add regression tests for
+  fixes. Verify that reads leave snapshots unchanged and failed updates
+  preserve the original generation and stable IDs.
+- **Performance.** Compare [benchmarks](benchmarks.md) on the same inputs
+  and build profile. Measure cold and reused queries, allocations and peak
+  memory. Record material regressions and explain any accepted trade-offs.
+- **API compatibility.** Run the same queries through owned `XPath` handles
+  and borrowed sessions. Check typed results, serialized output and public
+  diagnostics where applicable. Document intentional API or CLI changes
+  with migration examples and run `cargo test --workspace --locked`.

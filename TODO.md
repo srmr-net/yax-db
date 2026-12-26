@@ -16,6 +16,12 @@ return `Rust` for `/books/book/text()` in an integration test.
 - [x] Import events into the table and finalize subtree sizes on close. Test mixed content, namespaces, malformed input, and multibyte text.
 - [x] Check XPath results against expected values from the source XML. Preserve namespaces and document order.
 
+### Improve XML character encoding support
+
+- [ ] Detect byte order marks and XML encoding declarations. Stream UTF-16LE, UTF-16BE and ISO-8859-1 input into UTF-8 storage.
+- [ ] Reject malformed input and conflicting encoding declarations. Test non-ASCII round trips with the existing serializer and distinguish ISO-8859-1 from Windows-1252.
+- [ ] Route QT fixtures through the encoding-aware importer and remove the ASCII-only Latin-1 workaround.
+
 ## 2. Save and reopen a database
 
 - [x] Specify a versioned little-endian file format for records, names, and blobs. Validate tags, ranges, and UTF-8 before exposing records.
@@ -149,7 +155,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [ ] Benchmark cold and reused queries, allocations and peak memory across workloads.
 - [x] Report native errors directly in the XPath string API and CLI.
 - [x] Replace `Document::xpath()` with an owned native snapshot. Use native evaluation throughout tests and benchmarks.
-- [ ] Verify conformance coverage against the [retirement criteria](docs/query-engine.md#migration-and-retirement-criteria).
+- [ ] Verify conformance, correctness, performance and API compatibility against the [native engine quality gates](docs/query-engine.md#native-engine-quality-gates).
 
 ## 6. Longer-term milestones
 
