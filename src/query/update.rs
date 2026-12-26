@@ -396,10 +396,54 @@ pub(super) enum Primitive {
     Insert(Expr, Placement, Expr),
 }
 
+/// Check all independent update scopes after forward and imported calls resolve.
+pub(super) fn classify(
+    d: &mut parser::Declarations,
+    main: &Expr,
+    source: &str,
+) -> std::result::Result<(), Error> {
+    let mut pending = std::mem::take(&mut d.updates);
+    pending.extend(&d.updating_calls);
+    let mut invalid_body = None;
+    for transform in d.transforms.drain(..) {
+        let body = &transform.modify;
+        if check_positions(body, source, &mut pending)? == ExpressionClass::Simple {
+            invalid_body = Some(body.offset);
+        }
+    }
+    let mut functions: Vec<_> = d.functions.values().filter(|f| f.updating).collect();
+    functions.sort_unstable_by_key(|f| f.body.offset);
+    for f in functions {
+        if check_positions(&f.body, source, &mut pending)? == ExpressionClass::Simple {
+            invalid_body = Some(invalid_body.map_or(f.body.offset, |p| p.min(f.body.offset)));
+        }
+    }
+    if !pending.is_empty() {
+        d.updating = check_positions(main, source, &mut pending)? == ExpressionClass::Updating;
+    }
+    if let Some(offset) = pending.first() {
+        return Err(Error::new(
+            source,
+            *offset,
+            XUST0001,
+            "update in a simple expression",
+        ));
+    }
+    if let Some(offset) = invalid_body {
+        return Err(Error::new(
+            source,
+            offset,
+            XUST0002,
+            "expected an updating or vacuous expression",
+        ));
+    }
+    Ok(())
+}
+
 // Each parsed update must be reachable through result positions only. An
 // update hidden in an operand, constructor, declaration or predicate leaves
 // an unmatched entry in the parser's list.
-pub(super) fn check_positions(
+fn check_positions(
     expr: &Expr,
     source: &str,
     pending: &mut std::collections::BTreeSet<usize>,
@@ -422,6 +466,15 @@ pub(super) fn check_positions(
         Ok(())
     };
     match &expr.kind {
+        Kind::Invoke(target, _) => {
+            return Ok(
+                if matches!(target.kind, Kind::Reference(..)) && pending.remove(&target.offset) {
+                    Updating
+                } else {
+                    Simple
+                },
+            );
+        }
         Kind::Update(offset, _) => {
             pending.remove(offset);
             return Ok(Updating);

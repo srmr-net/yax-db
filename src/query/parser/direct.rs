@@ -412,6 +412,7 @@ impl<'a> Parser<'a, '_> {
                     preserve_space: self.preserve_space,
                     scope: self.scope.clone(),
                     pending: vec![],
+                    transforms: vec![],
                     externals: vec![],
                     tokens,
                     source: self.source,
@@ -434,6 +435,7 @@ impl<'a> Parser<'a, '_> {
                 }
                 self.updates.extend(nested.updates);
                 self.pending.extend(nested.pending);
+                self.transforms.extend(nested.transforms);
                 self.externals.extend(nested.externals);
                 self.constructors = nested.constructors;
                 Part::Hole(expr)

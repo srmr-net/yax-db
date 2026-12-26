@@ -503,6 +503,8 @@ impl Query {
                 Ok(items)
             }
             Kind::Invoke(target, args) => {
+                let updating = matches!(target.kind, Kind::Reference(..))
+                    && self.declarations.updating_calls.contains(&target.offset);
                 let target = self.eval(target, ctx, locals)?;
                 let [Item::Function(f)] = target.as_slice() else {
                     return Err(error(XPTY0004, "expected exactly one function item"));
@@ -528,7 +530,13 @@ impl Query {
                     .flatten()
                     .map(|e| Stored::defer(self, e, ctx, locals))
                     .collect();
-                f.invoke_stream(values, ctx.call_depth, self, expr.offset)
+                f.invoke_with_context(
+                    values,
+                    ctx.call_depth,
+                    self,
+                    expr.offset,
+                    updating.then_some(ctx),
+                )
             }
             Kind::Call(name, args) if handles(name) => {
                 let inputs = args

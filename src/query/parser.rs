@@ -13,6 +13,7 @@ pub(super) struct Expr {
 }
 #[derive(Debug, Clone)]
 pub(super) struct Inline {
+    pub updating: bool,
     pub params: Vec<(QName, Option<types::SequenceType>)>,
     pub result: Option<types::SequenceType>,
     pub body: Expr,
@@ -214,6 +215,13 @@ pub(super) struct OrderKey {
     pub collation: Collation,
 }
 
+#[derive(Debug)]
+pub(super) struct PendingFunction {
+    pub key: (QName, usize),
+    pub offset: usize,
+    pub direct: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Declarations {
     pub updating: bool,
@@ -222,7 +230,10 @@ pub(super) struct Declarations {
     pub external_names: std::collections::HashSet<QName>,
     pub private_functions: std::collections::HashSet<(QName, usize)>,
     pub private_variables: std::collections::HashSet<QName>,
-    pub pending: Vec<((QName, usize), usize)>,
+    pub pending: Vec<PendingFunction>,
+    pub updates: std::collections::BTreeSet<usize>,
+    pub updating_calls: std::collections::HashSet<usize>,
+    pub transforms: Vec<Arc<Transform>>,
     pub imported_functions: HashMap<(QName, usize), usize>,
     pub imported_variables: HashMap<QName, usize>,
     pub output: HashMap<String, String>,
@@ -683,7 +694,8 @@ pub(super) fn parse(
                 continue;
             }
             p.pos += 1;
-            let private = p.annotations(true)?.unwrap_or(false);
+            let (visibility, updating) = p.annotations(true)?;
+            let private = visibility.unwrap_or(false);
             if p.take("function") {
                 let offset = p.tokens[p.pos].start;
                 if reserved_function_name(p.peek()) {
@@ -712,7 +724,7 @@ pub(super) fn parse(
                 if module_uri.as_deref().is_some_and(|ns| ns != name.uri) {
                     return Err(p.coded(XQST0048, "function outside library namespace"));
                 }
-                let definition = p.function_body()?;
+                let definition = p.function_body(updating)?;
                 if private {
                     declarations
                         .private_functions
@@ -859,18 +871,10 @@ pub(super) fn parse(
     if module_uri.as_deref() != target {
         return Err(p.coded(XQST0059, "library target namespace differs from import"));
     }
-    if !p.updates.is_empty() {
-        update::check_positions(&expr, source, &mut p.updates)?;
-        if let Some(offset) = p.updates.first() {
-            return Err(Error::new(
-                source,
-                *offset,
-                XUST0001,
-                "update in a simple expression",
-            ));
-        }
-        declarations.updating = true;
-    }
+    // Calls may resolve to a later declaration or an imported updating
+    // function. Classify result positions only after linking the whole graph.
+    declarations.updates = p.updates;
+    declarations.transforms = p.transforms;
     declarations.pending = p.pending;
     // Every global is in scope throughout its module, including in
     // earlier initializers. Local FLWOR bindings remain sequential.
@@ -885,7 +889,8 @@ struct Parser<'a, 'c> {
     preserve_space: bool,
     constructors: direct::Constructors<'a>,
     scope: Vec<QName>,
-    pending: Vec<((QName, usize), usize)>,
+    pending: Vec<PendingFunction>,
+    transforms: Vec<Arc<Transform>>,
     externals: Externals,
     source: &'a str,
     tokens: Vec<Token<'a>>,
@@ -926,6 +931,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             depth: 0,
             scope: vec![],
             pending: vec![],
+            transforms: vec![],
             externals: vec![],
             language,
         })
@@ -1098,7 +1104,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && self.tokens.get(self.pos + 2).is_some_and(|t| {
                     t.text == "("
                         || (ncname(t.text) && t.text != "modify" && precedence(t.text) == 0)
-                        || t.text == "fn:error"
+                        || self.tokens.get(self.pos + 3).is_some_and(|next| {
+                            next.text == "("
+                                && t.text != "modify"
+                                && (t.text.contains(':') || t.text.starts_with("Q{"))
+                        })
                 }) {
                 self.pos += 1;
                 Expr {
@@ -1115,39 +1125,20 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         self.expect("modify")?;
-        // Updates inside modify belong only to this transform. Leave any
-        // updates in source or return positions for the outer static check.
-        let outer_updates = std::mem::take(&mut self.updates);
         let modify = self.single()?;
-        let class = update::check_positions(&modify, self.source, &mut self.updates)?;
-        if let Some(offset) = self.updates.first() {
-            return Err(Error::new(
-                self.source,
-                *offset,
-                XUST0001,
-                "update in a simple operand",
-            ));
-        }
-        if class == update::ExpressionClass::Simple {
-            return Err(Error::new(
-                self.source,
-                modify.offset,
-                XUST0002,
-                "modify requires an updating or vacuous expression",
-            ));
-        }
-        self.updates = outer_updates;
         self.expect("return")?;
         let result = self.single()?;
         self.scope.truncate(outer);
         self.depth -= 1;
+        let transform = Arc::new(Transform {
+            bindings,
+            modify,
+            result,
+        });
+        self.transforms.push(transform.clone());
         Ok(Expr {
             offset,
-            kind: Kind::Transform(Arc::new(Transform {
-                bindings,
-                modify,
-                result,
-            })),
+            kind: Kind::Transform(transform),
         })
     }
     fn single(&mut self) -> Result<Expr, Error> {
@@ -1288,7 +1279,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 args.insert(0, Some(expr));
                 if let Kind::Reference(name, arity) = &mut kind {
                     *arity = args.len();
-                    self.validate_function(name, *arity, start)?;
+                    self.validate_function(
+                        name,
+                        *arity,
+                        start,
+                        !dynamic && args.iter().all(Option::is_some),
+                    )?;
                 }
                 expr = Expr {
                     offset: op.start,
@@ -1539,9 +1535,19 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .get(self.pos + 2)
                 .is_some_and(|t| t.text == "collation")
     }
-    fn validate_function(&mut self, name: &QName, arity: usize, start: usize) -> Result<(), Error> {
+    fn validate_function(
+        &mut self,
+        name: &QName,
+        arity: usize,
+        start: usize,
+        direct: bool,
+    ) -> Result<(), Error> {
         if self.language == Language::XQuery && user_namespace(name) {
-            self.pending.push(((name.clone(), arity), start));
+            self.pending.push(PendingFunction {
+                key: (name.clone(), arity),
+                offset: start,
+                direct,
+            });
             return Ok(());
         }
         match functions::signatures::available(name, arity) {
@@ -1585,14 +1591,27 @@ impl<'a, 'c> Parser<'a, 'c> {
         }
     }
 
-    fn annotations(&mut self, declaration: bool) -> Result<Option<bool>, Error> {
+    fn annotations(&mut self, declaration: bool) -> Result<(Option<bool>, bool), Error> {
         const XQ: &str = "http://www.w3.org/2012/xquery";
         let mut visibility = None;
+        let mut category = None;
         let mut duplicate = false;
         while self.take("%") {
             let name = self.name(XQ)?;
             if name.uri == XQ && matches!(name.local.as_str(), "private" | "public") {
                 duplicate |= visibility.replace(name.local == "private").is_some();
+            } else if declaration
+                && name.uri == XQ
+                && matches!(name.local.as_str(), "updating" | "simple")
+            {
+                if category.replace(name.local == "updating").is_some() {
+                    return Err(self.coded(XUST0033, "duplicate function category annotation"));
+                }
+                if self.peek() == "(" {
+                    return Err(
+                        self.coded(XPST0003, "function category annotation takes no arguments")
+                    );
+                }
             } else if !user_namespace(&name) || name.uri == XQ {
                 return Err(self.coded(XQST0045, "reserved annotation namespace"));
             }
@@ -1630,15 +1649,18 @@ impl<'a, 'c> Parser<'a, 'c> {
                 "duplicate visibility annotation",
             ));
         }
-        Ok(visibility)
+        if category.is_some() && self.peek() == "variable" {
+            return Err(self.coded(XUST0032, "function category annotation on a variable"));
+        }
+        Ok((visibility, category.unwrap_or(false)))
     }
 
     fn inline(&mut self) -> Result<Kind, Error> {
         self.pos += 2;
-        Ok(Kind::Inline(self.function_body()?))
+        Ok(Kind::Inline(self.function_body(false)?))
     }
 
-    fn function_body(&mut self) -> Result<Arc<Inline>, Error> {
+    fn function_body(&mut self, updating: bool) -> Result<Arc<Inline>, Error> {
         let mut params = Vec::new();
         let mut names = std::collections::HashSet::new();
         if !self.take(")") {
@@ -1668,6 +1690,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 ));
             }
         }
+        if updating && self.peek() == "as" {
+            return Err(self.coded(
+                XUST0028,
+                "updating functions cannot declare a return type in strict mode",
+            ));
+        }
         let result = self.annotation()?;
         if !self.take("{") {
             return Err(self.coded(XPST0003, "expected function body"));
@@ -1686,6 +1714,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.expect("}")?;
         self.scope.truncate(outer);
         Ok(Arc::new(Inline {
+            updating,
             params,
             result,
             body,
@@ -2310,7 +2339,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Ok(Kind::Sequence(vec![self.enclosed()?]));
             }
             if s == "%" {
-                if self.annotations(false)?.is_some() {
+                if self.annotations(false)?.0.is_some() {
                     return Err(self.coded(XQST0125, "inline functions cannot declare visibility"));
                 }
                 if self.peek() != "function" || !self.next_is("(") {
@@ -2446,7 +2475,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .parse::<usize>()
                 .map_err(|_| self.coded(FOAR0002, "function arity out of range"))?;
             self.pos += 1;
-            self.validate_function(&name, arity, start)?;
+            self.validate_function(&name, arity, start, false)?;
             return Ok(Kind::Reference(name, arity));
         }
         if self.function_call() {
@@ -2456,7 +2485,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             let start = self.tokens[self.pos].start;
             let name = self.name(&self.context.function_namespace)?;
             let args = self.arguments()?;
-            self.validate_function(&name, args.len(), start)?;
+            self.validate_function(&name, args.len(), start, args.iter().all(Option::is_some))?;
             if user_namespace(&name) || args.iter().any(Option::is_none) {
                 let target = Expr {
                     offset: start,

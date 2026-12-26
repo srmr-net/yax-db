@@ -135,6 +135,7 @@ impl StaticContext {
             }
         }
         let mut functions = HashMap::new();
+        let mut updating_exports = HashSet::new();
         let mut variables = HashMap::new();
         for (id, lib) in libraries.iter().enumerate() {
             let d = &lib.declarations;
@@ -143,6 +144,9 @@ impl StaticContext {
                 .keys()
                 .filter(|k| !d.private_functions.contains(*k))
             {
+                if d.functions[key].updating {
+                    updating_exports.insert(key.clone());
+                }
                 if functions.insert(key.clone(), id).is_some() {
                     return Err(Error::new(
                         &lib.source,
@@ -194,7 +198,12 @@ impl StaticContext {
                     d.imported_variables.insert(name.clone(), *id);
                 }
             }
-            for (key, offset) in d.pending.drain(..) {
+            for parser::PendingFunction {
+                key,
+                offset,
+                direct,
+            } in d.pending.drain(..)
+            {
                 if !d.functions.contains_key(&key) && !d.imported_functions.contains_key(&key) {
                     return Err(Error::new(
                         &q.source,
@@ -202,6 +211,13 @@ impl StaticContext {
                         XPST0017,
                         "unknown function or wrong arity",
                     ));
+                }
+                if direct
+                    && d.functions
+                        .get(&key)
+                        .map_or_else(|| updating_exports.contains(&key), |f| f.updating)
+                {
+                    d.updating_calls.insert(offset);
                 }
             }
             Arc::make_mut(&mut q.externals)
@@ -218,6 +234,7 @@ impl StaticContext {
                     "variable is not declared or exported",
                 ));
             }
+            update::classify(d, &q.expr, &q.source)?;
         }
         main.libraries = libraries.into();
         Ok(main)

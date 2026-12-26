@@ -322,6 +322,19 @@ impl<'a> FunctionItem<'a> {
         caller: &Query,
         offset: usize,
     ) -> Result<Stream<'a>, Error> {
+        self.invoke_with_context(args, depth, caller, offset, None)
+    }
+
+    // Only a statically linked updating call may borrow the caller's list.
+    // A function item can outlive its creation context and never captures it.
+    pub(super) fn invoke_with_context(
+        &self,
+        args: Vec<Stored<'a>>,
+        depth: usize,
+        caller: &Query,
+        offset: usize,
+        updating_context: Option<&DynamicContext<'a>>,
+    ) -> Result<Stream<'a>, Error> {
         let error = |code, msg| Error::new(&caller.source, offset, code, msg);
         match self.binding.as_ref() {
             Binding::Partial {
@@ -406,7 +419,22 @@ impl<'a> FunctionItem<'a> {
                 if depth >= call_limit(name) {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }
+                let updates = if definition.updating {
+                    Some(
+                        updating_context
+                            .and_then(|ctx| ctx.updates.clone())
+                            .ok_or_else(|| {
+                                error(
+                                    XUDY0038,
+                                    "updating function requires a direct updating call",
+                                )
+                            })?,
+                    )
+                } else {
+                    None
+                };
                 let ctx = DynamicContext {
+                    updates,
                     module: module.clone(),
                     variables: variables.clone(),
                     implicit_timezone: *timezone,
@@ -547,6 +575,12 @@ impl<'a> FunctionItem<'a> {
                 evaluation,
                 scan_only,
             } => {
+                if definition.updating {
+                    return Err(error(
+                        XUDY0038,
+                        "dynamic invocation of an updating function",
+                    ));
+                }
                 if depth >= call_limit(name) {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }

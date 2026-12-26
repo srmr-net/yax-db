@@ -244,6 +244,31 @@ reserved namespaces and honors `%public` and `%private` on declarations.
 Inline functions reject visibility annotations with `XQST0125`.
 Application-specific annotations have no execution or type-matching effect.
 
+### Updating functions
+
+Declare a named helper with `%updating` to add operations to the caller's
+pending update list. Pass the target explicitly. The following query
+returns a changed copy and leaves the stored document intact.
+
+```xquery
+declare %updating function local:retitle($book as element(), $title as xs:string) {
+    replace value of node $book with $title
+};
+copy $b := /books/book[1]
+modify local:retitle($b, "XML")
+return $b
+```
+
+Direct calls also work in library modules and top-level update plans.
+Use `Query::plan_updates` for the latter. The strict update mode requires
+an updating or vacuous body, such as `()`, and prohibits a declared return
+type. Functions without a category annotation default to `%simple`.
+A direct updating call in a simple operand raises `XUST0001`.
+
+A named reference can be inspected with `function-name` or `function-arity`.
+Ordinary dynamic invocation raises `XUDY0038`. Updating inline functions,
+function tests and dynamic updating invocation remain unsupported.
+
 ### Library modules and imports
 
 A library begins with `module namespace p = "urn:example";` after any

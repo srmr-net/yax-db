@@ -133,7 +133,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Date and time pictures use ICU for geographic zones and short names.
   Time-only conversions use the reference date 1972-12-31.
 - The linker allows up to 256 libraries. Schema imports, custom annotation
-  handlers and updating functions remain pending. Native XSLT 3.0 and
+  handlers and dynamic updating calls remain pending. Native XSLT 3.0 and
   version 4.0 language support remain on the roadmap.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
@@ -148,6 +148,11 @@ conditional branches, switch cases and try/catch bodies. A caught error
 discards the protected branch's pending updates. Strict mode rejects
 updates inside simple operands and mixtures of updates and non-vacuous
 values. The typed `UpdateExpr` API remains available for precomputed actions.
+
+[Named updating functions](query-engine.md#updating-functions) share the
+caller's pending update list. The linker resolves forward calls, recursion
+and library imports before checking update positions. Ordinary dynamic
+invocation of an updating function raises `XUDY0038`.
 
 All selectors see the same original document. Each target uses a stable
 `NodeRef`. Lists can merge only within the same live document instance.

@@ -398,3 +398,179 @@ fn nested_transforms_do_not_leak_updates_or_bindings() {
     assert_eq!(transformed(r#"copy $x := <r>a<d/>b</r> modify delete node $x/d return (count($x/text()),string($x))"#).unwrap(),"1 ab");
     assert_eq!(transformed(r#"declare namespace p="urn:example"; copy $x := <r/> modify rename node $x as "p:item" return (namespace-uri($x),local-name($x))"#).unwrap(),"urn:example item");
 }
+
+#[test]
+fn updating_functions_share_the_callers_snapshot() {
+    let d = doc();
+    let ctx = DynamicContext::default();
+    let query = q(r#"
+      declare %updating function local:run($items as element()*) {
+        if (exists($items)) then (local:change(head($items)), local:run(tail($items))) else ()
+      };
+      declare %private %updating function local:change($a as element()) {
+        rename node $a as "book"
+      };
+      declare function local:change() { "ordinary" };
+      local:run(/r/a)"#);
+    assert_eq!(query.expression_class(), ExpressionClass::Updating);
+    assert_eq!(query.evaluate(&ctx).unwrap_err().code, XUST0001);
+    let list = query.plan_updates(&d, &ctx).unwrap();
+    assert_eq!(list.entries().len(), 2);
+    for (entry, pre) in list.entries().iter().zip([2, 5]) {
+        assert_eq!(entry.target, d.node_ref(pre).unwrap());
+        assert!(matches!(&entry.action,Action::RenameComputed{name,..} if name.local=="book"));
+    }
+    assert_eq!(d.query("count(/r/a)").unwrap(), ["2"]);
+    let empty = q("declare %updating function local:nothing() { () }; local:nothing()");
+    assert_eq!(empty.expression_class(), ExpressionClass::Updating);
+    assert!(empty.plan_updates(&d, &ctx).unwrap().entries().is_empty());
+}
+
+#[test]
+fn updating_functions_in_transforms_and_imports() {
+    use yax_db::query::{Language, StaticContext};
+    let mut sc = StaticContext::default();
+    sc.register_module(
+        "urn:edit",
+        "urn:edit-lib",
+        r#"
+      module namespace e="urn:edit";
+      declare %private variable $e:value := "changed";
+      declare %private %updating function e:set($a){ replace value of node $a with $e:value };
+      declare %updating %public function e:apply($r as element()) {
+        e:set($r/a[1]), delete node $r/a[2]
+      };"#,
+    )
+    .unwrap();
+    let import = "import module namespace e='urn:edit';";
+    let query = sc
+        .compile(
+            Language::XQuery,
+            &format!("{import} copy $c := <r><a/><a/></r> modify e:apply($c) return $c"),
+        )
+        .unwrap();
+    assert_eq!(query.expression_class(), ExpressionClass::Simple);
+    assert_eq!(
+        query.evaluate_xml(&DynamicContext::default()).unwrap(),
+        "<r><a>changed</a></r>"
+    );
+    let query = sc
+        .compile(Language::XQuery, &format!("{import} /r => e:apply()"))
+        .unwrap();
+    let d = doc();
+    assert_eq!(
+        query
+            .plan_updates(&d, &DynamicContext::default())
+            .unwrap()
+            .entries()
+            .len(),
+        2
+    );
+    assert_eq!(
+        sc.compile(Language::XQuery, &format!("{import} e:set(/r)"))
+            .unwrap_err()
+            .code,
+        XPST0017
+    );
+}
+
+#[test]
+fn updating_function_static_errors() {
+    for (source, expected) in [
+        ("declare %updating variable $x := (); 1", XUST0032),
+        (
+            "declare %updating %updating function local:f(){()}; 1",
+            XUST0033,
+        ),
+        (
+            "declare %simple %updating function local:f(){()}; 1",
+            XUST0033,
+        ),
+        (
+            "declare %updating function local:f() as xs:string {()}; 1",
+            XUST0028,
+        ),
+        ("declare %updating function local:f(){42}; 1", XUST0002),
+        ("declare function local:f($n){delete node $n}; 1", XUST0001),
+        (
+            "declare function local:g(){local:f()}; declare %updating function local:f(){()}; 1",
+            XUST0001,
+        ),
+        (
+            "declare %updating function local:f(){()}; count(local:f())",
+            XUST0001,
+        ),
+        (
+            "declare %updating function local:f(){()}; <r>{local:f()}</r>",
+            XUST0001,
+        ),
+        (
+            "declare %updating function local:f(){()}; let $x := local:f() return ()",
+            XUST0001,
+        ),
+        (
+            "declare %updating function local:f(){()}; local:f(), 1",
+            XUST0001,
+        ),
+        (
+            "declare %updating function local:f(){()}; local:f(1)",
+            XPST0017,
+        ),
+    ] {
+        let e = Query::xquery(source).unwrap_err();
+        assert_eq!(e.code, expected, "{source}");
+        assert_eq!(e.phase, ErrorPhase::Static);
+    }
+}
+
+#[test]
+fn updating_function_conflicts_and_dynamic_invocation() {
+    let decl = "declare %updating function local:f($x as element()) {rename node $x as 'b'};";
+    for (body, expected) in [
+        (
+            "copy $x := /r modify (local:f($x), local:f($x)) return $x",
+            XUDY0015,
+        ),
+        ("copy $x := /r modify local:f(/r) return $x", XUDY0014),
+        ("copy $x := /r modify local:f(1) return $x", XPTY0004),
+        ("let $f := local:f#1 return $f(/r)", XUDY0038),
+        ("local:f(?)(/r)", XUDY0038),
+    ] {
+        assert_eq!(
+            transformed(&format!("{decl} {body}")).unwrap_err().code,
+            expected,
+            "{body}"
+        );
+    }
+    assert_eq!(transformed(&format!("{decl} copy $x := /r modify try {{local:f($x),error()}} catch * {{ local:f($x) }} return name($x)")).unwrap(),"b");
+}
+
+#[test]
+fn updating_function_in_a_simple_wrapper_and_named_reference() {
+    let decl =
+        "declare %updating function local:clear($d as document-node()) {delete nodes $d/r/a};";
+    let wrapper = "declare %simple function local:preview($d){copy $c := $d modify local:clear($c) return $c};";
+    assert_eq!(
+        transformed(&format!("{wrapper} {decl} local:preview(/)")).unwrap(),
+        "<r/>"
+    );
+    assert_eq!(
+        transformed(&format!(
+            "{decl} copy $c := / modify local:clear($c) return $c"
+        ))
+        .unwrap(),
+        "<r/>"
+    );
+    assert_eq!(
+        transformed(&format!("{decl} function-arity(local:clear#1)")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        transformed(&format!(
+            "{decl} function-lookup(xs:QName('local:clear'),1)(/)"
+        ))
+        .unwrap_err()
+        .code,
+        XUDY0038
+    );
+}
