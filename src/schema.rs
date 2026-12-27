@@ -1,0 +1,242 @@
+//! XML Schema component registry and declaration-based type annotations.
+//! This is a schema compiler for a subset of XSD, not an instance validator.
+mod builtin;
+mod compile;
+use crate::{Document, NodeKind, NodeRef, ValueKind, query::QName};
+pub(crate) use builtin::atomic_parent;
+use std::collections::HashMap;
+
+pub const XSD: &str = "http://www.w3.org/2001/XMLSchema";
+
+fn name(uri: &str, local: &str) -> QName {
+    QName {
+        uri: uri.into(),
+        local: local.into(),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SchemaError {
+    #[error("cannot parse XML Schema: {0}")]
+    Xml(#[from] crate::ImportError),
+    #[error("invalid schema: {0}")]
+    Invalid(String),
+    #[error("unsupported schema component: {0}")]
+    Unsupported(String),
+}
+
+/// Registry-local handle. Anonymous types also have an ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TypeId(usize);
+
+#[derive(Debug, Clone)]
+pub struct Declaration {
+    pub name: QName,
+    pub type_id: TypeId,
+    pub required: bool,
+    pub nillable: bool,
+    pub default: Option<String>,
+    pub fixed: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Particle {
+    pub min: usize,
+    /// None means unbounded.
+    pub max: Option<usize>,
+    pub term: Term,
+}
+
+#[derive(Debug, Clone)]
+pub enum Term {
+    Element(Declaration),
+    Sequence(Vec<Particle>),
+    Choice(Vec<Particle>),
+    All(Vec<Particle>),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TypeDefinition {
+    pub name: Option<QName>,
+    pub base: Option<TypeId>,
+    pub complex: bool,
+    pub mixed: bool,
+    pub list_item: Option<TypeId>,
+    pub union_members: Vec<TypeId>,
+    pub facets: Vec<(String, String)>,
+    pub content: Option<Particle>,
+    pub attributes: Vec<Declaration>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Notation {
+    pub public: String,
+    pub system: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SchemaRegistry {
+    notations: HashMap<QName, Notation>,
+    types: Vec<TypeDefinition>,
+    names: HashMap<QName, TypeId>,
+    elements: HashMap<QName, Declaration>,
+    attributes: HashMap<QName, Declaration>,
+}
+
+impl Default for SchemaRegistry {
+    fn default() -> Self {
+        let mut r = Self {
+            notations: HashMap::new(),
+            types: vec![],
+            names: HashMap::new(),
+            elements: HashMap::new(),
+            attributes: HashMap::new(),
+        };
+        let builtins = "anyType anySimpleType anyAtomicType string boolean decimal float double duration dateTime time date gYearMonth gYear gMonthDay gDay gMonth hexBinary base64Binary anyURI QName NOTATION normalizedString token language Name NCName ID IDREF ENTITY NMTOKEN NMTOKENS IDREFS ENTITIES integer nonPositiveInteger negativeInteger long int short byte nonNegativeInteger unsignedLong unsignedInt unsignedShort unsignedByte positiveInteger dateTimeStamp dayTimeDuration yearMonthDuration";
+        for local in builtins.split_whitespace() {
+            let q = name(XSD, local);
+            r.names.insert(q.clone(), TypeId(r.types.len()));
+            r.types.push(TypeDefinition {
+                name: Some(q),
+                complex: local == "anyType",
+                ..Default::default()
+            });
+        }
+        for local in builtins.split_whitespace().skip(1) {
+            let parent = match local {
+                "anySimpleType" => "anyType",
+                "anyAtomicType" | "NMTOKENS" | "IDREFS" | "ENTITIES" => "anySimpleType",
+                _ => match atomic_parent(local) {
+                    None | Some("numeric") => "anyAtomicType",
+                    Some(p) => p,
+                },
+            };
+            let id = r.names[&name(XSD, local)];
+            r.types[id.0].base = Some(r.names[&name(XSD, parent)]);
+        }
+        for (list, item) in [
+            ("NMTOKENS", "NMTOKEN"),
+            ("IDREFS", "IDREF"),
+            ("ENTITIES", "ENTITY"),
+        ] {
+            let id = r.names[&name(XSD, list)];
+            r.types[id.0].list_item = r.type_id(XSD, item);
+        }
+        r
+    }
+}
+
+impl SchemaRegistry {
+    /// Compile one schema atomically. References can use previously loaded
+    /// namespaces. No external resources are fetched.
+    pub fn load_xsd(&mut self, xml: &str) -> Result<(), SchemaError> {
+        let doc = Document::from_xml(xml)?;
+        let mut staged = self.clone();
+        compile::compile(&doc, &mut staged)?;
+        *self = staged;
+        Ok(())
+    }
+
+    pub fn type_id(&self, uri: &str, local: &str) -> Option<TypeId> {
+        self.names.get(&name(uri, local)).copied()
+    }
+    pub fn definition(&self, id: TypeId) -> Option<&TypeDefinition> {
+        self.types.get(id.0)
+    }
+    pub fn notation(&self, uri: &str, local: &str) -> Option<&Notation> {
+        self.notations.get(&name(uri, local))
+    }
+    pub fn element(&self, uri: &str, local: &str) -> Option<&Declaration> {
+        self.elements.get(&name(uri, local))
+    }
+    pub fn attribute(&self, uri: &str, local: &str) -> Option<&Declaration> {
+        self.attributes.get(&name(uri, local))
+    }
+    pub fn derives_from(&self, mut id: TypeId, base: TypeId) -> bool {
+        while let Some(t) = self.definition(id) {
+            if id == base {
+                return true;
+            }
+            let Some(parent) = t.base else { break };
+            id = parent;
+        }
+        false
+    }
+
+    /// Infer declared types by expanded name and parent type. Missing or
+    /// ambiguous declarations remain untyped. No validity claim is made.
+    pub fn annotate<'a>(&'a self, doc: &'a Document) -> Annotations<'a> {
+        let mut result = Annotations {
+            registry: self,
+            doc,
+            types: HashMap::new(),
+        };
+        for (pre, node) in doc.table().records().iter().enumerate() {
+            let attr = match node.kind() {
+                NodeKind::Element(_) => false,
+                NodeKind::Value(ValueKind::Attribute(_)) => true,
+                _ => continue,
+            };
+            let Some(n) = doc.name(pre) else { continue };
+            let q = name(n.uri, n.local);
+            let Some(parent) = doc.table().parent(pre) else {
+                continue;
+            };
+            let id = if parent == 0 && !attr {
+                self.elements.get(&q).map(|d| d.type_id)
+            } else {
+                result
+                    .type_id(parent)
+                    .and_then(|id| self.member(id, &q, attr))
+            };
+            if let Some(id) = id {
+                result.types.insert(pre, id);
+            }
+        }
+        result
+    }
+
+    fn member(&self, mut id: TypeId, q: &QName, attr: bool) -> Option<TypeId> {
+        let mut found = None;
+        loop {
+            let t = self.definition(id)?;
+            if attr {
+                if let Some(a) = t.attributes.iter().find(|a| a.name == *q) {
+                    return Some(a.type_id);
+                }
+            } else {
+                let mut stack: Vec<_> = t.content.iter().collect();
+                while let Some(p) = stack.pop() {
+                    match &p.term {
+                        Term::Element(d) if d.name == *q => {
+                            if found.is_some_and(|f| f != d.type_id) {
+                                return None;
+                            }
+                            found = Some(d.type_id);
+                        }
+                        Term::Element(_) => (),
+                        Term::Sequence(v) | Term::Choice(v) | Term::All(v) => stack.extend(v),
+                    }
+                }
+            }
+            let Some(base) = t.base else { return found };
+            id = base;
+        }
+    }
+}
+
+/// Sparse side table bound to exactly one immutable document and registry.
+pub struct Annotations<'a> {
+    registry: &'a SchemaRegistry,
+    doc: &'a Document,
+    types: HashMap<usize, TypeId>,
+}
+impl<'a> Annotations<'a> {
+    pub fn type_id(&self, pre: usize) -> Option<TypeId> {
+        self.types.get(&pre).copied()
+    }
+    pub fn node_type(&self, node: NodeRef) -> Option<&'a TypeDefinition> {
+        self.registry
+            .definition(self.type_id(self.doc.resolve(node)?)?)
+    }
+}

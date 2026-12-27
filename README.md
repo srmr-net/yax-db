@@ -270,6 +270,31 @@ representation without copying.
 Use `TableBuilder` directly for low-level work with numeric IDs and spans.
 The document occupies position zero in the immutable preorder table.
 
+## Inspect XML Schema declarations
+
+Load an XSD into a registry and look up the declared type of a stored node.
+
+```rust
+use yax_db::{Document, schema::{SchemaRegistry, XSD}};
+
+let mut schemas = SchemaRegistry::default();
+schemas.load_xsd(r#"
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:element name="quantity" type="xs:positiveInteger"/>
+    </xs:schema>"#)?;
+let doc = Document::from_xml("<quantity>7</quantity>")?;
+let annotations = schemas.annotate(&doc);
+let root = doc.table().first_child(0).unwrap();
+assert_eq!(annotations.type_id(root), schemas.type_id(XSD, "positiveInteger"));
+let ty = annotations.node_type(doc.node_ref(root).unwrap()).unwrap();
+assert_eq!(ty.name.as_ref().unwrap().local, "positiveInteger");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Annotations describe declarations only. For example, the same lookup on
+`<quantity>-1</quantity>` reports the declared type even though the value
+violates it. See [XML Schema support](docs/xml-schema.md) for scope and limits.
+
 ## Save and reopen
 
 ```rust,no_run

@@ -1,0 +1,427 @@
+use super::*;
+use crate::import::ncname;
+use SchemaError::{Invalid, Unsupported};
+type Result<T> = std::result::Result<T, SchemaError>;
+
+#[derive(Clone, Copy)]
+struct Element<'a>(&'a Document, usize);
+impl<'a> Element<'a> {
+    fn kind(self) -> Result<&'a str> {
+        let n = self.0.name(self.1).unwrap();
+        if n.uri != XSD {
+            return Err(Invalid(format!("expected XSD component, found {n:?}")));
+        }
+        Ok(n.local)
+    }
+    fn attr(self, key: &str) -> Option<&'a str> {
+        self.0.table().attributes(self.1)?.find_map(|i| {
+            let n = self.0.name(i)?;
+            if n.uri.is_empty() && n.local == key {
+                self.0.value(i)
+            } else {
+                None
+            }
+        })
+    }
+    fn required(self, key: &str) -> Result<&'a str> {
+        self.attr(key)
+            .ok_or_else(|| Invalid(format!("missing {key} at node {}", self.1)))
+    }
+    fn boolean(self, key: &str) -> Result<bool> {
+        match self.attr(key).unwrap_or("false") {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            _ => Err(Invalid(format!("invalid {key}"))),
+        }
+    }
+    fn children(self) -> impl Iterator<Item = Self> {
+        let table = self.0.table();
+        std::iter::successors(table.first_child(self.1), move |&p| table.next_sibling(p))
+            .filter(move |&p| matches!(table.records()[p].kind(), NodeKind::Element(_)))
+            .map(move |p| Self(self.0, p))
+            .filter(|c| c.kind().ok() != Some("annotation"))
+    }
+    fn qname(self, s: &str) -> Result<QName> {
+        let s = s.trim();
+        let (prefix, local) = s.split_once(':').unwrap_or(("", s));
+        if !ncname(local) || (s.contains(':') && !ncname(prefix)) {
+            return Err(Invalid(format!("invalid QName {s}")));
+        }
+        let uri = self
+            .0
+            .namespace_scope(self.1)
+            .find(|(p, _)| *p == prefix)
+            .map(|(_, u)| u)
+            .or_else(|| prefix.is_empty().then_some(""))
+            .ok_or_else(|| Invalid(format!("unbound prefix {prefix}")))?;
+        Ok(name(uri, local))
+    }
+}
+
+fn qualified(form: &str) -> Result<bool> {
+    match form {
+        "qualified" => Ok(true),
+        "unqualified" => Ok(false),
+        _ => Err(Invalid(format!("invalid form {form}"))),
+    }
+}
+
+struct Compiler<'a> {
+    registry: &'a mut SchemaRegistry,
+    target: &'a str,
+    elements_qualified: bool,
+    attributes_qualified: bool,
+    ids: HashMap<usize, TypeId>,
+}
+
+pub(super) fn compile(doc: &Document, registry: &mut SchemaRegistry) -> Result<()> {
+    let root = Element(doc, 0)
+        .children()
+        .next()
+        .ok_or_else(|| Invalid("missing schema".into()))?;
+    if root.kind()? != "schema" {
+        return Err(Invalid("expected xs:schema".into()));
+    }
+    let target = root.attr("targetNamespace").unwrap_or("");
+    if target == XSD || root.attr("targetNamespace") == Some("") {
+        return Err(Invalid("invalid target namespace".into()));
+    }
+    let mut c = Compiler {
+        registry,
+        target,
+        elements_qualified: qualified(root.attr("elementFormDefault").unwrap_or("unqualified"))?,
+        attributes_qualified: qualified(
+            root.attr("attributeFormDefault").unwrap_or("unqualified"),
+        )?,
+        ids: HashMap::new(),
+    };
+    let start = c.registry.types.len();
+    // Reserve named and anonymous components before resolving forward references.
+    let mut work = vec![root];
+    let mut types = vec![];
+    while let Some(e) = work.pop() {
+        if matches!(e.kind()?, "complexType" | "simpleType") {
+            let global = doc.table().parent(e.1) == Some(root.1);
+            let id = TypeId(c.registry.types.len());
+            let mut def = TypeDefinition {
+                complex: e.kind()? == "complexType",
+                ..Default::default()
+            };
+            if global {
+                let q = c.declared_name(e, true, false)?;
+                if c.registry.names.insert(q.clone(), id).is_some() {
+                    return Err(Invalid(format!("duplicate type {q:?}")));
+                }
+                def.name = Some(q);
+            } else if e.attr("name").is_some() {
+                return Err(Invalid("named local type".into()));
+            }
+            c.ids.insert(e.1, id);
+            c.registry.types.push(def);
+            types.push((e, id));
+        }
+        work.extend(e.children());
+    }
+    for e in root.children() {
+        match e.kind()? {
+            "complexType" | "simpleType" => (),
+            "notation" => {
+                let q = c.declared_name(e, true, false)?;
+                let notation = Notation {
+                    public: e.required("public")?.into(),
+                    system: e.attr("system").map(String::from),
+                };
+                if c.registry.notations.insert(q, notation).is_some() {
+                    return Err(Invalid("duplicate notation".into()));
+                }
+            }
+            "element" | "attribute" => {
+                let attr = e.kind()? == "attribute";
+                let d = c.declaration(e, true, attr)?;
+                let globals = if attr {
+                    &mut c.registry.attributes
+                } else {
+                    &mut c.registry.elements
+                };
+                if globals.insert(d.name.clone(), d).is_some() {
+                    return Err(Invalid("duplicate declaration".into()));
+                }
+            }
+            other => return Err(Unsupported(other.into())),
+        }
+    }
+    for (e, id) in types {
+        let def = c.definition(e, id)?;
+        c.registry.types[id.0] = def;
+    }
+    // Containment may recurse, but type derivation must be acyclic.
+    let mut state = vec![0; c.registry.types.len()];
+    for i in start..state.len() {
+        let mut stack = vec![(TypeId(i), false)];
+        while let Some((id, exit)) = stack.pop() {
+            if exit {
+                state[id.0] = 2;
+                continue;
+            }
+            match state[id.0] {
+                2 => continue,
+                1 => return Err(Invalid("cyclic type derivation".into())),
+                _ => state[id.0] = 1,
+            }
+            stack.push((id, true));
+            let t = &c.registry.types[id.0];
+            stack.extend(
+                t.base
+                    .iter()
+                    .chain(&t.list_item)
+                    .chain(&t.union_members)
+                    .map(|&dep| (dep, false)),
+            );
+        }
+    }
+    Ok(())
+}
+
+impl Compiler<'_> {
+    fn declared_name(&self, e: Element, global: bool, attr: bool) -> Result<QName> {
+        let local = e.required("name")?.trim();
+        if !ncname(local) {
+            return Err(Invalid(format!("invalid name {local}")));
+        }
+        let default = if attr {
+            self.attributes_qualified
+        } else {
+            self.elements_qualified
+        };
+        let qualified = global
+            || e.attr("form")
+                .map(qualified)
+                .transpose()?
+                .unwrap_or(default);
+        Ok(name(if qualified { self.target } else { "" }, local))
+    }
+    fn resolve(&self, e: Element, value: &str) -> Result<TypeId> {
+        let q = e.qname(value)?;
+        self.registry
+            .names
+            .get(&q)
+            .copied()
+            .ok_or_else(|| Invalid(format!("unknown type {q:?}")))
+    }
+    fn declaration(&self, e: Element, global: bool, attr: bool) -> Result<Declaration> {
+        let required = match e.attr("use") {
+            None => false,
+            Some("required") if attr && !global => true,
+            Some("optional") if attr && !global => false,
+            Some(v) => return Err(Unsupported(format!("use={v}"))),
+        };
+        if let Some(reference) = e.attr("ref") {
+            if global
+                || e.attr("name").is_some()
+                || e.attr("type").is_some()
+                || e.children().next().is_some()
+            {
+                return Err(Invalid("invalid declaration reference".into()));
+            }
+            let q = e.qname(reference)?;
+            let globals = if attr {
+                &self.registry.attributes
+            } else {
+                &self.registry.elements
+            };
+            let mut d = globals
+                .get(&q)
+                .ok_or_else(|| Invalid(format!("unknown declaration {q:?}")))?
+                .clone();
+            d.required = required;
+            return Ok(d);
+        }
+        let mut children = e.children();
+        let type_id = match (e.attr("type"), children.next()) {
+            (Some(v), None) => self.resolve(e, v)?,
+            (None, Some(child)) if children.next().is_none() => *self
+                .ids
+                .get(&child.1)
+                .ok_or_else(|| Unsupported("declaration child".into()))?,
+            (None, None) => {
+                self.registry.names[&name(XSD, if attr { "anySimpleType" } else { "anyType" })]
+            }
+            _ => return Err(Invalid("conflicting type declarations".into())),
+        };
+        if attr && self.registry.types[type_id.0].complex {
+            return Err(Invalid("complex attribute type".into()));
+        }
+        let default = e.attr("default").map(String::from);
+        let fixed = e.attr("fixed").map(String::from);
+        if default.is_some() && (fixed.is_some() || required) {
+            return Err(Invalid("conflicting value constraints".into()));
+        }
+        Ok(Declaration {
+            name: self.declared_name(e, global, attr)?,
+            type_id,
+            required,
+            nillable: e.boolean("nillable")?,
+            default,
+            fixed,
+        })
+    }
+    fn definition(&self, e: Element, id: TypeId) -> Result<TypeDefinition> {
+        let mut def = self.registry.types[id.0].clone();
+        let mut children = e.children();
+        if !def.complex {
+            let r = children
+                .next()
+                .ok_or_else(|| Invalid("missing simple type derivation".into()))?;
+            if children.next().is_some() {
+                return Err(Invalid("multiple simple type derivations".into()));
+            }
+            let simple = |id: TypeId| {
+                if self.registry.types[id.0].complex {
+                    Err(Invalid("complex type in simple derivation".into()))
+                } else {
+                    Ok(id)
+                }
+            };
+            let inline = |child: Element| {
+                let id = self
+                    .ids
+                    .get(&child.1)
+                    .ok_or_else(|| Invalid("expected inline simple type".into()))?;
+                simple(*id)
+            };
+            def.base = self.registry.type_id(XSD, "anySimpleType");
+            match r.kind()? {
+                "list" => {
+                    let mut items = r.children();
+                    def.list_item = Some(match (r.attr("itemType"), items.next()) {
+                        (Some(q), None) => simple(self.resolve(r, q)?)?,
+                        (None, Some(child)) if items.next().is_none() => inline(child)?,
+                        _ => return Err(Invalid("expected one list item type".into())),
+                    });
+                    return Ok(def);
+                }
+                "union" => {
+                    for q in r.attr("memberTypes").unwrap_or("").split_whitespace() {
+                        def.union_members.push(simple(self.resolve(r, q)?)?);
+                    }
+                    for child in r.children() {
+                        def.union_members.push(inline(child)?);
+                    }
+                    if def.union_members.is_empty() {
+                        return Err(Invalid("empty union".into()));
+                    }
+                    return Ok(def);
+                }
+                "restriction" => (),
+                other => return Err(Unsupported(other.into())),
+            }
+            let mut facets = r.children();
+            let base = if let Some(q) = r.attr("base") {
+                simple(self.resolve(r, q)?)?
+            } else {
+                inline(
+                    facets
+                        .next()
+                        .ok_or_else(|| Invalid("missing restriction base".into()))?,
+                )?
+            };
+            def.base = Some(base);
+            for facet in facets {
+                let k = facet.kind()?;
+                if !matches!(
+                    k,
+                    "minInclusive"
+                        | "maxInclusive"
+                        | "minExclusive"
+                        | "maxExclusive"
+                        | "length"
+                        | "minLength"
+                        | "maxLength"
+                        | "pattern"
+                        | "enumeration"
+                        | "whiteSpace"
+                        | "totalDigits"
+                        | "fractionDigits"
+                ) {
+                    return Err(Unsupported(k.into()));
+                }
+                def.facets.push((k.into(), facet.required("value")?.into()));
+            }
+            return Ok(def);
+        }
+        def.mixed = e.boolean("mixed")?;
+        def.base = self.registry.type_id(XSD, "anyType");
+        let mut body = e;
+        if let Some(wrapper) = children.next()
+            && matches!(wrapper.kind()?, "simpleContent" | "complexContent")
+        {
+            let mut derivations = wrapper.children();
+            body = derivations
+                .next()
+                .ok_or_else(|| Invalid("missing derivation".into()))?;
+            if children.next().is_some() || derivations.next().is_some() {
+                return Err(Invalid("multiple content definitions".into()));
+            }
+            if body.kind()? != "extension" {
+                return Err(Unsupported(body.kind()?.into()));
+            }
+            let base = self.resolve(body, body.required("base")?)?;
+            if wrapper.kind()? == "complexContent" && !self.registry.types[base.0].complex {
+                return Err(Invalid("simple base for complex content".into()));
+            }
+            def.base = Some(base);
+        }
+        for child in body.children() {
+            match child.kind()? {
+                "attribute" => {
+                    let a = self.declaration(child, false, true)?;
+                    if def.attributes.iter().any(|d| d.name == a.name) {
+                        return Err(Invalid("duplicate attribute".into()));
+                    }
+                    def.attributes.push(a);
+                }
+                "sequence" | "choice" | "all" if def.content.is_none() => {
+                    def.content = Some(self.particle(child, 0)?)
+                }
+                other => return Err(Unsupported(other.into())),
+            }
+        }
+        Ok(def)
+    }
+    fn particle(&self, e: Element, depth: usize) -> Result<Particle> {
+        if depth >= 64 {
+            return Err(Unsupported("nested model group depth".into()));
+        }
+        let count = |key| {
+            e.attr(key)
+                .unwrap_or("1")
+                .parse::<usize>()
+                .map_err(|_| Invalid(format!("invalid {key}")))
+        };
+        let min = count("minOccurs")?;
+        let max = if e.attr("maxOccurs") == Some("unbounded") {
+            None
+        } else {
+            Some(count("maxOccurs")?)
+        };
+        if max.is_some_and(|m| m < min) {
+            return Err(Invalid("inconsistent occurrence bounds".into()));
+        }
+        let term = match e.kind()? {
+            "element" => Term::Element(self.declaration(e, false, false)?),
+            k @ ("sequence" | "choice" | "all") => {
+                let parts = e
+                    .children()
+                    .map(|c| self.particle(c, depth + 1))
+                    .collect::<Result<_>>()?;
+                match k {
+                    "sequence" => Term::Sequence(parts),
+                    "choice" => Term::Choice(parts),
+                    _ => Term::All(parts),
+                }
+            }
+            other => return Err(Unsupported(other.into())),
+        };
+        Ok(Particle { min, max, term })
+    }
+}

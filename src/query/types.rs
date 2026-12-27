@@ -216,27 +216,10 @@ pub(super) fn subtype(mut actual: &str, target: &str) -> bool {
         return true;
     }
     while actual != target {
-        actual = match actual {
-            "byte" => "short",
-            "short" => "int",
-            "int" => "long",
-            "unsignedByte" => "unsignedShort",
-            "unsignedShort" => "unsignedInt",
-            "unsignedInt" => "unsignedLong",
-            "positiveInteger" | "unsignedLong" => "nonNegativeInteger",
-            "negativeInteger" => "nonPositiveInteger",
-            "long" | "nonPositiveInteger" | "nonNegativeInteger" => "integer",
-            "integer" => "decimal",
-            "decimal" | "double" | "float" => "numeric",
-            "ID" | "IDREF" | "ENTITY" => "NCName",
-            "NCName" => "Name",
-            "NMTOKEN" | "Name" | "language" => "token",
-            "token" => "normalizedString",
-            "normalizedString" => "string",
-            "dateTimeStamp" => "dateTime",
-            "yearMonthDuration" | "dayTimeDuration" => "duration",
-            _ => return false,
-        }
+        let Some(parent) = crate::schema::atomic_parent(actual) else {
+            return false;
+        };
+        actual = parent;
     }
     true
 }
