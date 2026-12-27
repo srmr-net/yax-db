@@ -80,6 +80,10 @@ pub enum ErrorCode {
     XUDY0027,
     XUDY0029,
     XUDY0030,
+    XUDY0031,
+    XUDY0037,
+    FOUP0001,
+    FOUP0002,
     XPST0001,
     XQST0046,
     XQST0134,
@@ -437,6 +441,7 @@ impl StaticContext {
         let (expr, compiled, externals, declarations) =
             parser::parse(source, self, language, target)?;
         Ok(Query {
+            language,
             libraries: Arc::default(),
             declarations: Arc::new(declarations),
             base_uri: compiled.base_uri,
@@ -488,6 +493,7 @@ struct ErrorValue<'a> {
 type ErrorValues<'a> = std::sync::Mutex<Vec<ErrorValue<'a>>>;
 #[derive(Default)]
 struct Evaluation<'a> {
+    xquery: bool,
     resolved_documents: std::sync::Mutex<HashMap<String, Result<Node<'a>, ErrorCode>>>,
     clock: OnceLock<chrono::DateTime<chrono::Utc>>,
     error_values: std::sync::Weak<ErrorValues<'a>>,
@@ -694,6 +700,7 @@ impl<'a> DynamicContext<'a> {
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    language: Language,
     libraries: Arc<[Query]>,
     declarations: Arc<parser::Declarations>,
     copy_namespaces: CopyNamespaces,
@@ -766,6 +773,7 @@ impl Query {
         }
         let mut base = context.clone();
         base.evaluation = Arc::new(Evaluation {
+            xquery: self.language == Language::XQuery,
             error_values: Arc::downgrade(values),
             ..Default::default()
         });

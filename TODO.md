@@ -133,6 +133,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Implement `transform with` and verify the `upd-TransformWith` set.
 - [x] Apply source-free updates to constructed trees and run the corresponding QT4 cases.
 - [x] Support multiple mutable documents in the update runner.
+- [x] Stage `fn:put()` outputs with URI conflict checks, serialization parameters and host-controlled publication.
 
 ### Native XSLT 3.0 and future 4.0 support
 

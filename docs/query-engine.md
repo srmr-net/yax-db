@@ -251,6 +251,26 @@ reserved namespaces and honors `%public` and `%private` on declarations.
 Inline functions reject visibility annotations with `XQST0125`.
 Application-specific annotations have no execution or type-matching effect.
 
+### Deferred output with fn:put
+
+The [XQuery Update function](https://www.w3.org/TR/xquery-update-30/#func-put)
+accepts a document or element, a URI string and an optional
+`output:serialization-parameters` element. Relative references resolve
+against the static base URI of the calling module. The two-argument form
+and an empty third argument use the serializer defaults.
+
+`fn:put` contributes a pending write and returns the empty sequence.
+A later `doc()` in the same snapshot sees the original resources.
+Serialization uses the updated node after validation. Errors discard
+the batch. Unsupported node kinds raise `FOUP0001`, invalid destinations
+raise `FOUP0002` and duplicate resolved URIs raise `XUDY0031`.
+A transform cannot publish writes from its modify clause (`XUDY0037`).
+
+The [host API](../README.md#stage-output-with-fnput) returns resolved
+URIs and encoded bytes. Map destinations to explicitly authorized resources.
+No filesystem or network access follows from a URI. Publishing outputs
+and durably committing database files are separate host operations.
+
 ### Updating functions
 
 Declare a named helper with `%updating` to add operations to the caller's

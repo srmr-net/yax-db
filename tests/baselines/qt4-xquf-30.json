@@ -1,5 +1,5 @@
 {
-  "base_commit": "9fe8242b39f11c010a03710d163436bf06a90306",
+  "base_commit": "4fc02c2332afb8af8c58c7e187f3a23608ca4efc",
   "config": {
     "catalog_order_sha256": "a9e39c66159f692d74c0c111b791a81da5e7130b5ac13a5c354f3f0091b269bc",
     "format": 1,
@@ -9,16 +9,15 @@
     "suite": "qt4"
   },
   "counts": {
-    "FAIL": 16,
+    "FAIL": 7,
     "NA": 2,
-    "PASS": 1348,
-    "REJECTED": 10,
+    "PASS": 1363,
+    "REJECTED": 4,
     "SKIP": 133,
     "UNSUPPORTED": 1
   },
   "reasons": {
     "REJECTED: unexpected trailing input": 3,
-    "REJECTED: unknown function or arity": 6,
     "REJECTED: update in a simple expression": 1,
     "SKIP: dependency feature schemaValidation": 67,
     "SKIP: dependency feature staticTyping": 27,
@@ -70,13 +69,13 @@
     "upd-TryCatchExpression": "PPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-TypeswitchExpression": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-UpdatingFunctionCall": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
-    "upd-UpdatingFunctions": "PPPPPPPPPPPPRRPPPPPPPPPPPPPPPPPPPPPUPP",
+    "upd-UpdatingFunctions": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPUPP",
     "upd-VariableDeclaration": "PP",
     "upd-applyUpdates": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPPPPPPP",
-    "upd-fn-put": "RFFFFFFRFFRFR",
+    "upd-fn-put": "PPPPPPPPPPPPP",
     "upd-mergeUpdates": "PP",
     "upd-propagateNamespace": "FFFFFF",
     "upd-setToUntyped": "SSSSSSSSSS"
   },
-  "source_sha256": "dc1b385a479e7297d75eb9cb111a8cdeaf2621476e4e0c1aa95ab7fff652b324"
+  "source_sha256": "b823d3b3afb2c77cd9d8275899cb7886f1b846e973836afae2cd1f4b2f68dda5"
 }

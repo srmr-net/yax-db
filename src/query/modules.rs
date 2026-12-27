@@ -208,6 +208,10 @@ impl StaticContext {
                 direct,
             } in d.pending.drain(..)
             {
+                if key.0.uri == FN && key.0.local == "put" {
+                    d.updating_calls.insert(offset);
+                    continue;
+                }
                 if !d.functions.contains_key(&key) && !d.imported_functions.contains_key(&key) {
                     return Err(Error::new(
                         &q.source,

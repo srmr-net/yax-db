@@ -152,6 +152,29 @@ leaves the generation unchanged. On conflict, reopen and review the query
 against the current data. If `CommitError::outcome_unknown()` returns a
 token, [reconcile the snapshot](docs/transaction-design.md#readers-and-recovery) before retrying.
 
+### Stage output with `fn:put()`
+
+Use `apply_updates_with_puts` to collect serialized documents and elements
+after all updates succeed. The host decides where to publish each URI.
+This example stores a document in an application-owned map.
+
+```rust
+use yax_db::query::{DynamicContext, Query};
+
+let query = Query::xquery("fn:put(<book>XML</book>, 'urn:books:1')").unwrap();
+let batch = query.apply_updates_with_puts(&[], &DynamicContext::default()).unwrap();
+let mut resources = std::collections::HashMap::new();
+for output in batch.puts {
+    resources.insert(output.uri, output.bytes);
+}
+assert_eq!(resources["urn:books:1"], b"<book>XML</book>");
+```
+
+For a snapshot-bound plan, use `plan.put_uris()` to inspect destinations
+and `plan.apply_with_puts()` to stage the candidate and outputs together.
+The CLI and single-file commit API reject plans with pending writes.
+See [deferred output](docs/query-engine.md#deferred-output-with-fnput).
+
 ### Import an XQuery library
 
 Save this library as `titles.xqm` beside `report.xq`.

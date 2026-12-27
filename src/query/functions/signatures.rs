@@ -54,6 +54,26 @@ type Build = fn(usize) -> (Vec<SequenceType>, SequenceType);
 
 fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
+        "put" => (matches!(n, 2 | 3), |_| {
+            (
+                vec![
+                    node(One),
+                    string(),
+                    SequenceType::Items(
+                        ItemType::Node(Box::new(parser::Test::Element(
+                            Some(QName {
+                                uri: "http://www.w3.org/2010/xslt-xquery-serialization".into(),
+                                local: "serialization-parameters".into(),
+                            }),
+                            None,
+                            true,
+                        ))),
+                        Optional,
+                    ),
+                ],
+                SequenceType::Empty,
+            )
+        }),
         "true" | "false" => (n == 0, |_| (vec![], boolean())),
         "position" | "last" => (n == 0, |_| (vec![], int())),
         "default-collation" => (n == 0, |_| (vec![], string())),
@@ -222,7 +242,11 @@ pub(in crate::query) fn builtin(name: &str, n: usize) -> Signature {
     let (mut params, result) = build(n);
     params.truncate(n);
     Signature {
-        category: types::Category::Simple,
+        category: if name == "put" {
+            types::Category::Required
+        } else {
+            types::Category::Simple
+        },
         params,
         result,
     }

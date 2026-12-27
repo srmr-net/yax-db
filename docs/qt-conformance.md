@@ -12,8 +12,8 @@ The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
 XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 1,348 passed (89.39%), 16 failed assertions or returned unexpected
-errors, 10 were rejected at compilation, one was unsupported during evaluation
+in scope, 1,363 passed (90.38%), 7 failed assertions or returned unexpected
+errors, 4 were rejected at compilation, one was unsupported during evaluation
 and 133 were skipped. Adding `transform with` gained 186 passes over the
 initial baseline of 998, including all 102 previously failing or rejected
 cases in the 105-case `upd-TransformWith` set.
@@ -29,6 +29,11 @@ spaces between elements while their expected XML contains indented line
 breaks. Comparing the trees without whitespace-only text nodes confirmed
 the same names and namespace values in all six cases. The baseline retains
 the strict results.
+
+All 13 `upd-fn-put` cases and both updating function references pass.
+The runner binds UTF-8 XML outputs to case-local document URIs after the
+step completes. Subsequent queries and assertions can read them with
+`doc()`. Other output encodings and methods are tested in Rust.
 
 Each case starts from fresh fixtures. Within the update profile the
 compiled expression class determines execution, including when a converted

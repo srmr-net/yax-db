@@ -1636,7 +1636,16 @@ impl<'a, 'c> Parser<'a, 'c> {
         start: usize,
         direct: bool,
     ) -> Result<(), Error> {
-        if self.language == Language::XQuery && user_namespace(name) {
+        let put = name.uri == FN && name.local == "put";
+        if put && (self.language != Language::XQuery || !matches!(arity, 2 | 3)) {
+            return Err(Error::new(
+                self.source,
+                start,
+                XPST0017,
+                "unknown function or arity",
+            ));
+        }
+        if self.language == Language::XQuery && (user_namespace(name) || put && direct) {
             self.pending.push(PendingFunction {
                 key: (name.clone(), arity),
                 offset: start,
@@ -2614,7 +2623,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             let name = self.name(&self.context.function_namespace)?;
             let args = self.arguments()?;
             self.validate_function(&name, args.len(), start, args.iter().all(Option::is_some))?;
-            if user_namespace(&name) || args.iter().any(Option::is_none) {
+            if user_namespace(&name)
+                || (name.uri == FN && name.local == "put")
+                || args.iter().any(Option::is_none)
+            {
                 let target = Expr {
                     offset: start,
                     kind: Kind::Reference(name, args.len()),

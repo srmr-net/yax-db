@@ -65,6 +65,12 @@ fn bind_source<'a>(
     Ok(())
 }
 
+// Test-local storage. An output URI never grants access to the host filesystem.
+struct Stage {
+    documents: Vec<Option<Document>>,
+    outputs: Vec<(String, Document)>,
+}
+
 pub struct Set<'a> {
     pub catalog: &'a Element,
     pub root: &'a Path,
@@ -96,7 +102,7 @@ impl Set<'_> {
             return Err(skip("intermediate non-updating query"));
         }
         // Each new context borrows its snapshot through the final assertion.
-        let snapshots: Vec<std::cell::OnceCell<Vec<Option<Document>>>> = (0..steps.len())
+        let snapshots: Vec<std::cell::OnceCell<Stage>> = (0..steps.len())
             .map(|_| std::cell::OnceCell::new())
             .collect();
         let mut mutable = Vec::new();
@@ -405,23 +411,34 @@ impl Set<'_> {
                 // A private copy must never replace a mutable source.
                 continue;
             }
-            let applied = if current.is_empty() {
-                query.apply_constructed_updates(&ctx).map(|_| vec![])
-            } else {
-                if implicit_focus {
-                    ctx.set_focus(Item::Node(Node::stored(current[0], 0).unwrap()), 1, 1)
-                        .unwrap();
-                }
-                query.apply_document_updates(&current, &ctx)
-            };
-            let candidates = match applied {
+            if implicit_focus {
+                ctx.set_focus(Item::Node(Node::stored(current[0], 0).unwrap()), 1, 1)
+                    .unwrap();
+            }
+            let batch = match query.apply_updates_with_puts(&current, &ctx) {
                 Err(yax_db::query::update::UpdateError::Query(e)) => return handle(e, "FAIL"),
                 Err(e) => return Err(("FAIL", e.to_string())),
-                Ok(_) if steps.peek().is_none() => break (query, vec![]),
-                Ok(docs) => docs,
+                Ok(batch) => batch,
             };
+            let mut outputs = Vec::new();
+            for put in batch.puts {
+                let text =
+                    std::str::from_utf8(&put.bytes).map_err(|_| skip("non-UTF-8 put output"))?;
+                let doc = Document::from_xml(text).map_err(|_| skip("non-XML put output"))?;
+                outputs.push((put.uri, doc));
+            }
+            let stage = slot.get_or_init(|| Stage {
+                documents: batch.documents,
+                outputs,
+            });
+            for (uri, doc) in &stage.outputs {
+                ctx.bind_document(uri, doc);
+            }
+            if steps.peek().is_none() {
+                break (query, vec![]);
+            }
             // Rebind only after every candidate has passed validation.
-            let replacements = slot.get_or_init(|| candidates);
+            let replacements = &stage.documents;
             for ((base, &index), replacement) in current.iter_mut().zip(&mutable).zip(replacements)
             {
                 let Some(doc) = replacement else {

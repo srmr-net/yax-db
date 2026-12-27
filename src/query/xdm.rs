@@ -170,6 +170,12 @@ impl<'a> Node<'a> {
     pub(super) fn is_constructed(&self) -> bool {
         matches!(self.tree, Tree::Generated(..))
     }
+    pub(super) fn detached_root(&self) -> Self {
+        Self {
+            root: self.pre,
+            ..self.clone()
+        }
+    }
     pub(super) fn root_pre(&self) -> usize {
         self.root
     }

@@ -45,6 +45,14 @@ impl Query {
         modify.updates = Some(sink.clone());
         self.eval(&t.modify, &modify, &mut vec![])?;
         let sink = sink.lock().unwrap();
+        if !sink.puts.is_empty() {
+            return Err(Error::new(
+                &self.source,
+                t.modify.offset,
+                XUDY0037,
+                "fn:put is not allowed in a transform",
+            ));
+        }
         if sink.roots.len() != roots.len() {
             return Err(Error::new(
                 &self.source,
@@ -138,9 +146,69 @@ struct Changes<'b, 'a> {
 
 type Retained = Vec<(usize, u64)>;
 
-pub(in crate::query) fn apply_constructed<'a>(sink: &Sink<'a>) -> Result<Vec<Node<'a>>, ErrorCode> {
-    let changes = Changes::compile(sink)?;
-    sink.roots.iter().map(|root| changes.apply(root)).collect()
+pub(in crate::query) fn apply_batch<'a>(
+    sink: &Sink<'a>,
+    private: bool,
+) -> Result<update::UpdateResult<'a>, update::UpdateError> {
+    let fail = |code| Error::new("", 0, code, "invalid pending update result");
+    let changes = Changes::compile(sink).map_err(fail)?;
+    let (documents, constructed) = if private {
+        let roots = sink
+            .roots
+            .iter()
+            .map(|root| changes.apply(root))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(fail)?;
+        (vec![], roots)
+    } else {
+        (apply_documents(sink, &changes)?, vec![])
+    };
+    let mut puts = Vec::with_capacity(sink.puts.len());
+    for put in &sink.puts {
+        let n = &put.node;
+        let node = if let Some(i) = sink
+            .roots
+            .iter()
+            .position(|r| std::ptr::eq(r.document(), n.document()))
+        {
+            if let Some(doc) = documents.get(i).and_then(Option::as_ref)
+                && let Some(pre) = doc.resolve(reference(n))
+            {
+                Node::stored(doc, pre).unwrap()
+            } else if private && n.pre() == n.root_pre() {
+                constructed[i].clone()
+            } else if private || documents[i].is_some() {
+                // A detached element or a constructed descendant has no stable
+                // position in the rebuilt tree. Emit its own updated subtree.
+                let mut b = DocumentBuilder::fragment();
+                changes
+                    .emit(
+                        &n.detached_root(),
+                        &mut b,
+                        &mut Content::default(),
+                        &mut vec![],
+                    )
+                    .map_err(fail)?;
+                finish(b, usize::from(n.kind() != Root), n).map_err(fail)?
+            } else {
+                n.clone()
+            }
+        } else {
+            n.clone()
+        };
+        let options = put.options.clone().map(|node| vec![Item::Node(node)]);
+        let bytes = functions::serialize_put(&[Item::Node(node)], options.as_ref())
+            .map_err(|(code, msg)| Error::new("", 0, code, msg))?;
+        puts.push(update::PutOutput {
+            uri: put.uri.clone(),
+            bytes,
+        });
+    }
+    Ok(update::UpdateResult {
+        documents,
+        constructed,
+        puts,
+    })
 }
 
 pub(in crate::query) fn apply_updates<'a>(
@@ -154,11 +222,10 @@ pub(in crate::query) fn apply_updates<'a>(
 
 // Compile the complete list before rebuilding any tree. Cross-document
 // insertions still read from the original snapshots held by the sink.
-pub(in crate::query) fn apply_documents(
+fn apply_documents(
     sink: &Sink<'_>,
+    changes: &Changes<'_, '_>,
 ) -> Result<Vec<Option<Document>>, update::UpdateError> {
-    let changes = Changes::compile(sink)
-        .map_err(|code| Error::new("", 0, code, "invalid pending update result"))?;
     let touched: HashSet<_> = sink
         .entries
         .iter()
@@ -170,7 +237,7 @@ pub(in crate::query) fn apply_documents(
             let base = root.document();
             touched
                 .contains(&base.metadata().database_uuid)
-                .then(|| rebuild_document(&changes, root, base))
+                .then(|| rebuild_document(changes, root, base))
                 .transpose()
         })
         .collect()
@@ -388,7 +455,9 @@ impl<'b, 'a> Changes<'b, 'a> {
         let e = self.at(n);
         // Replacement detaches the original node. A subsequent delete
         // targets that detached node, never the replacement sequence.
-        if let Some((nodes, mode)) = e.replacement {
+        if n.pre() != n.root_pre()
+            && let Some((nodes, mode)) = e.replacement
+        {
             for node in nodes {
                 append(parent, b, node, mode)?;
             }

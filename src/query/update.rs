@@ -85,6 +85,10 @@ pub enum UpdateError {
     Query(#[from] Error),
     #[error("target is not a stored node in the selected snapshot")]
     InvalidTarget,
+    #[error(
+        "fn:put requires an explicit output destination. Use apply_updates_with_puts or apply_with_puts"
+    )]
+    PutDestinationRequired,
     #[error("pending updates belong to another snapshot")]
     SnapshotMismatch,
 }
@@ -308,7 +312,65 @@ pub struct PendingUpdateList<'a> {
     sink: Sink<'a>,
 }
 
+/// A serialized write request. The host decides which URIs to publish.
+#[derive(Debug)]
+pub struct PutOutput {
+    pub uri: String,
+    pub bytes: Vec<u8>,
+}
+
+/// In-memory results of a validated update batch, before any external I/O.
+pub struct UpdateResult<'a> {
+    pub documents: Vec<Option<Document>>,
+    pub constructed: Vec<Node<'a>>,
+    pub puts: Vec<PutOutput>,
+}
+
+#[derive(Debug)]
+pub(super) struct Put<'a> {
+    pub node: Node<'a>,
+    pub uri: String,
+    pub options: Option<Node<'a>>,
+}
+
+pub(super) fn put<'a>(
+    ctx: &DynamicContext<'a>,
+    mut args: Vec<Sequence<'a>>,
+    base: Option<&str>,
+) -> std::result::Result<(), (ErrorCode, &'static str)> {
+    let options = match args.get_mut(2).and_then(Vec::pop) {
+        Some(Item::Node(node)) => Some(node),
+        Some(_) => return Err((XPTY0004, "expected serialization parameters")),
+        None => None,
+    };
+    let [Item::Node(node)] = args[0].as_slice() else {
+        return Err((XPTY0004, "expected one node"));
+    };
+    if !matches!(node.kind(), Root | Element(_)) {
+        return Err((FOUP0001, "fn:put requires a document or element"));
+    }
+    let uri = functions::resolve_uri(&args[1][0].string_value(), base)
+        .map_err(|_| (FOUP0002, "invalid fn:put URI"))?;
+    let mut sink = ctx
+        .updates
+        .as_ref()
+        .ok_or((XUST0001, "missing update context"))?
+        .lock()
+        .unwrap();
+    if sink.puts[sink.put_start..].iter().any(|p| p.uri == uri) {
+        return Err((XUDY0031, "duplicate fn:put URI"));
+    }
+    sink.puts.push(Put {
+        node: node.clone(),
+        uri,
+        options,
+    });
+    Ok(())
+}
+
 pub(super) struct Checkpoint {
+    puts: usize,
+    put_start: usize,
     entries: usize,
     roots: usize,
     conflicts: std::collections::HashSet<(NodeRef, ErrorCode)>,
@@ -316,6 +378,8 @@ pub(super) struct Checkpoint {
 
 #[derive(Debug)]
 pub(super) struct Sink<'a> {
+    pub(super) puts: Vec<Put<'a>>,
+    put_start: usize,
     pub(super) roots: Vec<Node<'a>>,
     // Only source-free evaluations may register new target trees.
     constructed: Option<std::collections::HashMap<uuid::Uuid, usize>>,
@@ -329,15 +393,33 @@ impl<'a> Sink<'a> {
         Self {
             roots,
             constructed: None,
+            puts: vec![],
+            put_start: 0,
             modes: vec![],
             entries: vec![],
             conflicts: Default::default(),
         }
     }
+    fn documents(documents: &[&'a Document]) -> Result<Self> {
+        let mut sink = Self::new(Vec::with_capacity(documents.len()));
+        let mut identities = std::collections::HashSet::new();
+
+        for doc in documents {
+            if !identities.insert(doc.metadata().database_uuid) {
+                return Err(UpdateError::SnapshotMismatch);
+            }
+            sink.roots
+                .push(Node::stored(doc, 0).expect("document root"));
+        }
+        Ok(sink)
+    }
+
     // A protected expression has its own conflict domain. Its successful
     // updates merge into the enclosing list outside this try's handler.
     pub(super) fn checkpoint(&mut self) -> Checkpoint {
         Checkpoint {
+            puts: self.puts.len(),
+            put_start: std::mem::replace(&mut self.put_start, self.puts.len()),
             entries: self.entries.len(),
             roots: self.roots.len(),
             conflicts: std::mem::take(&mut self.conflicts),
@@ -349,7 +431,15 @@ impl<'a> Sink<'a> {
         success: bool,
     ) -> std::result::Result<(), ErrorCode> {
         let inner = std::mem::replace(&mut self.conflicts, checkpoint.conflicts);
+        self.put_start = checkpoint.put_start;
         if success {
+            if self.puts[checkpoint.puts..].iter().any(|p| {
+                self.puts[self.put_start..checkpoint.puts]
+                    .iter()
+                    .any(|old| old.uri == p.uri)
+            }) {
+                return Err(XUDY0031);
+            }
             for entry in &self.entries[checkpoint.entries..] {
                 if let Some(code) = entry.action.conflict()
                     && self.conflicts.contains(&(entry.target, code))
@@ -364,6 +454,7 @@ impl<'a> Sink<'a> {
                     index.remove(&root.document().metadata().database_uuid);
                 }
             }
+            self.puts.truncate(checkpoint.puts);
             self.modes.truncate(checkpoint.entries);
             self.entries.truncate(checkpoint.entries);
         }
@@ -448,9 +539,21 @@ impl<'a> PendingUpdateList<'a> {
     pub fn push(&mut self, update: PendingUpdate<'a>) -> Result<()> {
         self.sink.push(update, CopyNamespaces::default())
     }
+    /// Inspect resolved destinations without performing any writes.
+    pub fn put_uris(&self) -> impl Iterator<Item = &str> {
+        self.sink.puts.iter().map(|p| p.uri.as_str())
+    }
+
+    /// Stage candidate documents and serialized outputs without external I/O.
+    pub fn apply_with_puts(&self) -> Result<UpdateResult<'a>> {
+        construct::apply_batch(&self.sink, false)
+    }
     /// Build a validated in-memory candidate. The base and any on-disk
     /// snapshot remain unchanged. An empty list preserves the generation.
     pub fn apply(&self) -> Result<Document> {
+        if !self.sink.puts.is_empty() {
+            return Err(UpdateError::PutDestinationRequired);
+        }
         if self.entries().is_empty() {
             return Ok(self.base.detached_snapshot());
         }
@@ -465,6 +568,11 @@ impl<'a> PendingUpdateList<'a> {
         &self,
         path: impl AsRef<std::path::Path>,
     ) -> std::result::Result<Document, crate::CommitError> {
+        if !self.sink.puts.is_empty() {
+            return Err(crate::CommitError::Update(Box::new(
+                UpdateError::PutDestinationRequired,
+            )));
+        }
         self.base.commit_with(path.as_ref(), |_| {
             if self.entries().is_empty() {
                 return Ok(None);
@@ -487,6 +595,15 @@ impl<'a> PendingUpdateList<'a> {
                 return Err(conflict(code));
             }
         }
+        if other
+            .sink
+            .puts
+            .iter()
+            .any(|p| self.sink.puts.iter().any(|old| old.uri == p.uri))
+        {
+            return Err(Error::new("", 0, XUDY0031, "duplicate fn:put URI").into());
+        }
+        self.sink.puts.extend(other.sink.puts);
         self.sink.conflicts.extend(other.sink.conflicts);
         self.sink.entries.extend(other.sink.entries);
         self.sink.modes.extend(other.sink.modes);
@@ -682,16 +799,26 @@ impl Query {
         documents: &[&'a Document],
         context: &DynamicContext<'a>,
     ) -> Result<Vec<Option<Document>>> {
-        let mut identities = std::collections::HashSet::new();
-        let mut roots = Vec::with_capacity(documents.len());
-        for doc in documents {
-            if !identities.insert(doc.metadata().database_uuid) {
-                return Err(UpdateError::SnapshotMismatch);
-            }
-            roots.push(Node::stored(doc, 0).expect("document root"));
+        let sink = self.evaluate_updates(context.clone(), Sink::documents(documents)?)?;
+        if !sink.puts.is_empty() {
+            return Err(UpdateError::PutDestinationRequired);
         }
-        let sink = self.evaluate_updates(context.clone(), Sink::new(roots))?;
-        construct::apply_documents(&sink)
+        Ok(construct::apply_batch(&sink, false)?.documents)
+    }
+
+    /// Evaluate one update snapshot and stage all fn:put outputs in memory.
+    /// With no mutable documents, allow updates to constructed trees.
+    pub fn apply_updates_with_puts<'a>(
+        &self,
+        documents: &[&'a Document],
+        context: &DynamicContext<'a>,
+    ) -> Result<UpdateResult<'a>> {
+        let mut sink = Sink::documents(documents)?;
+        if documents.is_empty() {
+            sink.constructed = Some(Default::default());
+        }
+        let sink = self.evaluate_updates(context.clone(), sink)?;
+        construct::apply_batch(&sink, documents.is_empty())
     }
 
     /// Evaluate an updating or vacuous query without supplying a database.
@@ -705,15 +832,10 @@ impl Query {
         let mut sink = Sink::new(vec![]);
         sink.constructed = Some(Default::default());
         let sink = self.evaluate_updates(context.clone(), sink)?;
-        construct::apply_constructed(&sink).map_err(|code| {
-            Error::new(
-                &self.source,
-                self.expr.offset,
-                code,
-                "invalid constructed update result",
-            )
-            .into()
-        })
+        if !sink.puts.is_empty() {
+            return Err(UpdateError::PutDestinationRequired);
+        }
+        Ok(construct::apply_batch(&sink, true)?.constructed)
     }
 
     fn evaluate_updates<'a>(

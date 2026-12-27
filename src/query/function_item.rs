@@ -225,6 +225,7 @@ impl<'a> FunctionItem<'a> {
     /// Whether ordinary dynamic invocation must be rejected for this item.
     pub fn is_updating(&self) -> bool {
         match self.binding.as_ref() {
+            Binding::Named { name, .. } => name.uri == FN && name.local == "put",
             Binding::Closure { definition, .. } => definition.is_updating(),
             Binding::Partial { target, .. } | Binding::Coerced { target, .. } => {
                 target.is_updating()
@@ -392,6 +393,28 @@ impl<'a> FunctionItem<'a> {
                 target.invoke_with_context(values, depth, caller, offset, updating_context)
             }
             Binding::Named {
+                name,
+                base_uri,
+                namespaces,
+                ..
+            } if name.uri == FN && name.local == "put" => {
+                let ctx = updating_context
+                    .ok_or_else(|| error(XUDY0038, "use invoke updating for fn:put"))?;
+                let signature = self.signature();
+                let values = args
+                    .into_iter()
+                    .zip(&signature.params)
+                    .map(|(arg, ty)| {
+                        let seq = arg.open()?.collect_at(&caller.source, offset)?;
+                        types::convert(seq, Some(ty), namespaces)
+                            .map_err(|code| error(code, "invalid fn:put argument"))
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                update::put(ctx, values, base_uri.as_deref())
+                    .map_err(|(code, msg)| error(code, msg))?;
+                Ok(Stream::items(vec![]))
+            }
+            Binding::Named {
                 module,
                 name,
                 collation,
@@ -551,6 +574,9 @@ impl<'a> FunctionItem<'a> {
                 evaluation,
                 ..
             } => {
+                if name.uri == FN && name.local == "put" {
+                    return Err(error(XUDY0038, "ordinary invocation of fn:put"));
+                }
                 if name.uri == XS {
                     return types::cast(args.remove(0), &name.local, true, namespaces)
                         .map_err(|code| error(code, "XML Schema constructor failed"));

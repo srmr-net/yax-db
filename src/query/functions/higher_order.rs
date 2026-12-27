@@ -69,6 +69,9 @@ pub(in crate::query) fn invoke<'a>(
             let Ok(n) = usize::try_from(integer(&args[1]).map_err(error)?) else {
                 return Ok(vec![]);
             };
+            if q.uri == FN && q.local == "put" && !ctx.evaluation.xquery {
+                return Ok(vec![]);
+            }
             if signatures::available(&q, n) != Some(true)
                 && !ctx
                     .module

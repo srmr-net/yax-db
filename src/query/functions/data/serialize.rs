@@ -725,7 +725,17 @@ pub(in crate::query) fn serialize_bytes(
     query: &Query,
     ctx: &DynamicContext<'_>,
 ) -> Result<Vec<u8>> {
-    let p = query_params(query, ctx, false)?;
+    encode(input, query_params(query, ctx, false)?)
+}
+
+pub(in crate::query) fn serialize_put(
+    input: &[Item<'_>],
+    options: Option<&Sequence<'_>>,
+) -> Result<Vec<u8>> {
+    encode(input, Params::parse(options)?)
+}
+
+fn encode(input: &[Item<'_>], p: Params) -> Result<Vec<u8>> {
     let encoding = p.get("encoding", "UTF-8").to_ascii_lowercase();
     let bom = p.get("byte-order-mark", "no") == "yes";
     let s = render(input, p)?;

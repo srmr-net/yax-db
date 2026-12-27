@@ -5,7 +5,9 @@ mod json;
 mod serialize;
 mod xml_to_json;
 use serialize::serialize;
-pub(in crate::query) use serialize::{output_option, serialize_bytes, serialize_query};
+pub(in crate::query) use serialize::{
+    output_option, serialize_bytes, serialize_put, serialize_query,
+};
 pub(super) fn call<'a>(
     name: &str,
     input: Sequence<'a>,
