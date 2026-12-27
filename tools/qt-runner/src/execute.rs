@@ -8,7 +8,7 @@ fn skip(reason: impl Into<String>) -> (&'static str, String) {
     ("SKIP", reason.into())
 }
 
-fn read(base: &Path, file: &str, root: &Path) -> Check<String> {
+fn read_bytes(base: &Path, file: &str, root: &Path) -> Check<Vec<u8>> {
     let path = base
         .join(file)
         .canonicalize()
@@ -16,7 +16,53 @@ fn read(base: &Path, file: &str, root: &Path) -> Check<String> {
     if !path.starts_with(root) {
         return Err(skip("resource outside suite"));
     }
-    fs::read_to_string(path).map_err(|_| skip(format!("unreadable resource {file}")))
+    fs::read(path).map_err(|_| skip(format!("unreadable resource {file}")))
+}
+
+fn read(base: &Path, file: &str, root: &Path) -> Check<String> {
+    String::from_utf8(read_bytes(base, file, root)?)
+        .map_err(|_| skip(format!("unreadable resource {file}")))
+}
+
+// Converted XQUTS fixtures include genuine Latin-1 text. Decode the
+// declared encoding without treating arbitrary invalid UTF-8 as Latin-1.
+fn update_fixture(bytes: Vec<u8>) -> Check<String> {
+    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
+    if let Ok(quick_xml::events::Event::Decl(decl)) = reader.read_event()
+        && let Some(Ok(encoding)) = decl.encoding()
+        && encoding.eq_ignore_ascii_case("ISO-8859-1")
+    {
+        let end = reader.buffer_position() as usize;
+        let header =
+            std::str::from_utf8(&bytes[..end]).map_err(|_| skip("invalid XML declaration"))?;
+        let mut xml = header.replacen(encoding.as_ref(), "UTF-8", 1);
+        xml.extend(bytes[end..].iter().copied().map(char::from));
+        return Ok(xml);
+    }
+    String::from_utf8(bytes).map_err(|_| skip("invalid UTF-8 fixture"))
+}
+
+fn bind_source<'a>(
+    ctx: &mut DynamicContext<'a>,
+    sc: &StaticContext,
+    role: &str,
+    uri: &str,
+    doc: &'a Document,
+    implicit_focus: bool,
+) -> Check<()> {
+    ctx.bind_document(uri, doc);
+    let node = Item::Node(Node::stored(doc, 0).unwrap());
+    if implicit_focus || role == "." {
+        ctx.set_focus(node.clone(), 1, 1).unwrap();
+    }
+    if let Some(var) = role.strip_prefix('$') {
+        ctx.bind(
+            sc.variable_name(var)
+                .map_err(|_| skip("invalid source role"))?,
+            vec![node],
+        );
+    }
+    Ok(())
 }
 
 pub struct Set<'a> {
@@ -50,10 +96,10 @@ impl Set<'_> {
             return Err(skip("intermediate non-updating query"));
         }
         // Each new context borrows its snapshot through the final assertion.
-        let snapshots: Vec<std::cell::OnceCell<Document>> = (0..steps.len())
+        let snapshots: Vec<std::cell::OnceCell<Vec<Option<Document>>>> = (0..steps.len())
             .map(|_| std::cell::OnceCell::new())
             .collect();
-        let mut mutable = None;
+        let mut mutable = Vec::new();
         let mut sc = StaticContext::default();
         // A deterministic, hierarchical URI for inline catalog expressions.
         // Only suite-local text files and explicit bindings are accessible.
@@ -231,30 +277,19 @@ impl Set<'_> {
                     "description" | "created" | "modified" => {}
                     "source" if matches!(entry.get("validation"), "" | "skip") => {
                         let role = entry.get("role");
-                        if self.updates
-                            && entry.get("mutable") == "true"
-                            && mutable.replace(docs.len()).is_some()
-                        {
-                            return Err(skip("multiple mutable documents"));
+                        if self.updates && matches!(entry.get("mutable"), "true" | "1") {
+                            mutable.push(docs.len());
                         }
                         if !role.is_empty() && role != "." && !role.starts_with('$') {
                             return Err(skip("source role"));
                         }
-                        let xml = read(dir, entry.get("file"), self.root)?;
-                        // The converted XQUTS fixtures declare Latin-1 but use
-                        // only ASCII bytes, which are identical in UTF-8.
-                        const LATIN1: &str = r#"<?xml version="1.0" encoding="ISO-8859-1"?>"#;
-                        let source = if self.updates
-                            && xml.is_ascii()
-                            && xml
-                                .get(..LATIN1.len())
-                                .is_some_and(|decl| decl.eq_ignore_ascii_case(LATIN1))
-                        {
-                            &xml[LATIN1.len()..]
+                        let file = entry.get("file");
+                        let xml = if self.updates {
+                            update_fixture(read_bytes(dir, file, self.root)?)?
                         } else {
-                            &xml
+                            read(dir, file, self.root)?
                         };
-                        let doc = Document::from_xml(source)
+                        let doc = Document::from_xml(&xml)
                             .map_err(|_| skip("unsupported source document"))?;
                         docs.push((
                             role,
@@ -271,19 +306,7 @@ impl Set<'_> {
                 .map_err(|_| skip("invalid static base URI"))?
         }
         for (role, uri, doc) in &docs {
-            ctx.bind_document(uri, doc);
-            if role.is_empty() {
-                continue;
-            }
-            let node = Item::Node(Node::stored(doc, 0).unwrap());
-            if *role == "." {
-                ctx.set_focus(node, 1, 1).unwrap()
-            } else {
-                let name = sc
-                    .variable_name(&role[1..])
-                    .map_err(|_| skip("invalid source role"))?;
-                ctx.bind(name, vec![node]);
-            }
+            bind_source(&mut ctx, &sc, role, uri, doc, false)?;
         }
         ctx.use_indexes(!self.scan);
         // Resolve parameters after loading documents, in declaration order.
@@ -349,7 +372,10 @@ impl Set<'_> {
                 Err(("FAIL", e.to_string()))
             }
         };
-        let mut current = mutable.map(|i| &docs[i].2);
+        let mut current: Vec<_> = mutable.iter().map(|&i| &docs[i].2).collect();
+        let implicit_focus = mutable.len() == 1
+            && context_select.is_none()
+            && !docs.iter().any(|(role, _, _)| *role == ".");
         let mut steps = steps.into_iter().zip(&snapshots).peekable();
         let (query, items) = loop {
             let (step, slot) = steps.next().unwrap();
@@ -379,35 +405,31 @@ impl Set<'_> {
                 // A private copy must never replace a mutable source.
                 continue;
             }
-            let applied = if let Some(base) = current {
-                query
-                    .plan_updates(base, &ctx)
-                    .and_then(|plan| plan.apply())
-                    .map(Some)
+            let applied = if current.is_empty() {
+                query.apply_constructed_updates(&ctx).map(|_| vec![])
             } else {
-                // Constructed roots are private to this step. There is no
-                // fixture to rebind and the XQuery result is empty.
-                query.apply_constructed_updates(&ctx).map(|_| None)
+                if implicit_focus {
+                    ctx.set_focus(Item::Node(Node::stored(current[0], 0).unwrap()), 1, 1)
+                        .unwrap();
+                }
+                query.apply_document_updates(&current, &ctx)
             };
-            let candidate = match applied {
+            let candidates = match applied {
                 Err(yax_db::query::update::UpdateError::Query(e)) => return handle(e, "FAIL"),
                 Err(e) => return Err(("FAIL", e.to_string())),
                 Ok(_) if steps.peek().is_none() => break (query, vec![]),
-                Ok(None) => continue,
-                Ok(Some(doc)) => doc,
+                Ok(docs) => docs,
             };
-            let doc = slot.get_or_init(|| candidate);
-            current = Some(doc);
-            let (role, uri, _) = &docs[mutable.unwrap()];
-            ctx.bind_document(uri, doc);
-            let node = Item::Node(Node::stored(doc, 0).unwrap());
-            ctx.set_focus(node.clone(), 1, 1).unwrap();
-            if let Some(var) = role.strip_prefix('$') {
-                ctx.bind(
-                    sc.variable_name(var)
-                        .map_err(|_| skip("invalid source role"))?,
-                    vec![node],
-                );
+            // Rebind only after every candidate has passed validation.
+            let replacements = slot.get_or_init(|| candidates);
+            for ((base, &index), replacement) in current.iter_mut().zip(&mutable).zip(replacements)
+            {
+                let Some(doc) = replacement else {
+                    continue;
+                };
+                *base = doc;
+                let (role, uri, _) = &docs[index];
+                bind_source(&mut ctx, &sc, role, uri, doc, implicit_focus)?;
             }
         };
         // Bind the original XDM sequence once, only for cases with XPath assertions.
@@ -747,6 +769,33 @@ mod tests {
         ] {
             run_case(Path::new("."), case, true).unwrap_or_else(|err| panic!("{case}: {err:?}"));
         }
+    }
+
+    #[test]
+    fn multi_document_steps_rebind_focus_variables_and_uris() {
+        let dir = std::env::temp_dir().join(format!("yax-qt-multi-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        fs::write(root.join("left.xml"), "<a><x/></a>").unwrap();
+        fs::write(
+            root.join("right.xml"),
+            b"<?xml version='1.0' encoding='ISO-8859-1'?><b>\xe9</b>",
+        )
+        .unwrap();
+        let case = r#"<environment>
+            <source role="$b" file="right.xml" mutable="true"/>
+            <source role="." file="left.xml" mutable="true"/>
+            </environment>
+            <test update="true">rename node /a/x as 'y', insert node /a/x into $b/b</test>
+            <test update="true">insert node doc('right.xml')/b/x into /a</test>
+            <test>. is doc('left.xml') and $b is doc('right.xml') and exists(/a/y) and exists(/a/x) and string($b/b) = 'é'</test>
+            <result><assert-true/></result>"#;
+        run_case(&root, case, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("left.xml")).unwrap(),
+            "<a><x/></a>"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

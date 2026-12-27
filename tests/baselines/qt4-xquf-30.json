@@ -1,5 +1,5 @@
 {
-  "base_commit": "39dcb2ee65945a41235a41baa64f8819a2711afb",
+  "base_commit": "cf2fd42bb133e5e74c314b6791d19340a6dd0b5c",
   "config": {
     "catalog_order_sha256": "a9e39c66159f692d74c0c111b791a81da5e7130b5ac13a5c354f3f0091b269bc",
     "format": 1,
@@ -11,9 +11,9 @@
   "counts": {
     "FAIL": 24,
     "NA": 2,
-    "PASS": 1328,
+    "PASS": 1340,
     "REJECTED": 10,
-    "SKIP": 145,
+    "SKIP": 133,
     "UNSUPPORTED": 1
   },
   "reasons": {
@@ -26,7 +26,6 @@
     "SKIP: dependency revalidation skip": 1,
     "SKIP: dependency revalidation strict": 3,
     "SKIP: environment source": 19,
-    "SKIP: multiple mutable documents": 12,
     "SKIP: unverified assert: XPST0003 at 1:22: reserved function name": 1,
     "SKIP: unverified assert: XPST0003 at 1:30: expected )": 1,
     "SKIP: unverified error code": 11,
@@ -34,7 +33,7 @@
   },
   "sets": {
     "upd-AdditionalTyping": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
-    "upd-AddressBookUpdates": "S",
+    "upd-AddressBookUpdates": "P",
     "upd-AttrDataModelErrs": "PPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-CommaExpression": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-Compatibility": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
@@ -51,8 +50,8 @@
     "upd-NilUpdates": "P",
     "upd-OtherExpressions": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-ParenthesizedExpressions": "PPP",
-    "upd-PartsUpdates": "PPSSPPP",
-    "upd-RelationalDataUpdates": "PSSPSSSSPSS",
+    "upd-PartsUpdates": "PPPPPPP",
+    "upd-RelationalDataUpdates": "PPPPPPPPPPP",
     "upd-RenameExpressions": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPFFPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-ReplaceNode": "PPPPPPPPSPPPPPPPPPPPFPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-ReplaceValue": "PNPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
@@ -63,7 +62,7 @@
     "upd-RevalidationDeclarationStrict": "SSSSSSSSSSSSSSSSSSSSS",
     "upd-RevalidationDeclarationStrictUnsupported": "S",
     "upd-RevalidationDeclarationStrictandSkip": "S",
-    "upd-SoapUpdates": "S",
+    "upd-SoapUpdates": "P",
     "upd-StaticTyping": "SSSSSSSSSSSSSSSSSSSSSSSSSSS",
     "upd-SwitchExpression": "PPPPPPPPPPPPP",
     "upd-TransformExpressions": "PPPPPPPPPPPPPNRPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
@@ -79,5 +78,5 @@
     "upd-propagateNamespace": "FFFFFF",
     "upd-setToUntyped": "SSSSSSSSSS"
   },
-  "source_sha256": "c00dce376064a726fbd2fcd011cd589fcbb61568b212ade0e96b9868e92e7328"
+  "source_sha256": "f657b04c4f2b32af8119ec55a4d514ff0bd8910e15b03df42aebc19e1c4c61f0"
 }

@@ -138,15 +138,43 @@ pub(in crate::query) fn apply_updates<'a>(
 ) -> Result<Document, update::UpdateError> {
     let fail = |code| Error::new("", 0, code, "invalid pending update result");
     let changes = Changes::compile(sink).map_err(fail)?;
+    rebuild_document(&changes, &sink.roots[0], base)
+}
+
+// Compile the complete list before rebuilding any tree. Cross-document
+// insertions still read from the original snapshots held by the sink.
+pub(in crate::query) fn apply_documents(
+    sink: &Sink<'_>,
+) -> Result<Vec<Option<Document>>, update::UpdateError> {
+    let changes = Changes::compile(sink)
+        .map_err(|code| Error::new("", 0, code, "invalid pending update result"))?;
+    let touched: HashSet<_> = sink
+        .entries
+        .iter()
+        .map(|entry| entry.target.database_uuid)
+        .collect();
+    sink.roots
+        .iter()
+        .map(|root| {
+            let base = root.document();
+            touched
+                .contains(&base.metadata().database_uuid)
+                .then(|| rebuild_document(&changes, root, base))
+                .transpose()
+        })
+        .collect()
+}
+
+fn rebuild_document(
+    changes: &Changes<'_, '_>,
+    root: &Node<'_>,
+    base: &Document,
+) -> Result<Document, update::UpdateError> {
+    let fail = |code| Error::new("", 0, code, "invalid pending update result");
     let mut b = DocumentBuilder::default();
     let mut retained = vec![];
     changes
-        .emit(
-            &sink.roots[0],
-            &mut b,
-            &mut Content::default(),
-            &mut retained,
-        )
+        .emit(root, &mut b, &mut Content::default(), &mut retained)
         .map_err(fail)?;
     crate::storage::batch::finish_updates(b, base.metadata(), retained).map_err(|err| match err {
         crate::EditError::InvalidXml | crate::EditError::Build(_) => fail(XUDY0021).into(),

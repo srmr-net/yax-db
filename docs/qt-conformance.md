@@ -12,9 +12,9 @@ The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
 XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 1,328 passed (88.06%), 24 failed assertions or returned unexpected
+in scope, 1,340 passed (88.86%), 24 failed assertions or returned unexpected
 errors, 10 were rejected at compilation, one was unsupported during evaluation
-and 145 were skipped. Adding `transform with` gained 186 passes over the
+and 133 were skipped. Adding `transform with` gained 186 passes over the
 initial baseline of 998, including all 102 previously failing or rejected
 cases in the 105-case `upd-TransformWith` set.
 
@@ -27,11 +27,18 @@ compiled expression class determines execution, including when a converted
 case omits `update="true"` on a call to an updating function.
 Simple and vacuous steps evaluate normally. Intermediate values are
 discarded after evaluation, and errors propagate to the case assertions.
-The final step supplies the result. After each successful update to a mutable fixture,
-the runner binds the candidate as the context document, source variable
-and document URI for subsequent steps. It checks expected query errors
-during compilation, planning and application. The runner uses in-memory
-snapshots. Storage publication and crash recovery have separate Rust tests.
+The final step supplies the result.
+
+Each updating step reads the original state of all mutable fixtures.
+The runner validates the complete update list before rebinding changed
+documents by variable, document URI and context item. Untouched documents
+keep their identity. With one mutable source and no explicit focus, the
+runner uses that document as the context item. With several sources, use
+`role="."` to select the focus. All 12 multi-document cases pass.
+
+The runner checks query errors during compilation, planning and application.
+It decodes declared ISO-8859-1 XML fixtures before import. Storage publication
+and crash recovery have separate Rust tests.
 
 ```sh
 cargo test --locked -p qt-runner --test baseline qt4_xquf30_baseline -- --ignored
@@ -40,10 +47,10 @@ cargo run --locked -p qt-runner -- --suite qt4 --language xquf30 --report target
 
 The regression test compares indexed execution with the baseline and
 checks every case against scan-only execution. The report lists individual
-errors and skip reasons. Without a mutable source, the runner applies updates to constructed trees
-and discards their private roots after each step. Multiple mutable documents
-remain unsupported. Schema validation,
-static typing and revalidation dependencies also limit coverage.
+errors and skip reasons. Without a mutable source, the runner applies
+updates to constructed trees and discards their private roots after each
+step. Schema validation, static typing and revalidation dependencies
+still limit coverage.
 
 ## Current state
 

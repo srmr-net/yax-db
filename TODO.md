@@ -20,7 +20,7 @@ return `Rust` for `/books/book/text()` in an integration test.
 
 - [ ] Detect byte order marks and XML encoding declarations. Stream UTF-16LE, UTF-16BE and ISO-8859-1 input into UTF-8 storage.
 - [ ] Reject malformed input and conflicting encoding declarations. Test non-ASCII round trips with the existing serializer and distinguish ISO-8859-1 from Windows-1252.
-- [ ] Route QT fixtures through the encoding-aware importer and remove the ASCII-only Latin-1 workaround.
+- [ ] Route QT fixtures through the encoding-aware importer and remove the runner’s separate Latin-1 decoder.
 
 ## 2. Save and reopen a database
 
@@ -132,7 +132,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Establish a [QT4 XQuery Update baseline](docs/qt-conformance.md#xquery-update-30) and compare indexed and scan-only execution.
 - [x] Implement `transform with` and verify the `upd-TransformWith` set.
 - [x] Apply source-free updates to constructed trees and run the corresponding QT4 cases.
-- [ ] Support multiple mutable documents in the update runner.
+- [x] Support multiple mutable documents in the update runner.
 
 ### Native XSLT 3.0 and future 4.0 support
 

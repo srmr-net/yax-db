@@ -161,6 +161,12 @@ and returns them in first-target order after applying all updates. A caught
 error discards new roots and pending changes from the protected branch.
 Stored targets still require a snapshot-bound plan.
 
+`Query::apply_document_updates` evaluates one pending update list against
+multiple bound documents with distinct database UUIDs. It returns validated
+in-memory replacements in input order and `None` for untouched documents.
+The QT4 runner uses this API for mutable fixtures. Durable transactions
+still cover a single database file.
+
 In a snapshot-bound plan, all selectors see the same original document. Each target uses a stable
 `NodeRef`. Lists can merge only within the same live document instance.
 A conflicting rename, node replacement or value replacement leaves the
@@ -194,7 +200,7 @@ two million. These are medians over three runs.
 
 ### XQuery Update 3.0 on QT4
 
-The [update profile](qt-conformance.md#xquery-update-30) passes 1,328 of
+The [update profile](qt-conformance.md#xquery-update-30) passes 1,340 of
 1,508 in-scope cases. All 31 declaration tests pass with support for
 both `declare updating function` and `declare %updating function`. Dispatching update-enabled steps by expression class
 resolved 55 unexpected `XUST0002` errors and two skipped cases. All 105 `upd-TransformWith` cases pass. The operator

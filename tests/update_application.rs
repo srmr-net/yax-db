@@ -232,3 +232,36 @@ fn transforms_and_stored_updates_share_phase_and_conflict_rules() {
         XUDY0024
     );
 }
+
+#[test]
+fn multiple_document_updates_preserve_identity_and_original_reads() {
+    let a = Document::from_xml("<a><x/></a>").unwrap();
+    let b = Document::from_xml("<b><y/></b>").unwrap();
+    let c = Document::from_xml("<c/>").unwrap();
+    let mut ctx = DynamicContext::document(&a);
+    ctx.bind_document("urn:b", &b);
+    let query = Query::xquery(
+        "rename node /a/x as 'changed', insert node /a/x into doc('urn:b')/b,
+         rename node doc('urn:b')/b/y as 'other'",
+    )
+    .unwrap();
+    let results = query.apply_document_updates(&[&b, &c, &a], &ctx).unwrap();
+    let [Some(next_b), None, Some(next_a)] = results.as_slice() else {
+        panic!("only targeted documents should change")
+    };
+    assert_eq!(xml(next_a), "<a><changed/></a>");
+    assert_eq!(xml(next_b), "<b><other/><x/></b>");
+    for (base, next) in [(&a, next_a), (&b, next_b)] {
+        assert_eq!(next.resolve(base.node_ref(2).unwrap()), Some(2));
+        assert_eq!(next.metadata().generation, base.metadata().generation + 1);
+    }
+    assert!(matches!(
+        query.apply_document_updates(&[&a, &a], &ctx),
+        Err(UpdateError::SnapshotMismatch)
+    ));
+    assert!(query.apply_document_updates(&[&a], &ctx).is_err());
+    let invalid = Query::xquery("delete node /a/x, delete node doc('urn:b')/b").unwrap();
+    assert!(invalid.apply_document_updates(&[&a, &b], &ctx).is_err());
+    assert_eq!(xml(&a), "<a><x/></a>");
+    assert_eq!(xml(&b), "<b><y/></b>");
+}

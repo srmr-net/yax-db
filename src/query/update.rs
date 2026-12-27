@@ -647,6 +647,27 @@ impl Query {
         Ok(PendingUpdateList { base, sink })
     }
 
+    /// Apply one update list to independently bound documents in memory.
+    /// The caller supplies focus and variable bindings in `context`. Each
+    /// document must have a distinct database UUID. Results follow input
+    /// order, with `None` for untouched documents. No files are published.
+    pub fn apply_document_updates<'a>(
+        &self,
+        documents: &[&'a Document],
+        context: &DynamicContext<'a>,
+    ) -> Result<Vec<Option<Document>>> {
+        let mut identities = std::collections::HashSet::new();
+        let mut roots = Vec::with_capacity(documents.len());
+        for doc in documents {
+            if !identities.insert(doc.metadata().database_uuid) {
+                return Err(UpdateError::SnapshotMismatch);
+            }
+            roots.push(Node::stored(doc, 0).expect("document root"));
+        }
+        let sink = self.evaluate_updates(context.clone(), Sink::new(roots))?;
+        construct::apply_documents(&sink)
+    }
+
     /// Evaluate an updating or vacuous query without supplying a database.
     /// Only constructed nodes can be targets. Return the rebuilt roots once
     /// each, in first-target order, after validating the entire update list.
