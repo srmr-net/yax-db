@@ -141,7 +141,7 @@ pub(super) fn call<'a>(
             let key = single(&args[0])?.ok_or(TYPE)?;
             let col = resolve_collation(args.get(1), default, ctx)?;
             let mut result = Vec::new();
-            for (i, item) in input.iter().enumerate() {
+            for (i, item) in collections::expand(&input).iter().enumerate() {
                 match operators::compare(
                     "eq",
                     atomize(item)?,

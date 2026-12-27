@@ -71,8 +71,8 @@ impl Query {
             .map_err(fault)
         };
         let atom = |v: StepResult<'a>| operators::atomize(&v?).map_err(fault);
-        let mut xs = left.expanded();
-        let mut ys = right.expanded();
+        let mut xs = left.atomizing();
+        let mut ys = right.atomizing();
         let Some(x) = xs.next().transpose()? else {
             return Ok(false);
         };

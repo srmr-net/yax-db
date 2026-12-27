@@ -109,7 +109,7 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 29,719 (94.20%) | 6 | 1,801 | 22 | 1 |
+| QT3 | 31,549 | 29,725 (94.22%) | 0 | 1,801 | 22 | 1 |
 | QT4 | 33,108 | 29,822 (90.07%) | 0 | 3,256 | 21 | 9 |
 
 Character handling, shared evaluation fixes and suite-local XML resolution
@@ -130,7 +130,7 @@ to 17 on QT3 and from 182 to 17 on QT4.
 
 The builder collapses XML whitespace in `xml:id` on import and construction.
 This fixes `fn-doc-37` in both languages. The parser also checks schema import
-syntax, namespace bindings and location URIs before reporting `XQST0009`.
+syntax, namespace bindings and location URIs before resolving registered schemas.
 
 Seven QT4 cases use syntax outside the selected 3.1 language. The runner
 keeps their original outcomes. [Regression tests](../tests/xquery_language.rs)
@@ -147,8 +147,10 @@ check equivalent operations in 3.1 syntax.
 added 172 QT3 and 181 QT4 XQuery passes, including all six previous
 variable declaration and default-value mismatches in each catalog.
 XPath gained 48 passes in each catalog. No previous passes were lost.
-The six remaining QT3 XQuery rejections are schema-dependent examples of
-`id`, `idref` and `element-with-id`. They require validation of typed nodes.
+All six previously rejected QT3 examples of `id`, `idref` and
+`element-with-id` now pass. They use `validate lax` with `xml:id` and
+explicit schema types on descendant elements. No QT3 XQuery cases remain
+rejected at compilation.
 
 [String constructors and pragmas](query-engine.md#string-constructors-and-pragmas),
 annotations, ordering and construction modes, and context items added
@@ -361,7 +363,7 @@ the suite revision, language, ordered case digest and per-case outcomes.
 
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
-| QT3 | [21,635 passes](../tests/baselines/xpath-31.json) | [29,719 passes](../tests/baselines/xquery-31.json) |
+| QT3 | [21,635 passes](../tests/baselines/xpath-31.json) | [29,725 passes](../tests/baselines/xquery-31.json) |
 | QT4 | [21,632 passes](../tests/baselines/qt4-xpath-31.json) | [29,822 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository

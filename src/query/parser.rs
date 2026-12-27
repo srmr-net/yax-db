@@ -55,6 +55,7 @@ pub(super) enum Computed {
 #[derive(Debug, Clone)]
 pub(super) enum Kind {
     Transform(Arc<Transform>),
+    Validate(validation::Mode, Box<Expr>),
     Update(usize, Arc<update::Primitive>),
     Literal(Atomic),
     StringConstructor(Vec<Expr>),
@@ -363,6 +364,7 @@ pub(super) fn parse(
     }
     let mut seen_function_namespace = false;
     let mut seen_base = false;
+    let mut imported_schemas = std::collections::HashSet::new();
     let mut seen_empty = false;
     let mut seen_copy = false;
     let mut seen_construction = false;
@@ -393,14 +395,8 @@ pub(super) fn parse(
     {
         if p.take("import") {
             if p.take("schema") {
-                let offset = p.tokens[p.pos - 2].start;
-                p.schema_import()?;
-                return Err(Error::new(
-                    source,
-                    offset,
-                    XQST0009,
-                    "schema imports are unavailable",
-                ));
+                p.schema_import(&mut compiled, &mut declared, &mut imported_schemas)?;
+                continue;
             }
             let offset = p.tokens[p.pos - 1].start;
             p.expect("module")?;
@@ -1494,9 +1490,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             .join(" "))
     }
 
-    // Check the declaration before reporting the unsupported schema feature.
-    // Location hints are never dereferenced.
-    fn schema_import(&mut self) -> Result<(), Error> {
+    fn schema_import(
+        &mut self,
+        context: &mut StaticContext,
+        declared: &mut std::collections::HashSet<&'a str>,
+        imports: &mut std::collections::HashSet<String>,
+    ) -> Result<(), Error> {
         let prefix = if self.take("namespace") {
             let prefix = self.peek();
             if !ncname(prefix) {
@@ -1509,11 +1508,13 @@ impl<'a, 'c> Parser<'a, 'c> {
             if self.take("default") {
                 self.expect("element")?;
                 self.expect("namespace")?;
+                Some("")
+            } else {
+                None
             }
-            None
         };
         let uri = self.schema_uri()?;
-        if prefix.is_some() && uri.is_empty() {
+        if prefix.is_some_and(|p| !p.is_empty()) && uri.is_empty() {
             return Err(self.coded(XQST0057, "empty prefixed schema namespace"));
         }
         if matches!(prefix, Some("xml" | "xmlns"))
@@ -1521,15 +1522,35 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             return Err(self.coded(XQST0070, "reserved schema namespace binding"));
         }
+        let mut locations = vec![];
         if self.take("at") {
             loop {
-                self.schema_uri()?;
+                locations.push(self.schema_uri()?);
                 if !self.take(",") {
                     break;
                 }
             }
         }
-        self.expect(";")
+        self.expect(";")?;
+        if !imports.insert(uri.clone()) {
+            return Err(self.coded(XQST0058, "duplicate schema import"));
+        }
+        if let Some(prefix) = prefix {
+            if !declared.insert(prefix) {
+                return Err(self.coded(
+                    if prefix.is_empty() {
+                        XQST0066
+                    } else {
+                        XQST0033
+                    },
+                    "duplicate namespace declaration",
+                ));
+            }
+            context.namespace(prefix, &uri);
+        }
+        context
+            .import_schema(&uri, &locations)
+            .map_err(|m| self.coded(XQST0059, &m))
     }
 
     fn schema_uri(&mut self) -> Result<String, Error> {
@@ -2462,24 +2483,33 @@ impl<'a, 'c> Parser<'a, 'c> {
                     .iter()
                     .any(|t| self.next_is(t))
             {
-                let offset = self.tokens[self.pos].start;
                 self.pos += 1;
+                let mut mode = validation::Mode::Strict;
                 if self.take("type") {
-                    self.name("")?;
-                } else if matches!(self.peek(), "strict" | "lax") {
-                    self.pos += 1;
+                    let default = self.context.namespaces.get("").map_or("", String::as_str);
+                    let q = self.name(default)?;
+                    mode = if q.uri == XS && q.local == "untyped" {
+                        validation::Mode::Untyped
+                    } else {
+                        validation::Mode::Type(
+                            self.context
+                                .schemas
+                                .type_id(&q.uri, &q.local)
+                                .ok_or_else(|| self.coded(XQST0104, "unknown validation type"))?,
+                        )
+                    };
+                } else if self.take("lax") {
+                    mode = validation::Mode::Lax;
+                } else {
+                    self.take("strict");
                 }
-                if !self.take("{") || self.peek() == "}" {
+                self.expect("{")?;
+                if self.peek() == "}" {
                     return Err(self.coded(XPST0003, "expected validation expression"));
                 }
-                self.sequence()?;
+                let arg = self.sequence()?;
                 self.expect("}")?;
-                return Err(Error::new(
-                    self.source,
-                    offset,
-                    XQST0075,
-                    "schema validation is unavailable",
-                ));
+                return Ok(Kind::Validate(mode, Box::new(arg)));
             }
             if s == "``[" {
                 return self.string_constructor();
@@ -2820,6 +2850,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             matches!(local, "anyAtomicType" | "NOTATION")
                 || schema::known(local) && !matches!(local, "NMTOKENS" | "IDREFS" | "ENTITIES")
         };
+        if name.uri != XS
+            && usage != TypeUse::Cast
+            && let Some(id) = self.context.schemas.type_id(&name.uri, local)
+            && (usage == TypeUse::Annotation
+                || !self.context.schemas.definition(id).unwrap().complex)
+        {
+            return Ok(crate::schema::type_key(&name));
+        }
         if name.uri != XS || !known {
             let code = if usage == TypeUse::Annotation {
                 XPST0008
@@ -3041,14 +3079,25 @@ impl<'a, 'c> Parser<'a, 'c> {
                     }
                 }
                 "schema-element" | "schema-attribute" => {
-                    // This engine has no in-scope schema declarations. Check
-                    // syntax and namespace resolution before reporting absence.
                     if self.peek().starts_with('*') || self.peek().ends_with(":*") {
                         return Err(self.coded(XPST0003, "schema test requires a QName"));
                     }
-                    self.name("")?;
-                    self.expect(")")?;
-                    return Err(self.coded(XPST0008, "unknown schema declaration"));
+                    let default = self.context.namespaces.get("").map_or("", String::as_str);
+                    let q = self.name(default)?;
+                    let attr = token == "schema-attribute";
+                    let r = &self.context.schemas;
+                    let d = if attr {
+                        r.attribute(&q.uri, &q.local)
+                    } else {
+                        r.element(&q.uri, &q.local)
+                    }
+                    .ok_or_else(|| self.coded(XPST0008, "unknown schema declaration"))?;
+                    let ty = Some(r.annotation_key(d.type_id));
+                    if attr {
+                        Test::Attribute(Some(q), ty)
+                    } else {
+                        Test::Element(Some(q), ty, d.nillable)
+                    }
                 }
                 "document-node" => {
                     let child = if matches!(self.peek(), "element" | "schema-element")

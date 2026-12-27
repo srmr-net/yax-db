@@ -108,8 +108,8 @@ struct Identities {
     references: Vec<(usize, String)>,
 }
 impl Identities {
-    fn record(&mut self, pre: usize, value: value::Value) -> Result<()> {
-        for item in value.items {
+    fn record(&mut self, pre: usize, value: &value::Value) -> Result<()> {
+        for item in &value.items {
             match item.type_name() {
                 "ID" if !self.ids.insert(item.string_value()) => {
                     return Err(error(pre, "duplicate xs:ID"));
@@ -134,7 +134,17 @@ impl SchemaRegistry {
     /// Strictly check a document against a registered global root declaration.
     /// Returns snapshot-local annotations only if every check succeeds.
     pub fn validate<'a>(&'a self, doc: &'a Document) -> Result<Annotations<'a>> {
+        self.validate_as(doc, None, false)
+    }
+    pub(crate) fn validate_as<'a>(
+        &'a self,
+        doc: &'a Document,
+        explicit: Option<TypeId>,
+        lax: bool,
+    ) -> Result<Annotations<'a>> {
+        let mut data = Validated::default();
         let mut result = Annotations {
+            validated: None,
             registry: self,
             doc,
             types: HashMap::new(),
@@ -143,10 +153,28 @@ impl SchemaRegistry {
             .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
             .ok_or_else(|| error(0, "missing root element"))?;
         let q = expanded(doc, root);
-        let decl = self
-            .elements
-            .get(&q)
-            .ok_or_else(|| error(root, format!("undeclared root {q:?}")))?;
+        let fallback = Declaration {
+            name: q.clone(),
+            type_id: explicit.unwrap_or(self.names[&name(XSD, "anyType")]),
+            required: false,
+            nillable: true,
+            default: None,
+            fixed: None,
+            namespaces: Default::default(),
+        };
+        let wildcard = Declaration {
+            type_id: self.names[&name(XSD, "anyType")],
+            ..fallback.clone()
+        };
+        let decl = if explicit.is_some() {
+            &fallback
+        } else if let Some(d) = self.elements.get(&q) {
+            d
+        } else if lax {
+            &fallback
+        } else {
+            return Err(error(root, format!("undeclared root {q:?}")));
+        };
         let mut identities = Identities::default();
         let mut pending = vec![(root, decl)];
         while let Some((pre, d)) = pending.pop() {
@@ -170,6 +198,7 @@ impl SchemaRegistry {
                             return Err(error(a, "invalid xsi:nil"));
                         };
                         nil = b;
+                        data.values.insert(a, vec![Atomic::Boolean(b)]);
                         result.types.insert(a, self.names[&name(XSD, "boolean")]);
                     }
                     "type" => {
@@ -185,14 +214,17 @@ impl SchemaRegistry {
                         if !self.derives_from(id, d.type_id) {
                             return Err(error(a, "unrelated xsi:type"));
                         }
+                        data.values.insert(a, vec![value]);
                         result.types.insert(a, self.names[&name(XSD, "QName")]);
                     }
                     "schemaLocation" | "noNamespaceSchemaLocation" => (),
                     _ => return Err(error(a, "unexpected xsi attribute")),
                 }
             }
-            result.types.insert(pre, id);
             let any = self.names[&name(XSD, "anyType")];
+            if !((lax && std::ptr::eq(d, &fallback) || std::ptr::eq(d, &wildcard)) && id == any) {
+                result.types.insert(pre, id);
+            }
             let mut chain = Vec::new();
             let mut current = id;
             while current != any && self.types[current.0].complex {
@@ -206,7 +238,8 @@ impl SchemaRegistry {
                         let value = self
                             .check_value(attr, attr.type_id, doc.value(a).unwrap(), &ns, false)
                             .map_err(|m| error(a, m))?;
-                        identities.record(a, value)?;
+                        identities.record(a, &value)?;
+                        data.values.insert(a, value.items);
                         result.types.insert(a, attr.type_id);
                     } else if attr.required {
                         return Err(error(
@@ -217,7 +250,12 @@ impl SchemaRegistry {
                         let value = self
                             .value(attr.type_id, s, &attr.namespaces)
                             .map_err(|m| error(pre, m))?;
-                        identities.record(pre, value)?;
+                        identities.record(pre, &value)?;
+                        data.defaults
+                            .entry(pre)
+                            .or_default()
+                            .attributes
+                            .push((attr.name.clone(), s.clone()));
                     }
                 }
             }
@@ -227,6 +265,16 @@ impl SchemaRegistry {
                 if !attrs.contains_key(&q) {
                     continue;
                 }
+                if q.uri == "http://www.w3.org/XML/1998/namespace" && q.local == "id" {
+                    let id = self.names[&name(XSD, "ID")];
+                    let value = self
+                        .value(id, doc.value(a).unwrap(), &ns)
+                        .map_err(|m| error(a, m))?;
+                    identities.record(a, &value)?;
+                    data.values.insert(a, value.items);
+                    result.types.insert(a, id);
+                    continue;
+                }
                 if id != any {
                     return Err(error(a, format!("undeclared attribute {q:?}")));
                 }
@@ -234,7 +282,8 @@ impl SchemaRegistry {
                     let value = self
                         .check_value(ad, ad.type_id, doc.value(a).unwrap(), &ns, false)
                         .map_err(|m| error(a, m))?;
-                    identities.record(a, value)?;
+                    identities.record(a, &value)?;
+                    data.values.insert(a, value.items);
                     result.types.insert(a, ad.type_id);
                 }
             }
@@ -251,6 +300,8 @@ impl SchemaRegistry {
                 }
             }
             if nil {
+                data.nil.insert(pre);
+                data.values.insert(pre, vec![]);
                 if d.fixed.is_some() || !text.is_empty() || !model.input.is_empty() {
                     return Err(error(
                         pre,
@@ -265,7 +316,7 @@ impl SchemaRegistry {
                         .input
                         .iter()
                         .rev()
-                        .filter_map(|(i, q)| self.elements.get(q).map(|d| (*i, d))),
+                        .map(|(i, q)| (*i, self.elements.get(q).unwrap_or(&wildcard))),
                 );
             } else if current != any {
                 if !model.input.is_empty() {
@@ -274,8 +325,18 @@ impl SchemaRegistry {
                 let value = self
                     .check_value(d, current, &text, &ns, true)
                     .map_err(|m| error(pre, m))?;
-                identities.record(pre, value)?;
+                identities.record(pre, &value)?;
+                if text.is_empty()
+                    && let Some(v) = d.fixed.as_ref().or(d.default.as_ref())
+                    && !v.is_empty()
+                {
+                    data.defaults.entry(pre).or_default().text = Some(v.clone());
+                }
+                data.values.insert(pre, value.items);
             } else {
+                if !chain.iter().any(|t| t.mixed) {
+                    data.unavailable.insert(pre);
+                }
                 if !chain.iter().any(|t| t.mixed)
                     && !text.trim_matches([' ', '\t', '\r', '\n']).is_empty()
                 {
@@ -300,6 +361,20 @@ impl SchemaRegistry {
             }
         }
         identities.finish()?;
+        for (&pre, &id) in &result.types {
+            data.ancestry.entry(id).or_insert_with(|| {
+                let mut names = vec![];
+                let mut current = Some(id);
+                while let Some(i) = current {
+                    let def = &self.types[i.0];
+                    names.push(self.annotation_key(i));
+                    current = def.base;
+                }
+                names
+            });
+            data.types.insert(pre, id);
+        }
+        result.validated = Some(data.into());
         Ok(result)
     }
 

@@ -1,4 +1,4 @@
-//! Functions over stored and transient untyped trees.
+//! Functions over stored and transient trees.
 use super::*;
 use crate::{NodeKind, ValueKind};
 use library::text_type;
@@ -168,7 +168,7 @@ pub(super) fn call<'a>(
         "namespace-uri" => text_type("anyURI", q.map_or("", |q| q.uri).into()),
         "root" => return Ok(vec![Item::Node(n.at(n.root_pre()))]),
         "has-children" => Boolean(d.table().first_child(p).is_some()),
-        "nilled" if matches!(n.kind(), NodeKind::Element(_)) => Boolean(false),
+        "nilled" if matches!(n.kind(), NodeKind::Element(_)) => Boolean(n.nilled()),
         "nilled" => return Ok(vec![]),
         "document-uri" => {
             if p != 0 {
@@ -283,9 +283,7 @@ pub(super) fn call<'a>(
         "id" | "element-with-id" | "idref" if n.root_pre() != 0 => {
             return Err((FODC0001, "ID lookup requires a document root"));
         }
-        // The untyped store recognizes xml:id but has no IDREF annotations.
-        "idref" => return Ok(vec![]),
-        "id" | "element-with-id" => {
+        "id" | "element-with-id" | "idref" => {
             let ids: HashSet<_> = input
                 .iter()
                 .flat_map(|v| {
@@ -295,17 +293,41 @@ pub(super) fn call<'a>(
                         .collect::<Vec<_>>()
                 })
                 .collect();
-            return Ok(d
-                .table()
-                .descendants(0)
-                .unwrap()
-                .filter(|&i| {
-                    attribute(d, i, "id").is_some_and(|id| {
+            let mut hits = std::collections::BTreeSet::new();
+            if name != "idref" {
+                for i in d.table().descendants(0).unwrap() {
+                    if attribute(d, i, "id").is_some_and(|id| {
                         ids.contains(id.trim()) && crate::import::ncname(id.trim())
-                    })
-                })
-                .map(|i| Item::Node(n.at(i)))
-                .collect());
+                    }) {
+                        hits.insert(i);
+                    }
+                }
+            }
+            if let Some(types) = &n.types {
+                for (&pre, values) in &types.values {
+                    let target = if name == "idref" { "IDREF" } else { "ID" };
+                    if !values
+                        .iter()
+                        .any(|v| v.type_name() == target && ids.contains(&v.string_value()))
+                    {
+                        continue;
+                    }
+                    let attr = matches!(
+                        d.table().records()[pre].kind(),
+                        NodeKind::Value(ValueKind::Attribute(_))
+                    );
+                    if name == "element-with-id" || name == "id" && attr {
+                        if let Some(parent) = d.table().parent(pre)
+                            && matches!(d.table().records()[parent].kind(), NodeKind::Element(_))
+                        {
+                            hits.insert(parent);
+                        }
+                    } else {
+                        hits.insert(pre);
+                    }
+                }
+            }
+            return Ok(hits.into_iter().map(|i| Item::Node(n.at(i))).collect());
         }
         _ => return Err(TYPE),
     };

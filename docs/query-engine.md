@@ -108,9 +108,9 @@ every $n as xs:integer in 1 to $limit satisfies $n gt 0
 
 Typed `some` and `every` bindings check each visited item without promotion.
 A type mismatch raises `XPTY0004`. Short-circuit evaluation can skip later
-items. Schema validation expressions raise `XQST0075` at compile time.
-Schema imports report syntax, namespace and URI errors first. A well-formed
-import raises `XQST0009` without opening any schema locations.
+items. [Schema imports and validation](xml-schema.md#query-integration)
+use explicitly supplied schemas. The compiler checks namespace bindings and
+location syntax before resolving imports.
 
 ### XQuery control flow
 
@@ -217,7 +217,7 @@ constrain the same item with an external declaration without a default.
 `ordered {}` and `unordered {}` accept enclosed expressions. The engine
 chooses stable document order wherever unordered mode permits a choice.
 Explicit FLWOR sort keys still apply. Construction modes `preserve` and
-`strip` produce identical untyped copies until schema annotations are available.
+`strip` currently produce untyped copies. Use `validate` to type a fresh copy.
 
 ### Declared XQuery functions
 
@@ -593,7 +593,7 @@ Numeric pictures support grouping, decimal scaling, exponents, negative
 subpictures and half-even rounding. Integer pictures include Unicode decimal
 families, Roman and alphabetic forms, and ICU spellout. Gregorian date/time
 pictures include ISO week fields, localized names, fractional seconds and
-numeric, military and named time zones. Schema-derived IDREFs remain pending.
+numeric, military and named time zones. Validated IDREFs participate in `idref()`.
 
 Pass an IANA zone as the fifth argument to convert a zoned value using
 ICU rules at that instant. For example, the following returns
@@ -738,7 +738,8 @@ conversion failures and propagates errors raised while evaluating the operand.
 The engine resolves type names against the static namespaces. It recognizes
 built-in atomic subtypes, node kinds, expanded names and untyped XML
 annotations. Imported elements have type `xs:untyped` and attributes have
-type `xs:untypedAtomic`. User-defined schema types remain unsupported.
+type `xs:untypedAtomic` by default. Validated nodes additionally support
+declared element and attribute tests and named restrictions.
 
 ### XML Schema constructors
 

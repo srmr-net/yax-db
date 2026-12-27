@@ -16,7 +16,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   and checks instance values, facets, content models, attributes and ID
   references. Use `SchemaRegistry::validate` for checked annotations or
   `annotate` for declaration lookup alone. Revalidate after edits or reopen.
-  Schema-aware XPath atomization remains pending.
+  [Validated query nodes](xml-schema.md#query-integration) retain their typed
+  values during navigation. XQuery imports host-registered XSD sources and
+  validates fresh copies in strict, lax or named-type mode. Schema-dependent
+  QT environments and automatic update revalidation remain pending.
 - **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
   node IDs across generations. Rust commits validate a batch and rebuild
   the entire snapshot. CLI edits require an explicit generation. The
@@ -220,7 +223,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-29,719 of 31,549 QT3 cases and 29,822 of 33,108 QT4 cases. Indexed and
+29,725 of 31,549 QT3 cases and 29,822 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,

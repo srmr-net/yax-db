@@ -86,6 +86,7 @@ pub(super) fn compile(doc: &Document, registry: &mut SchemaRegistry) -> Result<(
     if target == XSD || root.attr("targetNamespace") == Some("") {
         return Err(Invalid("invalid target namespace".into()));
     }
+    registry.targets.insert(target.into());
     let mut c = Compiler {
         registry,
         target,
@@ -456,4 +457,16 @@ impl Compiler<'_> {
         };
         Ok(Particle { min, max, term })
     }
+}
+
+pub(crate) fn target_namespace(xml: &str) -> Result<String> {
+    let doc = Document::from_xml(xml)?;
+    let root = Element(&doc, 0)
+        .children()
+        .next()
+        .ok_or_else(|| Invalid("missing schema".into()))?;
+    if root.kind()? != "schema" {
+        return Err(Invalid("expected xs:schema".into()));
+    }
+    Ok(root.attr("targetNamespace").unwrap_or("").into())
 }

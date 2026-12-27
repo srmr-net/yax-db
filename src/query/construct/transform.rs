@@ -92,7 +92,10 @@ fn finish<'a>(b: DocumentBuilder, pre: usize, source: &Node<'_>) -> Result<Node<
     Ok(Node::generated(b.finish().map_err(build)?, pre).with_base(source.base().map(Arc::from)))
 }
 
-fn copy_root<'a>(source: &Node<'_>, mode: CopyNamespaces) -> Result<Node<'a>, ErrorCode> {
+pub(in crate::query) fn copy_root<'a>(
+    source: &Node<'_>,
+    mode: CopyNamespaces,
+) -> Result<Node<'a>, ErrorCode> {
     let mut b = DocumentBuilder::fragment();
     let doc = source.document();
     let p = source.pre();

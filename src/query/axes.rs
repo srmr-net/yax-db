@@ -4,7 +4,8 @@ use super::{
 };
 use crate::{NodeKind, ValueKind};
 
-fn matches_test(doc: &Document, p: usize, step: &Step) -> bool {
+fn matches_test(node: &Node<'_>, p: usize, step: &Step) -> bool {
+    let doc = node.document();
     let kind = doc.table().records()[p].kind();
     // Adjacent sibling text records from DocumentBuilder form one XDM text node.
     if kind == NodeKind::Value(ValueKind::Text)
@@ -13,10 +14,11 @@ fn matches_test(doc: &Document, p: usize, step: &Step) -> bool {
     {
         return false;
     }
-    matches_kind(doc, p, &step.test, step.axis == Axis::Attribute)
+    matches_kind(node, p, &step.test, step.axis == Axis::Attribute)
 }
 
-pub(super) fn matches_kind(doc: &Document, p: usize, test: &Test, attribute: bool) -> bool {
+pub(super) fn matches_kind(node: &Node<'_>, p: usize, test: &Test, attribute: bool) -> bool {
+    let doc = node.document();
     let kind = doc.table().records()[p].kind();
     let named = |name: &Option<QName>| {
         name.as_ref().is_none_or(|q| {
@@ -27,18 +29,20 @@ pub(super) fn matches_kind(doc: &Document, p: usize, test: &Test, attribute: boo
     match test {
         Test::Any => true,
         Test::Namespace => matches!(kind, NodeKind::Value(ValueKind::Namespace(_))),
-        Test::Element(name, annotation, _) => {
+        Test::Element(name, annotation, nillable) => {
             matches!(kind, NodeKind::Element(_))
                 && named(name)
-                && matches!(annotation.as_deref(), None | Some("untyped" | "anyType"))
+                && (*nillable || !node.types.as_ref().is_some_and(|t| t.nil.contains(&p)))
+                && annotation
+                    .as_ref()
+                    .is_none_or(|a| node.matches_annotation(p, a, false))
         }
         Test::Attribute(name, annotation) => {
             matches!(kind, NodeKind::Value(ValueKind::Attribute(_)))
                 && named(name)
-                && matches!(
-                    annotation.as_deref(),
-                    None | Some("untypedAtomic" | "anyAtomicType" | "anySimpleType" | "anyType")
-                )
+                && annotation
+                    .as_ref()
+                    .is_none_or(|a| node.matches_annotation(p, a, true))
         }
         Test::Document(child) => {
             kind == NodeKind::Document
@@ -56,7 +60,7 @@ pub(super) fn matches_kind(doc: &Document, p: usize, test: &Test, attribute: boo
                             });
                     children
                         .next()
-                        .is_some_and(|i| matches_kind(doc, i, t, false))
+                        .is_some_and(|i| matches_kind(node, i, t, false))
                         && children.next().is_none()
                 })
         }
@@ -88,7 +92,8 @@ pub(super) fn matches_kind(doc: &Document, p: usize, test: &Test, attribute: boo
 }
 
 // Keep reverse axes in proximity order until every step predicate has run.
-fn axis(doc: &Document, p: usize, step: &Step) -> Vec<usize> {
+fn axis(node: &Node<'_>, p: usize, step: &Step) -> Vec<usize> {
+    let doc = node.document();
     use Axis::*;
     let t = doc.table();
     let records = t.records();
@@ -96,7 +101,7 @@ fn axis(doc: &Document, p: usize, step: &Step) -> Vec<usize> {
     let attr = |i: usize| matches!(records[i].kind(), NodeKind::Value(ValueKind::Attribute(_)));
     let mut out = vec![];
     let mut add = |i| {
-        if matches_test(doc, i, step) {
+        if matches_test(node, i, step) {
             out.push(i)
         }
     };
@@ -188,7 +193,7 @@ fn indexed<'a>(
     }
     // Attribute postings use exact byte equality. A locale may equate
     // different byte strings, so evaluate that predicate against the nodes.
-    let eq = if matches!(collation, Collation::Codepoint) {
+    let eq = if node.types.is_none() && matches!(collation, Collation::Codepoint) {
         equality(step)
     } else {
         None
@@ -215,7 +220,7 @@ fn indexed<'a>(
             .iter()
             .filter_map(|&i| t.parent(i as usize))
             .filter(in_scope)
-            .filter(|&i| matches_test(doc, i, step))
+            .filter(|&i| matches_test(node, i, step))
             .collect()
     } else {
         let kind = if step.axis == Axis::Attribute {
@@ -316,7 +321,7 @@ impl Query {
                     continue;
                 }
                 let mut visit = |p| {
-                    let candidates = axis(doc, p, step)
+                    let candidates = axis(&n, p, step)
                         .into_iter()
                         // Hide backing records above a detached node.
                         .filter(|&i| i >= n.root_pre())

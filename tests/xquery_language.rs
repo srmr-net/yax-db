@@ -304,15 +304,19 @@ fn flat_let_and_additive_chains_preserve_order() {
 }
 
 #[test]
-fn validation_requires_schema_support_and_wildcards_require_a_local_name() {
-    for source in [
-        "validate { <r/> }",
-        "validate strict { <r/> }",
-        "validate lax { <r/> }",
-        "validate type xs:string { <r/> }",
-    ] {
-        assert_eq!(Query::xquery(source).unwrap_err().code, XQST0075);
+fn validation_modes_and_wildcards_require_a_local_name() {
+    for source in ["validate { <r/> }", "validate strict { <r/> }"] {
+        assert_eq!(
+            Query::xquery(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            XQDY0084
+        );
     }
+    assert_eq!(run("validate lax { <r/> }"), "<r/>");
+    assert_eq!(run("validate type xs:string { <r/> }"), "<r/>");
     assert_eq!(run("<r><validate/></r>/validate/name()"), "validate");
     assert_eq!(
         Query::xpath("schema-element(*:*)").unwrap_err().code,
@@ -340,7 +344,7 @@ fn wildcard_map_entries_and_occurrence_indicators_do_not_form_qnames() {
 }
 
 #[test]
-fn schema_import_diagnostics_precede_the_unsupported_feature_error() {
+fn schema_import_diagnostics_precede_resolution() {
     for (declaration, code) in [
         ("namespace p := 'urn:test'", XPST0003),
         ("namespace p = ''", XQST0057),
@@ -351,9 +355,9 @@ fn schema_import_diagnostics_precede_the_unsupported_feature_error() {
         ),
         ("'urn:test' at 'a.xsd', '%gg'", XQST0046),
         ("'urn:test' at 'a.xsd',", XPST0003),
-        ("namespace p = 'urn:test' at 'a.xsd', 'b.xsd'", XQST0009),
-        ("default element namespace 'urn:test'", XQST0009),
-        ("''", XQST0009),
+        ("namespace p = 'urn:test' at 'a.xsd', 'b.xsd'", XQST0059),
+        ("default element namespace 'urn:test'", XQST0059),
+        ("''", XQST0059),
     ] {
         let source = format!("import schema {declaration}; 1");
         assert_eq!(Query::xquery(&source).unwrap_err().code, code, "{source}");

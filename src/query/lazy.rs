@@ -115,6 +115,26 @@ impl<'a> Stream<'a> {
             }
         })
     }
+    // Only atomizing callers expand typed nodes. Constructors and update
+    // targets must retain the original node and its identity.
+    pub(super) fn atomizing(self) -> impl Iterator<Item = StepResult<'a>> {
+        let mut source = self.expanded();
+        let mut list: Option<(Node<'a>, usize)> = None;
+        std::iter::from_fn(move || {
+            loop {
+                if let Some((node, pos)) = &mut list
+                    && let Some(value) = node.typed_values().and_then(|items| items.get(*pos))
+                {
+                    *pos += 1;
+                    return Some(Ok(Item::Atomic(value.clone())));
+                }
+                match source.next()? {
+                    Ok(Item::Node(n)) if n.typed_values().is_some() => list = Some((n, 0)),
+                    item => return Some(item),
+                }
+            }
+        })
+    }
     // Empty input contributes exactly one tuple at position zero only when
     // requested. An error from the first pull is never treated as empty.
     fn for_items(
@@ -238,7 +258,9 @@ impl<'a> Stream<'a> {
 fn needs_size(e: &Expr) -> bool {
     match &e.kind {
         Kind::Literal(_) | Kind::Variable(_) | Kind::Context => false,
-        Kind::Unary(_, e) | Kind::Constructor(_, e) | Kind::Type(_, e) => needs_size(e),
+        Kind::Validate(_, e) | Kind::Unary(_, e) | Kind::Constructor(_, e) | Kind::Type(_, e) => {
+            needs_size(e)
+        }
         Kind::Binary(_, a, b) => needs_size(a) || needs_size(b),
         Kind::Sequence(items) => items.iter().any(needs_size),
         Kind::If {
@@ -598,7 +620,7 @@ impl Query {
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut aggregate = functions::Aggregate::new(name, &params, ctx, &self.collation)
                     .map_err(fault)?;
-                for item in input.expanded() {
+                for item in input.atomizing() {
                     aggregate.push(&item?).map_err(fault)?;
                 }
                 let result = aggregate.finish(&params).map_err(fault)?;

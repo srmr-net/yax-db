@@ -73,6 +73,7 @@ pub(super) fn known(name: &str) -> bool {
 
 pub(super) fn derived(name: &str, lexical: String, primitive: Option<Atomic>) -> Atomic {
     Atomic::Schema(SchemaValue {
+        restrictions: Default::default(),
         name: name.into(),
         lexical,
         primitive: primitive.map(Box::new),

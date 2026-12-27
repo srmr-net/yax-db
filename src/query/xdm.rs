@@ -25,6 +25,7 @@ pub enum Atomic {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SchemaValue {
     pub(super) name: String,
+    pub(crate) restrictions: std::sync::Arc<[String]>,
     pub(super) lexical: String,
     pub(super) primitive: Option<Box<Atomic>>,
 }
@@ -41,6 +42,22 @@ impl Atomic {
             Self::QName(_) => "QName",
             Self::Schema(s) => &s.name,
         }
+    }
+    pub(super) fn matches_type(&self, target: &str) -> bool {
+        super::types::subtype(self.type_name(), target)
+            || matches!(self,Self::Schema(s) if s.restrictions.iter().any(|x|x==target))
+    }
+    pub(crate) fn restricted(self, names: std::sync::Arc<[String]>) -> Self {
+        let mut atom = if matches!(self, Self::Schema(_)) {
+            self
+        } else {
+            let name = self.type_name().to_owned();
+            super::schema::derived(&name, self.string_value(), Some(self))
+        };
+        if let Self::Schema(s) = &mut atom {
+            s.restrictions = names;
+        }
+        atom
     }
     pub fn primitive(&self) -> &Self {
         if let Self::Schema(s) = self
@@ -107,6 +124,7 @@ enum Tree<'a> {
 #[derive(Clone, Debug)]
 pub struct Node<'a> {
     tree: Tree<'a>,
+    pub(super) types: Option<std::sync::Arc<crate::schema::Validated>>,
     pre: usize,
     stored: bool,
     root: usize,
@@ -120,9 +138,41 @@ impl PartialEq for Node<'_> {
 }
 impl Eq for Node<'_> {}
 impl<'a> Node<'a> {
+    pub(crate) fn with_types(mut self, types: std::sync::Arc<crate::schema::Validated>) -> Self {
+        self.types = Some(types);
+        self
+    }
+    pub(super) fn matches_annotation(&self, pre: usize, ty: &str, attr: bool) -> bool {
+        if let Some(t) = &self.types
+            && let Some(id) = t.types.get(&pre)
+        {
+            return t.ancestry[id].iter().any(|s| s == ty);
+        }
+        if attr {
+            matches!(
+                ty,
+                "untypedAtomic" | "anyAtomicType" | "anySimpleType" | "anyType"
+            )
+        } else {
+            matches!(ty, "untyped" | "anyType")
+        }
+    }
+    pub(super) fn nilled(&self) -> bool {
+        self.types
+            .as_ref()
+            .is_some_and(|t| t.nil.contains(&self.pre))
+    }
+    pub(super) fn typed_values(&self) -> Option<&[Atomic]> {
+        self.types
+            .as_ref()?
+            .values
+            .get(&self.pre)
+            .map(Vec::as_slice)
+    }
     pub fn stored(doc: &'a Document, pre: usize) -> Option<Self> {
         doc.table().records().get(pre)?;
         Some(Self {
+            types: None,
             tree: Tree::Borrowed(doc),
             pre,
             stored: true,
@@ -131,6 +181,7 @@ impl<'a> Node<'a> {
     }
     pub(super) fn resolved(doc: Document, uri: &str) -> Self {
         Self {
+            types: None,
             tree: Tree::Resolved(doc.into(), uri.into()),
             pre: 0,
             root: 0,
@@ -145,6 +196,7 @@ impl<'a> Node<'a> {
     }
     pub(super) fn generated(doc: Document, pre: usize) -> Self {
         Self {
+            types: None,
             tree: Tree::Generated(std::sync::Arc::new(doc), None),
             pre,
             root: pre,
@@ -259,10 +311,31 @@ impl Item<'_> {
             Self::Atomic(a) => a.string_value(),
         }
     }
+    /// Atomize a node, including empty and list-valued typed values.
+    pub fn atomized_values(&self) -> Result<Vec<Atomic>, super::ErrorCode> {
+        if let Self::Node(n) = self
+            && let Some(values) = n.typed_values()
+        {
+            return Ok(values.to_vec());
+        }
+        self.atomize().map(|a| vec![a])
+    }
+    /// Atomize a singleton. Use atomized_values for list or nilled nodes.
     pub fn atomize(&self) -> Result<Atomic, super::ErrorCode> {
         Ok(match self {
             Self::Function(_) => return Err(super::FOTY0013),
             Self::Atomic(a) => a.clone(),
+            Self::Node(n)
+                if n.types
+                    .as_ref()
+                    .is_some_and(|t| t.unavailable.contains(&n.pre)) =>
+            {
+                return Err(super::FOTY0012);
+            }
+            Self::Node(n) if n.typed_values().is_some() => match n.typed_values().unwrap() {
+                [v] => v.clone(),
+                _ => return Err(super::XPTY0004),
+            },
             Self::Node(n) => match n.kind() {
                 NodeKind::Value(
                     ValueKind::Namespace(_)

@@ -302,7 +302,9 @@ fn reads(e: &Expr, name: &QName) -> usize {
         Kind::Literal(_) | Kind::Context | Kind::Reference(..) => 0,
         Kind::Variable(n) => usize::from(n == name),
         Kind::ExternalDefault(_, value) => reads(value, name),
-        Kind::Unary(_, a) | Kind::Type(_, a) | Kind::Constructor(_, a) => reads(a, name),
+        Kind::Validate(_, a) | Kind::Unary(_, a) | Kind::Type(_, a) | Kind::Constructor(_, a) => {
+            reads(a, name)
+        }
         Kind::StringConstructor(v) | Kind::Sequence(v) | Kind::Array(v, _) | Kind::Call(_, v) => {
             v.iter().map(|e| reads(e, name)).sum()
         }

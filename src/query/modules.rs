@@ -115,7 +115,12 @@ impl StaticContext {
                                 .into()
                         }
                     };
-                    let mut sc = StaticContext::default();
+                    // Share host resources, keeping prolog declarations module-local.
+                    let mut sc = StaticContext {
+                        schema_sources: self.schema_sources.clone(),
+                        schemas: self.schemas.clone(),
+                        ..StaticContext::default()
+                    };
                     sc.set_base_uri(&location)
                         .map_err(|_| missing("invalid library URI"))?;
                     let lib = sc

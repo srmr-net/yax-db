@@ -5,7 +5,7 @@ mod transform;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 use parser::direct::{Constructor, Part, declaration, resolve};
 use std::collections::HashSet;
-pub(super) use transform::{apply_batch, apply_updates};
+pub(super) use transform::{apply_batch, apply_updates, copy_root};
 
 impl Query {
     pub(super) fn construct<'a>(
@@ -93,7 +93,7 @@ impl Query {
         ctx: &DynamicContext<'_>,
     ) -> Result<Option<String>, Error> {
         let mut text = None;
-        for item in self.stream(expr, ctx, &mut vec![])?.expanded() {
+        for item in self.stream(expr, ctx, &mut vec![])?.atomizing() {
             let value = item?.atomize().map_err(|code| {
                 Error::new(
                     &self.source,
@@ -338,6 +338,16 @@ fn copy_subtree(
     root: usize,
     mode: CopyNamespaces,
 ) -> Result<(), BuildError> {
+    copy_with_defaults(b, d, root, mode, None)
+}
+
+pub(super) fn copy_with_defaults(
+    b: &mut DocumentBuilder,
+    d: &Document,
+    root: usize,
+    mode: CopyNamespaces,
+    defaults: Option<&crate::schema::Validated>,
+) -> Result<(), BuildError> {
     let records = d.table().records();
     let mut ends = vec![];
     for (i, record) in records
@@ -377,6 +387,37 @@ fn copy_subtree(
                         b.declare(pre, prefix, uri)?;
                     }
                 }
+                if let Some(extra) = defaults.and_then(|types| types.defaults.get(&i)) {
+                    let scope = functions::nodes::bindings(d, i);
+                    let mut generated = 0;
+                    for (q, text) in &extra.attributes {
+                        let prefix = if q.uri.is_empty() {
+                            String::new()
+                        } else if let Some((&p, _)) =
+                            scope.iter().find(|(p, u)| !p.is_empty() && **u == q.uri)
+                        {
+                            p.to_string()
+                        } else {
+                            let p = loop {
+                                generated += 1;
+                                let p = format!("xsd{generated}");
+                                if !scope.contains_key(p.as_str()) {
+                                    break p;
+                                }
+                            };
+                            b.declare(pre, &p, &q.uri)?;
+                            p
+                        };
+                        b.attribute(
+                            Name {
+                                uri: &q.uri,
+                                local: &q.local,
+                                prefix: &prefix,
+                            },
+                            text,
+                        )?;
+                    }
+                }
                 ends.push(i + record.subtree_size() as usize);
             }
             NodeKind::Value(kind) => {
@@ -391,7 +432,21 @@ fn copy_subtree(
                     }
                 };
             }
-            NodeKind::Document => unreachable!(),
+            NodeKind::Document => (),
+        }
+        if let Some(types) = defaults {
+            // Text follows all explicit and schema-supplied attributes.
+            let owner = match record.kind() {
+                NodeKind::Element(_) => Some(i),
+                NodeKind::Value(ValueKind::Attribute(_)) => d.table().parent(i),
+                _ => None,
+            };
+            if let Some(p) = owner
+                && d.table().attributes(p).unwrap().end == i + 1
+                && let Some(text) = types.defaults.get(&p).and_then(|d| d.text.as_ref())
+            {
+                b.text(text)?;
+            }
         }
         while ends.last() == Some(&(i + 1)) {
             ends.pop();
@@ -410,7 +465,7 @@ impl Query {
         pi: bool,
     ) -> Result<(String, QName), Error> {
         let fail = |code, msg| Error::new(&self.source, expr.offset, code, msg);
-        let mut items = self.stream(expr, ctx, &mut vec![])?.expanded();
+        let mut items = self.stream(expr, ctx, &mut vec![])?.atomizing();
         let Some(item) = items.next().transpose()? else {
             return Err(fail(XPTY0004, "empty constructor name"));
         };
@@ -544,7 +599,7 @@ impl Query {
                 root
             }
             Namespace(expr, body) => {
-                let mut items = self.stream(expr, ctx, &mut vec![])?.expanded();
+                let mut items = self.stream(expr, ctx, &mut vec![])?.atomizing();
                 let prefix = if let Some(item) = items.next().transpose()? {
                     let a = item
                         .atomize()

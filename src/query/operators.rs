@@ -22,8 +22,16 @@ fn temporal_error(code: ErrorCode) -> Fault {
 }
 
 pub(super) fn atomize(item: &Item<'_>) -> Result<Atomic> {
-    item.atomize()
-        .map_err(|code| (code, "cannot atomize a function item"))
+    item.atomize().map_err(|code| {
+        (
+            code,
+            if code == FOTY0012 {
+                "element has no typed value"
+            } else {
+                "cannot atomize a function item"
+            },
+        )
+    })
 }
 
 pub(super) fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {

@@ -182,7 +182,11 @@ fn call<'a>(
         ),
         "distinct-values" => {
             let collation = resolve_collation(args.first(), default, ctx)?;
-            return equality::distinct(input, &collation, ctx.implicit_timezone);
+            return equality::distinct(
+                collections::expand(&input).into_owned(),
+                &collation,
+                ctx.implicit_timezone,
+            );
         }
         "deep-equal" => {
             let collation = resolve_collation(args.get(1), default, ctx)?;

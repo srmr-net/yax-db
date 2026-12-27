@@ -202,10 +202,8 @@ impl SequenceType {
             (ItemType::Map, Item::Function(f)) => f.map_data().is_some(),
             (ItemType::Array, Item::Function(f)) => f.as_array().is_some(),
             (ItemType::Typed(signature), Item::Function(f)) => f.matches(signature),
-            (ItemType::Node(test), Item::Node(n)) => {
-                axes::matches_kind(n.document(), n.pre(), test, false)
-            }
-            (ItemType::Atomic(name), Item::Atomic(value)) => subtype(value.type_name(), name),
+            (ItemType::Node(test), Item::Node(n)) => axes::matches_kind(n, n.pre(), test, false),
+            (ItemType::Atomic(name), Item::Atomic(value)) => value.matches_type(name),
             _ => false,
         })
     }
@@ -232,7 +230,7 @@ pub(super) fn cast<'a>(
 ) -> Result<Sequence<'a>, ErrorCode> {
     // Array atomization can yield zero, one or many values. Inspect only
     // the prefix needed to establish singleton cardinality.
-    let mut expanded = lazy::Stream::items(items).expanded();
+    let mut expanded = lazy::Stream::items(items).atomizing();
     let Some(first) = expanded.next() else {
         return if optional { Ok(vec![]) } else { Err(XPTY0004) };
     };
@@ -297,7 +295,7 @@ pub(super) fn convert<'a>(
         for item in &mut values {
             let value = item.atomize()?;
             let actual = value.type_name();
-            if subtype(actual, name) {
+            if value.matches_type(name) {
                 *item = Item::Atomic(value);
                 continue;
             }

@@ -66,9 +66,10 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Check serialized strings, regular expressions and serialization errors in the QT runner.
 - [x] Compile [XML Schema declarations](docs/xml-schema.md), resolve built-in and user-defined types and annotate stored nodes without changing record size.
 - [x] Validate instance values, facets, content models and attribute uses against registered schemas.
-- [ ] Expose validated types and values through XPath atomization and schema tests.
-- [ ] Implement XQuery `import schema` and `validate` with explicit schema resolution.
+- [x] Expose validated types and values through XPath atomization and schema tests.
+- [x] Implement XQuery `import schema` and `validate` with explicit schema resolution.
 - [ ] Support schema-dependent QT environments.
+- [ ] Preserve types during schema-aware construction and support user-defined casts and constructors.
 - [ ] Add isolated workers and per-case timeouts to the QT runner.
 
 ### Native XPath

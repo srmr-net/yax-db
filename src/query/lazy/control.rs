@@ -14,7 +14,7 @@ impl Query {
         match control {
             Control::Switch(input, cases, default) => {
                 let single = |expr: &'q Expr, locals: &mut Locals<'q, 'a>| {
-                    let mut items = self.stream(expr, ctx, locals)?.expanded();
+                    let mut items = self.stream(expr, ctx, locals)?.atomizing();
                     let first = items.next().transpose()?;
                     if items.next().transpose()?.is_some() {
                         return Err(Error::new(

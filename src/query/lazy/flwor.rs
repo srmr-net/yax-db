@@ -188,7 +188,7 @@ impl Query {
     }
 
     fn tuple_key(&self, stream: Stream<'_>, offset: usize) -> Result<Option<Atomic>, Error> {
-        let mut items = stream.expanded();
+        let mut items = stream.atomizing();
         let key = items
             .next()
             .transpose()?

@@ -96,14 +96,31 @@ pub(super) fn option(v: &[Item<'_>], key: &str) -> Result<Option<String>> {
         .transpose()
 }
 pub(in crate::query) fn expand<'b, 'a>(items: &'b [Item<'a>]) -> std::borrow::Cow<'b, [Item<'a>]> {
-    if items
+    let mut flat = if items
         .iter()
         .any(|x| matches!(x,Item::Function(f) if f.as_array().is_some()))
     {
         std::borrow::Cow::Owned(flatten(items))
     } else {
         std::borrow::Cow::Borrowed(items)
+    };
+    if flat
+        .iter()
+        .any(|x| matches!(x,Item::Node(n) if n.typed_values().is_some()))
+    {
+        let mut expanded = vec![];
+        for item in flat.into_owned() {
+            if let Item::Node(n) = &item
+                && let Some(v) = n.typed_values()
+            {
+                expanded.extend(v.iter().cloned().map(Item::Atomic));
+            } else {
+                expanded.push(item)
+            }
+        }
+        flat = std::borrow::Cow::Owned(expanded);
     }
+    flat
 }
 pub(super) fn flatten<'a>(input: &[Item<'a>]) -> Sequence<'a> {
     let mut out = vec![];

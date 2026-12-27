@@ -82,6 +82,50 @@ borrowed snapshot before consulting the table. Annotations require no
 changes to 32-byte records, mapped data or snapshot checksums. Rebuild
 them when the snapshot changes.
 
+## Query integration
+
+[The Rust example](../README.md#query-validated-xml) shows both entry points.
+Use `DynamicContext::validated_document` for a typed focus. To reuse an
+existing validation, bind `annotations.validated_node(pre)` as a focus or
+variable. Declaration lookup alone cannot create a validated node. Navigation
+retains the annotations and stored identity. The attribute value index uses
+lexical strings, so typed equality predicates use the evaluator instead.
+
+`data()` returns the checked atomic value, each list member in order, or
+the empty sequence for a nilled element. Element-only complex content raises
+`FOTY0012`. `string()` still sees the XML text. In Rust use
+`Item::atomized_values()` for variable cardinality and `Item::atomize()`
+for exactly one atomic value. Typed IDs and references participate in
+`id()`, `element-with-id()` and `idref()`.
+
+Use `StaticContext::set_schema_registry` to supply declarations for XPath
+or XQuery type tests. Alternatively, register XSD text with
+`StaticContext::register_schema`. An XQuery `import schema` selects registered
+sources by target namespace or explicit location. Relative hints use the
+static base URI. Imported definitions and namespace bindings stay local to
+that compilation. Unknown locations and mismatched target namespaces raise
+`XQST0059`. Duplicate schema imports raise `XQST0058`. No implicit file or
+network resolver is installed.
+
+A [validate expression](https://www.w3.org/TR/xquery-31/#id-validate)
+returns a fresh, parentless copy. Schema defaults can add attributes and
+text to the copy. The source snapshot remains unchanged.
+
+| Form | Behavior |
+| --- | --- |
+| `validate { $n }` or `validate strict { $n }` | Require a global declaration for the root element or raise `XQDY0084`. |
+| `validate lax { $n }` | Check known declarations and explicit instance types. Unknown elements may remain untyped. |
+| `validate type t:Quantity { $n }` | Apply the named type regardless of the root name. Unknown types raise `XQST0104`. |
+
+The operand must be one element or document (`XQTY0030`). A document needs
+one element and may also have comments and processing instructions
+(`XQDY0061`). Invalid instances raise `XQDY0027`.
+
+The supported XSD subset still applies. Named restrictions support
+`instance of` tests. User-defined constructor functions and casts remain
+outside this subset. Ordinary XML constructors and update rebuilds do not
+preserve these annotations. Validate the resulting tree when needed.
+
 ## Verification and next steps
 
 Run `cargo test --test schema` for local tests. With the QT4 submodule
@@ -92,6 +136,5 @@ Run `cargo test --test validation -- --include-ignored` to check local
 instances and the QT4 bibliography and atomic value documents. Omit the
 arguments after `validation` when the submodule is absent.
 
-XPath and XQuery still use untyped stored nodes. Schema-aware atomization,
-schema imports, QT environment bindings and update revalidation remain
-separate integration work.
+Run `cargo test --test query_validation` for query integration. Schema-aware
+QT environment bindings and update revalidation remain separate work.

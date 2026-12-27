@@ -7,6 +7,7 @@ mod builtin;
 mod compile;
 use crate::{Document, NodeKind, NodeRef, ValueKind, query::QName};
 pub(crate) use builtin::atomic_parent;
+pub(crate) use compile::target_namespace;
 use std::collections::HashMap;
 
 pub const XSD: &str = "http://www.w3.org/2001/XMLSchema";
@@ -81,6 +82,7 @@ pub struct Notation {
 
 #[derive(Debug, Clone)]
 pub struct SchemaRegistry {
+    pub(crate) targets: std::collections::HashSet<String>,
     notations: HashMap<QName, Notation>,
     types: Vec<TypeDefinition>,
     names: HashMap<QName, TypeId>,
@@ -91,13 +93,14 @@ pub struct SchemaRegistry {
 impl Default for SchemaRegistry {
     fn default() -> Self {
         let mut r = Self {
+            targets: Default::default(),
             notations: HashMap::new(),
             types: vec![],
             names: HashMap::new(),
             elements: HashMap::new(),
             attributes: HashMap::new(),
         };
-        let builtins = "anyType anySimpleType anyAtomicType string boolean decimal float double duration dateTime time date gYearMonth gYear gMonthDay gDay gMonth hexBinary base64Binary anyURI QName NOTATION normalizedString token language Name NCName ID IDREF ENTITY NMTOKEN NMTOKENS IDREFS ENTITIES integer nonPositiveInteger negativeInteger long int short byte nonNegativeInteger unsignedLong unsignedInt unsignedShort unsignedByte positiveInteger dateTimeStamp dayTimeDuration yearMonthDuration";
+        let builtins = "anyType anySimpleType anyAtomicType untypedAtomic string boolean decimal float double duration dateTime time date gYearMonth gYear gMonthDay gDay gMonth hexBinary base64Binary anyURI QName NOTATION normalizedString token language Name NCName ID IDREF ENTITY NMTOKEN NMTOKENS IDREFS ENTITIES integer nonPositiveInteger negativeInteger long int short byte nonNegativeInteger unsignedLong unsignedInt unsignedShort unsignedByte positiveInteger dateTimeStamp dayTimeDuration yearMonthDuration";
         for local in builtins.split_whitespace() {
             let q = name(XSD, local);
             r.names.insert(q.clone(), TypeId(r.types.len()));
@@ -175,6 +178,7 @@ impl SchemaRegistry {
             registry: self,
             doc,
             types: HashMap::new(),
+            validated: None,
         };
         for (pre, node) in doc.table().records().iter().enumerate() {
             let attr = match node.kind() {
@@ -236,6 +240,7 @@ pub struct Annotations<'a> {
     registry: &'a SchemaRegistry,
     doc: &'a Document,
     types: HashMap<usize, TypeId>,
+    pub(crate) validated: Option<std::sync::Arc<Validated>>,
 }
 impl<'a> Annotations<'a> {
     pub fn type_id(&self, pre: usize) -> Option<TypeId> {
@@ -253,4 +258,43 @@ fn namespaces(doc: &Document, pre: usize) -> HashMap<String, String> {
         ns.entry(p.into()).or_insert_with(|| u.into());
     }
     ns
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Validated {
+    pub values: HashMap<usize, Vec<crate::query::Atomic>>,
+    pub defaults: HashMap<usize, Defaults>,
+    pub nil: std::collections::HashSet<usize>,
+    pub unavailable: std::collections::HashSet<usize>,
+    pub types: HashMap<usize, TypeId>,
+    pub ancestry: HashMap<TypeId, Vec<String>>,
+}
+pub(crate) fn type_key(q: &QName) -> String {
+    if q.uri == XSD {
+        q.local.clone()
+    } else {
+        format!("Q{{{}}}{}", q.uri, q.local)
+    }
+}
+impl<'a> Annotations<'a> {
+    /// Return a query node only for a successfully validated snapshot.
+    pub fn validated_node(&self, pre: usize) -> Option<crate::query::Node<'a>> {
+        let types = self.validated.clone()?;
+        Some(crate::query::Node::stored(self.doc, pre)?.with_types(types))
+    }
+}
+impl SchemaRegistry {
+    pub(crate) fn annotation_key(&self, id: TypeId) -> String {
+        self.types[id.0]
+            .name
+            .as_ref()
+            .map(type_key)
+            .unwrap_or_else(|| format!("#anonymous{}", id.0))
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Defaults {
+    pub attributes: Vec<(QName, String)>,
+    pub text: Option<String>,
 }

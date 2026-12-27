@@ -18,6 +18,7 @@ pub use function_item::FunctionItem;
 mod schema;
 mod types;
 pub mod update;
+mod validation;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 use ErrorCode::*;
 mod lexer;
@@ -102,6 +103,12 @@ pub enum ErrorCode {
     XQST0060,
     XQST0031,
     XQST0057,
+    XQST0058,
+    XQST0104,
+    XQDY0084,
+    XQDY0027,
+    XQDY0061,
+    XQTY0030,
     XQST0009,
     XQST0075,
     XQST0087,
@@ -224,6 +231,7 @@ pub enum ErrorCode {
     SERE0022,
     SERE0023,
     SENR0001,
+    FOTY0012,
     FOTY0013,
     FOTY0014,
     FOTY0015,
@@ -252,13 +260,13 @@ impl ErrorCode {
             XUST0001 | XUST0002 | XUST0003 | XUST0026 | XUST0028 | XUST0032 | XUST0033
             | XUST0034 | XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059
             | XQST0088 | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0031
-            | XQST0057 | XQST0009 | XQST0075 | XQST0087 | XQST0123 | XQST0032 | XQST0033
-            | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071 | XQST0022 | XQST0085
-            | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089 | XQST0094 | XQST0108
-            | XQST0109 | XQST0119 | XQST0110 | XQST0103 | XQST0090 | XQST0118 | XQST0070
-            | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068 | XQST0065 | XQST0067
-            | XQST0079 | XQST0099 | XQST0113 | XQST0125 | XQST0052 | XPST0051 | XPST0080
-            | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            | XQST0057 | XQST0058 | XQST0104 | XQST0009 | XQST0075 | XQST0087 | XQST0123
+            | XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071
+            | XQST0022 | XQST0085 | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089
+            | XQST0094 | XQST0108 | XQST0109 | XQST0119 | XQST0110 | XQST0103 | XQST0090
+            | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068
+            | XQST0065 | XQST0067 | XQST0079 | XQST0099 | XQST0113 | XQST0125 | XQST0052
+            | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }
@@ -329,6 +337,8 @@ impl Default for CopyNamespaces {
 
 #[derive(Clone)]
 pub struct StaticContext {
+    schemas: Arc<crate::schema::SchemaRegistry>,
+    schema_sources: Arc<std::collections::BTreeMap<String, (String, Arc<str>)>>,
     sources: Arc<modules::Sources>,
     function_namespace: String,
     constructor_prefixes: std::collections::BTreeSet<String>,
@@ -342,6 +352,12 @@ pub struct StaticContext {
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            schemas: {
+                static DEFAULT: std::sync::OnceLock<Arc<crate::schema::SchemaRegistry>> =
+                    std::sync::OnceLock::new();
+                DEFAULT.get_or_init(Default::default).clone()
+            },
+            schema_sources: Arc::default(),
             sources: Arc::default(),
             function_namespace: FN.into(),
             constructor_prefixes: Default::default(),
@@ -395,6 +411,17 @@ fn resolve_eqname(name: &str, ns: &HashMap<String, String>) -> Result<QName, Err
 }
 
 impl StaticContext {
+    /// Supply in-scope schema definitions for XPath and XQuery.
+    pub fn set_schema_registry(&mut self, registry: crate::schema::SchemaRegistry) {
+        self.schemas = registry.into();
+    }
+    /// Register an XSD at an absolute location for explicit XQuery imports.
+    pub fn register_schema(&mut self, location: &str, source: &str) -> Result<(), ErrorCode> {
+        iri_string::types::IriAbsoluteStr::new(location).map_err(|_| FORG0002)?;
+        let target = crate::schema::target_namespace(source).map_err(|_| XQST0059)?;
+        Arc::make_mut(&mut self.schema_sources).insert(location.into(), (target, source.into()));
+        Ok(())
+    }
     /// Set an absolute base URI for subsequently compiled queries.
     pub fn set_base_uri(&mut self, uri: &str) -> Result<(), ErrorCode> {
         iri_string::types::IriAbsoluteStr::new(uri).map_err(|_| FORG0002)?;
@@ -443,6 +470,7 @@ impl StaticContext {
         let (expr, compiled, externals, declarations) =
             parser::parse(source, self, language, target)?;
         Ok(Query {
+            schemas: compiled.schemas,
             language,
             libraries: Arc::default(),
             declarations: Arc::new(declarations),
@@ -662,6 +690,18 @@ impl<'a> DynamicContext<'a> {
         std::ptr::eq(*owner, doc).then_some(index)
     }
 
+    /// Check a stored document and use its typed root as the query focus.
+    pub fn validated_document(
+        doc: &'a Document,
+        schemas: &crate::schema::SchemaRegistry,
+    ) -> Result<Self, crate::schema::ValidationError> {
+        let types = schemas.validate(doc)?.validated.unwrap();
+        let root = Node::stored(doc, 0).unwrap().with_types(types);
+        Ok(Self {
+            focus: Some((Item::Node(root), 1, 1)),
+            ..Self::default()
+        })
+    }
     pub fn document(doc: &'a Document) -> Self {
         Self {
             focus: Some((Item::Node(Node::stored(doc, 0).unwrap()), 1, 1)),
@@ -702,6 +742,7 @@ impl<'a> DynamicContext<'a> {
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    schemas: Arc<crate::schema::SchemaRegistry>,
     language: Language,
     libraries: Arc<[Query]>,
     declarations: Arc<parser::Declarations>,
@@ -956,6 +997,13 @@ impl Query {
             Kind::Update(_, op) => {
                 self.collect_update(op, &ctx.capture(locals))?;
                 return Ok(vec![]);
+            }
+            Kind::Validate(mode, operand) => {
+                let input = self.eval(operand, ctx, locals)?;
+                return mode
+                    .evaluate(&self.schemas, &input)
+                    .map(|node| vec![Item::Node(node)])
+                    .map_err(|(code, msg)| error(code, &msg));
             }
             Kind::Literal(a) => a.clone(),
             Kind::StringConstructor(parts) => {

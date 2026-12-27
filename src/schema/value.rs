@@ -132,7 +132,17 @@ impl SchemaRegistry {
                 list: false,
             })
         };
-        let value = parse(text, ns)?;
+        let mut value = parse(text, ns)?;
+        if !value.list && ty.union_members.is_empty() {
+            let names: Vec<_> = restrictions
+                .iter()
+                .filter_map(|t| t.name.as_ref().map(type_key))
+                .collect();
+            if !names.is_empty() {
+                let atom = value.items.pop().unwrap();
+                value.items.push(atom.restricted(names.into()));
+            }
+        }
         for restriction in restrictions.into_iter().rev() {
             // Alternatives within one restriction, conjunction across levels.
             let mut enumeration = None;

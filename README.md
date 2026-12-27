@@ -296,6 +296,38 @@ node’s preorder position and constraint. Use `annotate` to inspect declared
 types without checking the values. Neither call changes the document.
 See [XML Schema support](docs/xml-schema.md) for scope and limits.
 
+## Query validated XML
+
+Use a validated focus for XPath. Register XSD text under an absolute URI
+to let XQuery import it without file or network access.
+
+```rust
+use yax_db::{Document, query::{DynamicContext, Language, Query, StaticContext},
+             schema::SchemaRegistry};
+
+let xsd = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="quantity" type="xs:positiveInteger"/>
+</xs:schema>"#;
+let mut schemas = SchemaRegistry::default();
+schemas.load_xsd(xsd)?;
+let doc = Document::from_xml("<quantity>07</quantity>")?;
+let ctx = DynamicContext::validated_document(&doc, &schemas)?;
+let q = Query::xpath("data(/quantity) instance of xs:positiveInteger")?;
+assert_eq!(q.evaluate_xml(&ctx)?, "true");
+
+let mut sc = StaticContext::default();
+sc.register_schema("urn:example:quantity", xsd).unwrap();
+let q = sc.compile(Language::XQuery, r#"
+  import schema "" at "urn:example:quantity";
+  data(validate strict { <quantity>7</quantity> }) + 1
+"#)?;
+assert_eq!(q.evaluate_xml(&DynamicContext::default())?, "8");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+See [query integration](docs/xml-schema.md#query-integration) for type tests,
+validation modes and errors.
+
 ## Save and reopen
 
 ```rust,no_run

@@ -33,7 +33,7 @@ pub(super) fn call<'a>(
                 Some(s) => string(s)?,
             };
             Atomic::String(
-                input
+                collections::expand(input)
                     .iter()
                     .map(|i| atomize(i).map(|a| a.string_value()))
                     .collect::<Result<Vec<_>>>()?
