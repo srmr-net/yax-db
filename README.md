@@ -283,7 +283,7 @@ schemas.load_xsd(r#"
       <xs:element name="quantity" type="xs:positiveInteger"/>
     </xs:schema>"#)?;
 let doc = Document::from_xml("<quantity>7</quantity>")?;
-let annotations = schemas.annotate(&doc);
+let annotations = schemas.validate(&doc)?;
 let root = doc.table().first_child(0).unwrap();
 assert_eq!(annotations.type_id(root), schemas.type_id(XSD, "positiveInteger"));
 let ty = annotations.node_type(doc.node_ref(root).unwrap()).unwrap();
@@ -291,9 +291,10 @@ assert_eq!(ty.name.as_ref().unwrap().local, "positiveInteger");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Annotations describe declarations only. For example, the same lookup on
-`<quantity>-1</quantity>` reports the declared type even though the value
-violates it. See [XML Schema support](docs/xml-schema.md) for scope and limits.
+`validate` rejects `<quantity>-1</quantity>` and reports the failing
+node’s preorder position and constraint. Use `annotate` to inspect declared
+types without checking the values. Neither call changes the document.
+See [XML Schema support](docs/xml-schema.md) for scope and limits.
 
 ## Save and reopen
 

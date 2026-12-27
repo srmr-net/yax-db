@@ -36,6 +36,38 @@ not check every XSD grammar or component constraint. Includes, imports,
 wildcards, identity constraints and XSD 1.1 assertions are outside this
 subset. Loading a schema never retrieves a URL or opens a referenced file.
 
+## Instance validation
+
+Call `registry.validate(&doc)` to check a stored document against its global
+root declaration. On success the result contains annotations for the
+matched elements and attributes. On failure `ValidationError.pre` identifies
+the offending node, or the parent for a missing child or attribute.
+`ValidationError.message` describes the failed check. No partial annotations
+are returned.
+
+- Simple values reuse the query engine’s lexical conversions, including
+  arbitrary-precision integers and bounded decimals. QName values use the
+  instance namespace scope. Enumeration and fixed values use the declaration
+  scope and compare in the typed value space.
+- Restrictions check whitespace, full-string XSD patterns, enumerations,
+  lengths, digit limits and inclusive or exclusive bounds. Length counts
+  Unicode code points, decoded binary octets or list items. Patterns at
+  one restriction level are alternatives. Inherited restrictions still apply.
+- Complex content checks sequences, choices, unordered all groups, occurrence
+  bounds, text and inherited content. The matcher assumes deterministic XSD
+  models. The compiler does not establish unique particle attribution.
+- Attributes are checked by expanded name, including inherited required
+  uses. Defaults and fixed values are checked without inserting nodes.
+  ID values must be unique. ID references can point forward.
+- `xsi:type` must name a registered derived type. Nilled elements must
+  be nillable and empty. Schema location hints never trigger external I/O.
+
+Validation covers the compiler subset above. It shares query-engine limits
+on decimal precision and temporal comparisons. List and union nesting is
+limited to 64 levels. XSD identity constraints such as `xs:key`, DTD entity
+resolution and full schema component consistency checks remain outside
+this implementation.
+
 ## Snapshot annotations
 
 `annotate` walks the node table in preorder. It looks up the document
@@ -56,7 +88,10 @@ Run `cargo test --test schema` for local tests. With the QT4 submodule
 present, run `cargo test --test schema -- --include-ignored` to compile
 `bib.xsd`, `atomic.xsd` and `userdefined.xsd` as well.
 
-The next step is instance validation. Check content models, attribute uses,
-lexical values and facets before exposing validated annotations through
-XDM atomization, schema tests or update revalidation. Keep schema-dependent
-conformance cases disabled until those checks run.
+Run `cargo test --test validation -- --include-ignored` to check local
+instances and the QT4 bibliography and atomic value documents. Omit the
+arguments after `validation` when the submodule is absent.
+
+XPath and XQuery still use untyped stored nodes. Schema-aware atomization,
+schema imports, QT environment bindings and update revalidation remain
+separate integration work.

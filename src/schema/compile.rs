@@ -234,6 +234,17 @@ impl Compiler<'_> {
                 .ok_or_else(|| Invalid(format!("unknown declaration {q:?}")))?
                 .clone();
             d.required = required;
+            if attr && (e.attr("fixed").is_some() || e.attr("default").is_some()) {
+                if d.fixed.is_some() && e.attr("fixed") != d.fixed.as_deref() {
+                    return Err(Invalid("conflicting fixed attribute".into()));
+                }
+                d.fixed = e.attr("fixed").map(String::from);
+                d.default = e.attr("default").map(String::from);
+                d.namespaces = namespaces(e.0, e.1);
+            }
+            if required && d.default.is_some() {
+                return Err(Invalid("required attribute with default".into()));
+            }
             return Ok(d);
         }
         let mut children = e.children();
@@ -263,6 +274,7 @@ impl Compiler<'_> {
             nillable: e.boolean("nillable")?,
             default,
             fixed,
+            namespaces: namespaces(e.0, e.1),
         })
     }
     fn definition(&self, e: Element, id: TypeId) -> Result<TypeDefinition> {
@@ -345,7 +357,27 @@ impl Compiler<'_> {
                 ) {
                     return Err(Unsupported(k.into()));
                 }
-                def.facets.push((k.into(), facet.required("value")?.into()));
+                let v = facet.required("value")?;
+                match k {
+                    "pattern" => {
+                        regexml::Regex::xsd(v, "")
+                            .map_err(|_| Invalid(format!("invalid pattern {v}")))?;
+                    }
+                    "whiteSpace" if !matches!(v, "preserve" | "replace" | "collapse") => {
+                        return Err(Invalid("invalid whiteSpace".into()));
+                    }
+                    "length" | "minLength" | "maxLength" | "totalDigits" | "fractionDigits" => {
+                        let n = v
+                            .parse::<usize>()
+                            .map_err(|_| Invalid(format!("invalid {k}")))?;
+                        if k == "totalDigits" && n == 0 {
+                            return Err(Invalid("zero totalDigits".into()));
+                        }
+                    }
+                    _ => (),
+                }
+                def.facet_namespaces.push(namespaces(facet.0, facet.1));
+                def.facets.push((k.into(), v.into()));
             }
             return Ok(def);
         }

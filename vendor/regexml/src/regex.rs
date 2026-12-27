@@ -41,6 +41,11 @@ impl Regex {
         Self::new(re, flags, Language::XSD)
     }
 
+    /// Match the entire input, as required by XML Schema pattern facets.
+    pub fn is_full_match(&self, input: &str) -> bool {
+        self.matcher(input).match_at(0, true)
+    }
+
     /// Returns `true` if the argument matches this regular expression.
     pub fn is_match(&self, haystack: &str) -> bool {
         let mut matcher = self.matcher(haystack);

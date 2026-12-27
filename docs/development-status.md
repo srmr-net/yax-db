@@ -13,9 +13,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Import uses `quick-xml` and accepts UTF-8 and US-ASCII XML 1.0.
   Readers can load owned data or map an immutable file.
 - **XML Schema.** The [registry](xml-schema.md) compiles a subset of XSD
-  and attaches declaration-based types to an immutable snapshot in memory.
-  Rebuild annotations after an edit or reopen. Instance validation and
-  schema-aware XPath atomization remain pending.
+  and checks instance values, facets, content models, attributes and ID
+  references. Use `SchemaRegistry::validate` for checked annotations or
+  `annotate` for declaration lookup alone. Revalidate after edits or reopen.
+  Schema-aware XPath atomization remains pending.
 - **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
   node IDs across generations. Rust commits validate a batch and rebuild
   the entire snapshot. CLI edits require an explicit generation. The

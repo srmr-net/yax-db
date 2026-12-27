@@ -12,6 +12,7 @@ Cargo patch supplies the native query engine with this version.
   capture succeeds. A failed repetition preserves the last successful match.
 - `src/op_back_reference.rs` treats a nonparticipating group as an empty match.
 - `src/regex.rs` makes the matcher lifetime explicit for Rust's lifetime lint.
+  It also exposes anchored matching for XML Schema pattern facets.
 
 When upgrading, remove the root patch and workspace exclusion, update
 the lockfile and run `cargo test --test regex` and both QT catalogs.

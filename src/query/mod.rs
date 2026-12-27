@@ -1219,3 +1219,26 @@ impl Document {
         Query::xpath(source)?.evaluate(&DynamicContext::document(self))
     }
 }
+
+// Share the evaluator's lexical conversions and typed value comparisons with XSD.
+pub(crate) fn schema_value(
+    local: &str,
+    text: &str,
+    ns: &HashMap<String, String>,
+) -> Option<Atomic> {
+    schema::construct(local, Atomic::String(text.into()), ns)
+        .ok()?
+        .pop()
+}
+
+pub(crate) fn schema_compare(op: &str, left: &Atomic, right: &Atomic) -> bool {
+    operators::compare(
+        op,
+        left.clone(),
+        right.clone(),
+        false,
+        0,
+        &Collation::Codepoint,
+    )
+    .unwrap_or(false)
+}

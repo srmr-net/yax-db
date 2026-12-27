@@ -1,5 +1,8 @@
 //! XML Schema component registry and declaration-based type annotations.
-//! This is a schema compiler for a subset of XSD, not an instance validator.
+//! Compile and validate a subset of XML Schema.
+mod validate;
+mod value;
+pub use validate::ValidationError;
 mod builtin;
 mod compile;
 use crate::{Document, NodeKind, NodeRef, ValueKind, query::QName};
@@ -37,6 +40,7 @@ pub struct Declaration {
     pub nillable: bool,
     pub default: Option<String>,
     pub fixed: Option<String>,
+    pub(crate) namespaces: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +68,7 @@ pub struct TypeDefinition {
     pub list_item: Option<TypeId>,
     pub union_members: Vec<TypeId>,
     pub facets: Vec<(String, String)>,
+    pub(crate) facet_namespaces: Vec<HashMap<String, String>>,
     pub content: Option<Particle>,
     pub attributes: Vec<Declaration>,
 }
@@ -226,6 +231,7 @@ impl SchemaRegistry {
 }
 
 /// Sparse side table bound to exactly one immutable document and registry.
+#[derive(Debug)]
 pub struct Annotations<'a> {
     registry: &'a SchemaRegistry,
     doc: &'a Document,
@@ -239,4 +245,12 @@ impl<'a> Annotations<'a> {
         self.registry
             .definition(self.type_id(self.doc.resolve(node)?)?)
     }
+}
+
+fn namespaces(doc: &Document, pre: usize) -> HashMap<String, String> {
+    let mut ns = HashMap::from([("xml".into(), "http://www.w3.org/XML/1998/namespace".into())]);
+    for (p, u) in doc.namespace_scope(pre) {
+        ns.entry(p.into()).or_insert_with(|| u.into());
+    }
+    ns
 }
