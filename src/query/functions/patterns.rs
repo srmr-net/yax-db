@@ -196,5 +196,6 @@ fn analyze<'a>(regex: &Regex, text: &str) -> Result<Node<'a>> {
         tree.end_element()?;
         Ok(Node::generated(tree.finish()?, root))
     };
-    build().map_err(|_| (Unsupported, "cannot construct analyze-string result"))
+    let node = build().map_err(|_| (Unsupported, "cannot construct analyze-string result"))?;
+    validation::function_result(node)
 }

@@ -24,7 +24,7 @@ pub(in crate::query) enum Part<E> {
         name: String,
         attrs: Vec<(String, Vec<Part<E>>)>,
         children: Vec<Part<E>>,
-        namespaces: Arc<HashMap<String, String>>,
+        namespaces: Arc<Bindings>,
     },
 }
 
@@ -502,7 +502,10 @@ impl<'a> Parser<'a, '_> {
                     name,
                     attrs: attributes,
                     children,
-                    namespaces: Arc::new(ctx.namespaces),
+                    namespaces: Arc::new(Bindings {
+                        prefixes: ctx.namespaces,
+                        schemas: ctx.schemas,
+                    }),
                 }
             }
         })

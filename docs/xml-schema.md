@@ -105,8 +105,10 @@ or XQuery type tests. Alternatively, register XSD text with
 sources by target namespace or explicit location. Relative hints use the
 static base URI. Imported definitions and namespace bindings stay local to
 that compilation. Unknown locations and mismatched target namespaces raise
-`XQST0059`. Duplicate schema imports raise `XQST0058`. No implicit file or
-network resolver is installed.
+`XQST0059`. Duplicate schema imports raise `XQST0058`. For location hints, a host can
+install `StaticContext::set_schema_resolver`. Unavailable locations are
+skipped if another hint supplies the schema. Each source must match the
+target namespace. No implicit file or network resolver is installed.
 
 A [validate expression](https://www.w3.org/TR/xquery-31/#id-validate)
 returns a fresh, parentless copy. Schema defaults can add attributes and
@@ -122,10 +124,51 @@ The operand must be one element or document (`XQTY0030`). A document needs
 one element and may also have comments and processing instructions
 (`XQDY0061`). Invalid instances raise `XQDY0027`.
 
-The supported XSD subset still applies. Named restrictions support
-`instance of` tests. User-defined constructor functions and casts remain
-outside this subset. Ordinary XML constructors and update rebuilds do not
-preserve these annotations. Validate the resulting tree when needed.
+### Named simple types and function conversion
+
+A compiled simple type supplies a one-argument constructor, including a
+named function reference and dynamic lookup. These expressions use the
+same facets as instance validation. Given a restriction of `xs:int` named
+`t:Quantity` with minimum 1, the following query returns `true false 5`.
+
+```xquery
+import schema namespace t = "urn:shop";
+let $make := t:Quantity#1
+return ($make("007") instance of t:Quantity,
+        0 castable as t:Quantity,
+        (2 cast as t:Quantity) + t:Quantity(3))
+```
+
+A failed lexical or facet check raises `FORG0001`. Constructors accept the
+empty sequence. A list constructor returns its atomic members. A union
+constructor chooses a matching member. Pure atomic unions also work as
+sequence types in function signatures, `instance of` and `typeswitch`.
+Function conversion expands list-valued nodes before checking cardinality.
+Implicit conversion of untyped values to namespace-sensitive types raises
+`XPTY0117`.
+
+### Typed copies and built-in results
+
+`declare construction preserve` retains copied element and attribute types,
+list values and nilled state. Newly constructed elements have type
+`xs:anyType`. Use `declare construction strip` for untyped output. Copying a
+namespace-sensitive attribute separately or dropping the namespace bindings
+needed by typed content raises `XQTY0086`. Substitution members participate in
+global element references and `schema-element()` tests.
+
+`deep-equal()` compares simple content and attributes by typed value. It
+distinguishes empty, mixed, simple and element-only content. Validated copies
+apply defaults and omit ignorable whitespace in element-only content.
+`Annotations::materialized_document()` exposes these changes as a new
+document when needed. Validate that document again before binding its nodes.
+
+The [embedded schema](../src/schema/functions.xsd) covers XML results of
+`analyze-string()` and validated `json-to-xml()`. Import the XPath functions
+namespace without a location hint to use these declarations in XQuery.
+XPath hosts can call `SchemaRegistry::load_function_schema()`.
+
+The XSD subset above still applies. Update rebuilds and storage snapshots
+do not retain these annotations. Validate the resulting tree when needed.
 
 ## Verification and next steps
 

@@ -216,8 +216,9 @@ constrain the same item with an external declaration without a default.
 
 `ordered {}` and `unordered {}` accept enclosed expressions. The engine
 chooses stable document order wherever unordered mode permits a choice.
-Explicit FLWOR sort keys still apply. Construction modes `preserve` and
-`strip` currently produce untyped copies. Use `validate` to type a fresh copy.
+Explicit FLWOR sort keys still apply. Construction defaults to `preserve`, which
+retains annotations on copied nodes. Use `strip` to produce untyped copies.
+See [typed copies](xml-schema.md#typed-copies-and-built-in-results).
 
 ### Declared XQuery functions
 
@@ -570,8 +571,9 @@ raises `FOJS0001`. JSON numbers use binary64 rounding in `parse-json`,
 while `json-to-xml` retains number spellings such as `-0` and exponents.
 JSON serialization normalizes names and string values before escaping
 characters for the requested encoding. The `liberal` option accepts either
-boolean value. Both use strict JSON syntax. Schema validation remains
-unsupported.
+boolean value. Both use strict JSON syntax. With `validate: true()`, `json-to-xml` checks
+the generated tree against the embedded function schema and rejects
+duplicate keys by default.
 
 `xml-to-json()` reads a document or element in the XPath functions namespace
 directly from the node table. It preserves member order and returns an empty
@@ -747,7 +749,8 @@ Both entry points predeclare `xs` for `http://www.w3.org/2001/XMLSchema`.
 An alias bound to that URI works equally well. Constructors accept one
 expression, atomize its result and propagate the empty sequence. More than
 one input item raises `XPTY0004`. Use `Atomic::type_name()` for the
-dynamic type and `Atomic::string_value()` for its lexical representation.
+built-in type and `Atomic::string_value()` for its lexical representation.
+Use `instance of` to test [user-defined simple types](xml-schema.md#named-simple-types-and-function-conversion).
 
 - Numeric constructors include `xs:numeric`, float, double, decimal,
   integer and the signed, unsigned and sign-restricted integer types.

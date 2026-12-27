@@ -175,12 +175,16 @@ impl Params {
                         else {
                             return Err(TYPE);
                         };
-                        self.character(c, s, TYPE)?;
+                        self.character(
+                            c,
+                            s,
+                            (SEPM0016, "character map key must be a single character"),
+                        )?;
                     }
                     continue;
                 }
                 "cdata-section-elements" | "suppress-indentation" => {
-                    for v in seq {
+                    for v in collections::expand(seq).iter() {
                         let Item::Atomic(a) = v else { return Err(TYPE) };
                         let Atomic::QName(q) = a.primitive() else {
                             return Err(TYPE);
@@ -189,6 +193,7 @@ impl Params {
                     }
                     continue;
                 }
+                "standalone" if seq.is_empty() => continue,
                 k if boolean(k) || k == "standalone" => match seq.as_slice() {
                     [Item::Atomic(Atomic::UntypedAtomic(s))] => match s.trim() {
                         "true" | "1" => "yes".into(),

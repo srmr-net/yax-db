@@ -1,4 +1,4 @@
-//! Equality for XDM sequences and untyped trees.
+//! Equality for XDM sequences and trees.
 use super::*;
 use crate::{NodeKind, ValueKind};
 use std::collections::HashSet;
@@ -156,7 +156,7 @@ pub(super) fn deep_equal<'a>(
                 }
             }
             (Item::Atomic(x), Item::Atomic(y)) => equal(x, y, collation, tz)?,
-            (Item::Node(x), Item::Node(y)) => x == y || trees(x, y, collation),
+            (Item::Node(x), Item::Node(y)) => x == y || trees(x, y, collation, tz),
             _ => false,
         };
         if !same {
@@ -170,7 +170,27 @@ fn expanded(doc: &Document, p: usize) -> Option<(&str, &str)> {
     doc.name(p).map(|n| (n.uri, n.local))
 }
 
-fn attributes(a: &Document, x: usize, b: &Document, y: usize, collation: &Collation) -> bool {
+fn value_equal(a: &Node<'_>, b: &Node<'_>, c: &Collation, tz: i16) -> bool {
+    let values = |n: &Node<'_>| {
+        n.typed_values()
+            .map(<[Atomic]>::to_vec)
+            .unwrap_or_else(|| vec![Atomic::UntypedAtomic(n.string_value())])
+    };
+    let (a, b) = (values(a), values(b));
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| equal(x, y, c, tz).unwrap_or(false))
+}
+fn attributes(
+    lhs: &Node<'_>,
+    x: usize,
+    rhs: &Node<'_>,
+    y: usize,
+    collation: &Collation,
+    tz: i16,
+) -> bool {
+    let (a, b) = (lhs.document(), rhs.document());
     let left = a.table().attributes(x).unwrap();
     let right = b.table().attributes(y).unwrap();
     if left.len() != right.len() {
@@ -179,13 +199,11 @@ fn attributes(a: &Document, x: usize, b: &Document, y: usize, collation: &Collat
     if left.is_empty() {
         return true;
     }
-    let attrs: HashMap<_, _> = left
-        .map(|p| (expanded(a, p), a.value(p).unwrap()))
-        .collect();
+    let attrs: HashMap<_, _> = left.map(|p| (expanded(a, p), p)).collect();
     right.into_iter().all(|p| {
         attrs
             .get(&expanded(b, p))
-            .is_some_and(|v| collation.compare(v, b.value(p).unwrap()).is_eq())
+            .is_some_and(|&i| value_equal(&lhs.at(i), &rhs.at(p), collation, tz))
     })
 }
 
@@ -205,7 +223,7 @@ fn children(doc: &Document, p: usize) -> impl Iterator<Item = usize> + '_ {
     )
 }
 
-fn trees(left: &Node<'_>, right: &Node<'_>, collation: &Collation) -> bool {
+fn trees(left: &Node<'_>, right: &Node<'_>, collation: &Collation, tz: i16) -> bool {
     use NodeKind::{Document, Element, Value};
     use ValueKind::{Attribute, Comment, ProcessingInstruction, Text};
     let (a, b) = (left.document(), right.document());
@@ -218,14 +236,43 @@ fn trees(left: &Node<'_>, right: &Node<'_>, collation: &Collation) -> bool {
         match (a.table().records()[x].kind(), b.table().records()[y].kind()) {
             (Document, Document) => {}
             (Element(_), Element(_)) => {
-                if !attributes(a, x, b, y, collation) {
+                if !attributes(left, x, right, y, collation, tz) {
                     return false;
                 }
+                let l = left.at(x);
+                let r = right.at(y);
+                let content = |n: &Node<'_>| {
+                    n.types
+                        .as_ref()
+                        .map(|t| {
+                            (
+                                t.empty_content.contains(&n.pre()),
+                                t.unavailable.contains(&n.pre()),
+                                t.values.contains_key(&n.pre()),
+                                n.nilled(),
+                            )
+                        })
+                        .unwrap_or_default()
+                };
+                if content(&l) != content(&r) {
+                    return false;
+                }
+                if l.typed_values().is_some() {
+                    if !value_equal(&l, &r, collation, tz) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            (Value(Attribute(_)), Value(Attribute(_))) => {
+                if !value_equal(&left.at(x), &right.at(y), collation, tz) {
+                    return false;
+                }
+                continue;
             }
             (Value(ValueKind::Namespace(_)), Value(ValueKind::Namespace(_)))
             | (Value(Text), Value(Text))
             | (Value(Comment), Value(Comment))
-            | (Value(Attribute(_)), Value(Attribute(_)))
             | (Value(ProcessingInstruction(_)), Value(ProcessingInstruction(_))) => {
                 if !collation
                     .compare(&left.at(x).string_value(), &right.at(y).string_value())

@@ -30,6 +30,7 @@ pub(super) enum Occurrence {
 pub(super) enum ItemType {
     Any,
     Atomic(String),
+    Schema(String, Vec<String>, Arc<crate::schema::SchemaRegistry>),
     Node(Box<Test>),
     Function(Category),
     Typed(Arc<Signature>),
@@ -123,6 +124,22 @@ impl ItemType {
             (Map | MapOf(..) | Array | ArrayOf(_), Function(b)) => b.accepts(false),
             (MapOf(k, v), MapOf(l, w)) => subtype(k, l) && v.subtype_of(w),
             (ArrayOf(a), ArrayOf(b)) => a.subtype_of(b),
+            (Schema(_, members, registry), _) => members.iter().all(|key| {
+                let mut name = key.clone();
+                loop {
+                    if Atomic(name.clone()).subtype_of(target) {
+                        return true;
+                    }
+                    let Some(parent) = registry
+                        .by_key(&name)
+                        .and_then(|id| registry.definition(id)?.base)
+                    else {
+                        return false;
+                    };
+                    name = registry.annotation_key(parent);
+                }
+            }),
+            (Atomic(a), Schema(_, members, _)) => members.iter().any(|b| subtype(a, b)),
             (Atomic(a), Atomic(b)) => subtype(a, b),
             (Node(a), Node(b)) => node_subtype(a, b),
             (Typed(a), Typed(b)) => a.conforms_to(b),
@@ -194,7 +211,7 @@ impl SequenceType {
             (ItemType::Function(category), Item::Function(f)) => category.accepts(f.is_updating()),
             (ItemType::MapOf(k, v), Item::Function(f)) => f.as_map().is_some_and(|m| {
                 m.iter()
-                    .all(|(key, value)| subtype(key.type_name(), k) && v.matches(value))
+                    .all(|(key, value)| key.matches_type(k) && v.matches(value))
             }),
             (ItemType::ArrayOf(t), Item::Function(f)) => {
                 f.as_array().is_some_and(|a| a.iter().all(|v| t.matches(v)))
@@ -203,6 +220,9 @@ impl SequenceType {
             (ItemType::Array, Item::Function(f)) => f.as_array().is_some(),
             (ItemType::Typed(signature), Item::Function(f)) => f.matches(signature),
             (ItemType::Node(test), Item::Node(n)) => axes::matches_kind(n, n.pre(), test, false),
+            (ItemType::Schema(_, members, _), Item::Atomic(value)) => {
+                members.iter().any(|n| value.matches_type(n))
+            }
             (ItemType::Atomic(name), Item::Atomic(value)) => value.matches_type(name),
             _ => false,
         })
@@ -226,7 +246,7 @@ pub(super) fn cast<'a>(
     items: Sequence<'a>,
     target: &str,
     optional: bool,
-    ns: &HashMap<String, String>,
+    ns: &Bindings,
 ) -> Result<Sequence<'a>, ErrorCode> {
     // Array atomization can yield zero, one or many values. Inspect only
     // the prefix needed to establish singleton cardinality.
@@ -235,10 +255,11 @@ pub(super) fn cast<'a>(
         return if optional { Ok(vec![]) } else { Err(XPTY0004) };
     };
     let value = first.map_err(|e| e.code)?.atomize()?;
-    if expanded.next().is_some() {
+    if let Some(second) = expanded.next() {
+        second.map_err(|e| e.code)?.atomize()?;
         return Err(XPTY0004);
     }
-    schema::construct(target, value, ns)
+    ns.construct(target, value)
         .map(|values| values.into_iter().map(Item::Atomic).collect())
 }
 
@@ -246,7 +267,7 @@ impl Operator {
     pub(super) fn apply<'a>(
         &self,
         items: Sequence<'a>,
-        ns: &HashMap<String, String>,
+        ns: &Bindings,
     ) -> Result<Sequence<'a>, operators::Fault> {
         let boolean = |b| Ok(vec![Item::Atomic(Atomic::Boolean(b))]);
         match self {
@@ -275,7 +296,7 @@ impl Operator {
 pub(super) fn convert<'a>(
     mut values: Sequence<'a>,
     target: Option<&SequenceType>,
-    ns: &Arc<HashMap<String, String>>,
+    ns: &Arc<Bindings>,
 ) -> Result<Sequence<'a>, ErrorCode> {
     let Some(target) = target else {
         return Ok(values);
@@ -288,16 +309,32 @@ pub(super) fn convert<'a>(
             *f = f.coerce(signature, ns)?;
         }
     }
-    if let SequenceType::Items(ItemType::Atomic(name), _) = target {
+    if let SequenceType::Items(item @ (ItemType::Atomic(name) | ItemType::Schema(name, ..)), _) =
+        target
+    {
         if let std::borrow::Cow::Owned(flat) = functions::collections::expand(&values) {
             values = flat
         }
-        for item in &mut values {
-            let value = item.atomize()?;
+        if values.iter().any(|v| !matches!(v, Item::Atomic(_))) {
+            let mut atoms = Vec::with_capacity(values.len());
+            for v in values {
+                atoms.extend(v.atomized_values()?.into_iter().map(Item::Atomic));
+            }
+            values = atoms;
+        }
+        for slot in &mut values {
+            let value = slot.atomize()?;
             let actual = value.type_name();
-            if value.matches_type(name) {
-                *item = Item::Atomic(value);
+            if value.matches_type(name)
+                || matches!(item,ItemType::Schema(_,members,_) if members.iter().any(|m|value.matches_type(m)))
+            {
                 continue;
+            }
+            if actual == "untypedAtomic"
+                && let ItemType::Schema(_, members, registry) = item
+                && members.iter().any(|n| registry.namespace_sensitive(n))
+            {
+                return Err(XPTY0117);
             }
             let cast_to = match (actual, name.as_str()) {
                 ("untypedAtomic", "QName" | "NOTATION") => return Err(XPTY0117),
@@ -308,11 +345,11 @@ pub(super) fn convert<'a>(
                 (_, n @ ("float" | "double")) if subtype(actual, "decimal") => n,
                 _ => return Err(XPTY0004),
             };
-            let mut converted = schema::construct(cast_to, value, ns)?;
+            let mut converted = ns.construct(cast_to, value)?;
             if converted.len() != 1 {
                 return Err(XPTY0004);
             }
-            *item = Item::Atomic(converted.remove(0));
+            *slot = Item::Atomic(converted.remove(0));
         }
     }
     if target.matches(&values) {

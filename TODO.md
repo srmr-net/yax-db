@@ -70,7 +70,8 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Implement XQuery `import schema` and `validate` with explicit schema resolution.
 - [x] Support schema-dependent QT environments for the implemented XSD subset.
 - [ ] Implement update type propagation for validated sources.
-- [ ] Preserve types during schema-aware construction and support user-defined casts and constructors.
+- [x] Preserve types during schema-aware construction and support user-defined casts and constructors.
+- [ ] Expand XSD coverage for model groups, complex restrictions, wildcards and identity constraints.
 - [ ] Add isolated workers and per-case timeouts to the QT runner.
 
 ### Native XPath

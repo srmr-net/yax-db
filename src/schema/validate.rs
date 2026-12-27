@@ -30,6 +30,7 @@ fn children(doc: &Document, pre: usize) -> impl Iterator<Item = usize> + '_ {
 // One cursor per element. XSD requires deterministic particle attribution.
 // A failed optional branch rolls back both its cursor and its declarations.
 struct Model<'a> {
+    registry: &'a SchemaRegistry,
     input: Vec<(usize, QName)>,
     matched: Vec<&'a Declaration>,
 }
@@ -60,16 +61,18 @@ impl<'a> Model<'a> {
     fn term(&mut self, t: &'a Term) -> bool {
         match t {
             Term::Element(d) => {
-                if self
-                    .input
-                    .get(self.matched.len())
-                    .is_some_and(|(_, q)| *q == d.name)
-                {
+                let Some((_, q)) = self.input.get(self.matched.len()) else {
+                    return false;
+                };
+                if *q == d.name {
                     self.matched.push(d);
-                    true
-                } else {
-                    false
+                    return true;
                 }
+                if d.reference && self.registry.substitutes(q, &d.name) {
+                    self.matched.push(&self.registry.elements[q]);
+                    return true;
+                }
+                false
             }
             Term::Sequence(parts) => parts.iter().all(|p| self.particle(p)),
             Term::Choice(parts) => {
@@ -158,6 +161,7 @@ impl SchemaRegistry {
             .ok_or_else(|| error(0, "missing root element"))?;
         let q = expanded(doc, root);
         let fallback = Declaration {
+            reference: false,
             name: q.clone(),
             type_id: explicit.unwrap_or(self.names[&name(XSD, "anyType")]),
             required: false,
@@ -299,6 +303,7 @@ impl SchemaRegistry {
             }
             let mut text = String::new();
             let mut model = Model {
+                registry: self,
                 input: Vec::new(),
                 matched: Vec::new(),
             };
@@ -345,6 +350,9 @@ impl SchemaRegistry {
                 data.values.insert(pre, value.items);
             } else {
                 if !chain.iter().any(|t| t.mixed) {
+                    if chain.iter().all(|t| t.content.as_ref().is_none_or(|p|p.max==Some(0)||matches!(&p.term,Term::Sequence(parts)|Term::All(parts) if parts.is_empty()))) {
+                        data.empty_content.insert(pre);
+                    }
                     data.unavailable.insert(pre);
                 }
                 if !chain.iter().any(|t| t.mixed)
@@ -371,8 +379,9 @@ impl SchemaRegistry {
             }
         }
         identities.finish()?;
+        let mut ancestry = HashMap::new();
         for (&pre, &id) in &result.types {
-            data.ancestry.entry(id).or_insert_with(|| {
+            let names = ancestry.entry(id).or_insert_with(|| {
                 let mut names = vec![];
                 let mut current = Some(id);
                 while let Some(i) = current {
@@ -380,9 +389,9 @@ impl SchemaRegistry {
                     names.push(self.annotation_key(i));
                     current = def.base;
                 }
-                names
+                std::sync::Arc::<[String]>::from(names)
             });
-            data.types.insert(pre, id);
+            data.types.insert(pre, names.clone());
         }
         result.validated = Some(data.into());
         Ok(result)

@@ -8,7 +8,7 @@ pub(in crate::query) fn invoke<'a>(
     mut args: Vec<Sequence<'a>>,
     ctx: &DynamicContext<'a>,
     collation: &Collation,
-    namespaces: &Arc<HashMap<String, String>>,
+    namespaces: &Arc<Bindings>,
     formats: &Arc<DecimalFormats>,
     (source, offset): (&str, usize),
 ) -> StdResult<Sequence<'a>, Error> {
@@ -73,6 +73,7 @@ pub(in crate::query) fn invoke<'a>(
                 return Ok(vec![]);
             }
             if signatures::available(&q, n) != Some(true)
+                && !(n == 1 && namespaces.schemas.constructor(&q))
                 && !ctx
                     .module
                     .as_ref()

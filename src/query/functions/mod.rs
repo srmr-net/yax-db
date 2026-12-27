@@ -108,7 +108,17 @@ fn call<'a>(
                 | "path"
         )
     {
-        args.push(vec![focus()?.0.clone()]);
+        let item = &focus()?.0;
+        args.push(vec![
+            if matches!(name, "string-length" | "normalize-space") {
+                if matches!(item, Item::Function(_)) {
+                    return Err((FOTY0014, "function has no string value"));
+                }
+                Item::Atomic(String(item.string_value()))
+            } else {
+                item.clone()
+            },
+        ]);
     }
     let mut input = if args.is_empty() {
         vec![]

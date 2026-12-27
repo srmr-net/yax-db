@@ -126,6 +126,7 @@ pub(super) enum Test {
     Pi(Option<String>),
     Document(Option<Box<Test>>),
     Element(Option<QName>, Option<String>, bool),
+    Alternatives(Vec<Test>),
     Attribute(Option<QName>, Option<String>),
     Name(QName),
     Wildcard {
@@ -242,6 +243,7 @@ pub(super) struct PendingFunction {
 
 #[derive(Debug, Default)]
 pub(super) struct Declarations {
+    pub strip_types: bool,
     pub updating: bool,
     pub has_updating_functions: bool,
     pub imports: Vec<modules::Import>,
@@ -364,6 +366,7 @@ pub(super) fn parse(
     }
     let mut seen_function_namespace = false;
     let mut seen_base = false;
+    let mut missing_schema = None;
     let mut imported_schemas = std::collections::HashSet::new();
     let mut seen_empty = false;
     let mut seen_copy = false;
@@ -395,7 +398,13 @@ pub(super) fn parse(
     {
         if p.take("import") {
             if p.take("schema") {
-                p.schema_import(&mut compiled, &mut declared, &mut imported_schemas)?;
+                if let Err(e) = p.schema_import(&mut compiled, &mut declared, &mut imported_schemas)
+                {
+                    if e.code != XQST0059 {
+                        return Err(e);
+                    }
+                    missing_schema.get_or_insert(e);
+                }
                 continue;
             }
             let offset = p.tokens[p.pos - 1].start;
@@ -442,7 +451,7 @@ pub(super) fn parse(
             p.expect(";")?;
             continue;
         }
-        // All stored nodes are untyped. Stable document order is also a
+        // Stable document order is also a
         // permitted implementation of unordered mode.
         if p.next_is("construction") || p.next_is("ordering") {
             let ordering = p.next_is("ordering");
@@ -458,6 +467,9 @@ pub(super) fn parse(
             p.pos += 2;
             if !modes.contains(&p.peek()) {
                 return Err(p.coded(XPST0003, "invalid mode declaration"));
+            }
+            if !ordering {
+                declarations.strip_types = p.peek() == "strip";
             }
             p.pos += 1;
             p.expect(";")?;
@@ -653,6 +665,9 @@ pub(super) fn parse(
     }
     let mut bindings = Vec::new();
     if language == Language::XQuery {
+        if let Some(e) = missing_schema.take() {
+            return Err(e);
+        }
         p.context = &compiled;
 
         while p.peek() == "declare"
@@ -765,10 +780,11 @@ pub(super) fn parse(
                         .insert((name.clone(), definition.params.len()));
                 }
                 p.expect(";")?;
-                if declarations
-                    .functions
-                    .insert((name, definition.params.len()), definition)
-                    .is_some()
+                if definition.params.len() == 1 && p.context.schemas.constructor(&name)
+                    || declarations
+                        .functions
+                        .insert((name, definition.params.len()), definition)
+                        .is_some()
                 {
                     return Err(Error::new(
                         source,
@@ -1683,6 +1699,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 "unknown function or arity",
             ));
         }
+        if arity == 1 && self.context.schemas.constructor(name) {
+            return Ok(());
+        }
         if self.language == Language::XQuery && (user_namespace(name) || put && direct) {
             self.pending.push(PendingFunction {
                 key: (name.clone(), arity),
@@ -2509,6 +2528,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
                 let arg = self.sequence()?;
                 self.expect("}")?;
+                if matches!(self.peek(), "/" | "//" | "[" | "?" | "(" | "!") {
+                    return Err(self.coded(
+                        XPST0003,
+                        "parenthesize validate before a path or postfix expression",
+                    ));
+                }
                 return Ok(Kind::Validate(mode, Box::new(arg)));
             }
             if s == "``[" {
@@ -2851,7 +2876,6 @@ impl<'a, 'c> Parser<'a, 'c> {
                 || schema::known(local) && !matches!(local, "NMTOKENS" | "IDREFS" | "ENTITIES")
         };
         if name.uri != XS
-            && usage != TypeUse::Cast
             && let Some(id) = self.context.schemas.type_id(&name.uri, local)
             && (usage == TypeUse::Annotation
                 || !self.context.schemas.definition(id).unwrap().complex)
@@ -2985,7 +3009,16 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         let item = if !self.next_is("(") {
-            ItemType::Atomic(self.schema_name(TypeUse::Item)?)
+            let key = self.schema_name(TypeUse::Item)?;
+            if let Some(id) = self.context.schemas.by_key(&key) {
+                let mut members = vec![];
+                if !self.context.schemas.atomic_members(id, &mut members) {
+                    return Err(self.coded(XPST0051, "expected an atomic or pure union type"));
+                }
+                ItemType::Schema(key, members, self.context.schemas.clone())
+            } else {
+                ItemType::Atomic(key)
+            }
         } else {
             match self.peek() {
                 "item" => {
@@ -3096,7 +3129,26 @@ impl<'a, 'c> Parser<'a, 'c> {
                     if attr {
                         Test::Attribute(Some(q), ty)
                     } else {
-                        Test::Element(Some(q), ty, d.nillable)
+                        let mut choices = vec![Test::Element(Some(q.clone()), ty, d.nillable)];
+                        for member in r.substitutions.keys().filter(|m| r.substitutes(m, &q)) {
+                            let dec = r.element(&member.uri, &member.local).unwrap();
+                            let mut members = vec![];
+                            if r.atomic_members(dec.type_id, &mut members) && members.len() > 1 {
+                                choices.extend(members.into_iter().map(|ty| {
+                                    Test::Element(Some(member.clone()), Some(ty), dec.nillable)
+                                }));
+                            }
+                            choices.push(Test::Element(
+                                Some(member.clone()),
+                                Some(r.annotation_key(dec.type_id)),
+                                dec.nillable,
+                            ));
+                        }
+                        if choices.len() == 1 {
+                            choices.pop().unwrap()
+                        } else {
+                            Test::Alternatives(choices)
+                        }
                     }
                 }
                 "document-node" => {

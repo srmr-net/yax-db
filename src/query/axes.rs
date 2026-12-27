@@ -28,6 +28,7 @@ pub(super) fn matches_kind(node: &Node<'_>, p: usize, test: &Test, attribute: bo
     };
     match test {
         Test::Any => true,
+        Test::Alternatives(choices) => choices.iter().any(|t| matches_kind(node, p, t, attribute)),
         Test::Namespace => matches!(kind, NodeKind::Value(ValueKind::Namespace(_))),
         Test::Element(name, annotation, nillable) => {
             matches!(kind, NodeKind::Element(_))

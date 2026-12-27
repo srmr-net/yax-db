@@ -224,7 +224,7 @@ pub(in crate::query) fn compare(
         ("duration" | YM | DT, "duration" | YM | DT) if equality || a == b && a != "duration" => {
             Ok(span(x)?.cmp(&span(y)?))
         }
-        _ if a == b && (equality || matches!(a, "date" | "time" | "dateTime")) => {
+        _ if a == b && (equality || op == "facet" || matches!(a, "date" | "time" | "dateTime")) => {
             Ok(Calendar::parse(x)?
                 .difference(&Calendar::parse(y)?, tz)?
                 .cmp(&Decimal::ZERO))

@@ -83,7 +83,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - **[Context and modes](query-engine.md#context-items-and-modes).** Main and
   library modules share a type-checked initial item. Globals used by its
   initializer retain node identity. Unordered mode keeps stable order.
-  Construction modes operate on untyped nodes.
+  Construction preserves typed subtrees by default. Use `strip` for untyped
+  copies. Schema imports expose constructors, casts and pure union tests.
 - **[String constructors and pragmas](query-engine.md#string-constructors-and-pragmas).**
   Interpolations reuse streamed XML simple content. Unknown pragmas run
   their fallback expression. Extension annotations are syntax-checked.
@@ -224,7 +225,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-30,317 of 31,549 QT3 cases and 30,423 of 33,108 QT4 cases. Indexed and
+30,495 of 31,549 QT3 cases and 30,604 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -234,37 +235,30 @@ review in the [runner guide](qt-conformance.md#xquery-31-checkpoint).
 
 ### Focused QT3 XQuery results
 
-Six focused QT3 XQuery 3.1 sets (`prod-DirAttributeList`, `prod-DirectConstructor`,
-`prod-DirElemConstructor`, `prod-DirElemContent` and its `.namespace` and
-`.whitespace` variants) had 592 passes, seven rejections, 42 skips and zero
-mismatches across 642 in-scope cases. One case, `Constr-cont-document-3`,
-hit the one-million-item materialization limit during type checking.
+The table groups the six direct constructor sets and the seven computed
+constructor sets. Counts exclude out-of-scope cases.
 
-The seven QT3 computed constructor sets (`prod-CompElemConstructor` and its
-`Attr`, `Doc`, `Text`, `Comment`, `PI` and `Namespace` counterparts) had
-401 passes, 17 rejections, 36 skips and zero mismatches across 454 in-scope
-cases. The namespace set alone had 34 passes, eight rejections and two skips.
+| QT3 set or group | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct constructors | 642 | 640 | 0 | 1 | 1 | 0 |
+| Computed constructors | 454 | 454 | 0 | 0 | 0 | 0 |
+| `prod-CopyNamespacesDecl` | 36 | 36 | 0 | 0 | 0 | 0 |
+| `prod-ModuleImport` | 112 | 109 | 0 | 3 | 0 | 0 |
+| `prod-FunctionDecl` | 155 | 155 | 0 | 0 | 0 | 0 |
+| `prod-FunctionCall` | 127 | 121 | 0 | 6 | 0 | 0 |
+| `prod-NamedFunctionRef` | 556 | 552 | 0 | 4 | 0 | 0 |
+| `prod-InlineFunctionExpr` | 36 | 36 | 0 | 0 | 0 | 0 |
+| `prod-SchemaImport` | 138 | 66 | 0 | 72 | 0 | 0 |
+| `prod-ValidateExpr` | 85 | 66 | 0 | 19 | 0 | 0 |
+| `prod-CastExpr.schema` | 130 | 77 | 0 | 53 | 0 | 0 |
+| `fn-json-to-xml` | 91 | 80 | 0 | 10 | 1 | 0 |
+| `fn-deep-equal` | 263 | 263 | 0 | 0 | 0 | 0 |
 
-All four modes passed both `nscons-031` through `nscons-034` and
-`Constr-cont-nsmode-1` through `Constr-cont-nsmode-4`. All 36 cases in
-`prod-CopyNamespacesDecl` and all 32 in `prod-EmptyOrderDecl` passed.
-
-The QT3 `prod-ModuleImport` set had **104 passes, eight skips and no
-mismatches** in 112 in-scope cases. Seven skips require schema support.
-The catalog references a missing `module-urisi1-lib.xq` fixture for
-`module-URIs-4`.
-
-All **155 in-scope `prod-FunctionDecl` cases passed**. The other function
-sets had no mismatches. `prod-FunctionCall` passed 94 of 127 in scope,
-`prod-NamedFunctionRef` passed 552 of 556 and `prod-InlineFunctionExpr`
-passed 36 of 36. The remaining cases were skipped.
-
-All 205 ordering and 135 window cases pass. Three mismatches remain
-across the eleven FLWOR sets. Counts exclude out-of-scope cases.
+All 205 ordering and 135 window cases pass. Counts exclude out-of-scope cases.
 
 | QT3 set | In scope | Passed | Mismatches | Skipped |
 | --- | ---: | ---: | ---: | ---: |
-| `prod-ForClause` | 189 | 188 | 1 | 0 |
+| `prod-ForClause` | 189 | 189 | 0 | 0 |
 | `prod-LetClause` | 88 | 88 | 0 | 0 |
 | `prod-PositionalVar` | 34 | 34 | 0 | 0 |
 | `prod-AllowingEmpty` | 19 | 19 | 0 | 0 |
@@ -273,9 +267,9 @@ across the eleven FLWOR sets. Counts exclude out-of-scope cases.
 | `prod-WhereClause` | 82 | 82 | 0 | 0 |
 | `prod-CountClause` | 13 | 13 | 0 | 0 |
 | `prod-WindowClause` | 135 | 135 | 0 | 0 |
-| `prod-FLWORExpr` | 21 | 16 | 2 | 3 |
+| `prod-FLWORExpr` | 21 | 18 | 0 | 3 |
 | `prod-FLWORExpr.static-typing` | 28 | 0 | 0 | 28 |
-| **Total** | 850 | 816 | 3 | 31 |
+| **Total** | 850 | 819 | 0 | 31 |
 
 The QName permutation in `group-015` and the local function in `group-020` both pass.
 
@@ -286,8 +280,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,808 (97.01%) | 4 | 639 | 15 | 14 |
-| QT4 | 23,232 | 21,804 (93.85%) | 7 | 1,387 | 14 | 20 |
+| QT3 | 22,480 | 21,868 (97.28%) | 4 | 592 | 15 | 1 |
+| QT4 | 23,232 | 21,864 (94.11%) | 7 | 1,340 | 14 | 7 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -308,16 +302,18 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
-1. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
-2. Add isolated conformance workers and per-case timeouts.
-3. Review the two QT4 namespace expectations and the processing instruction
+1. Expand XSD support for model groups, restrictions and wildcards. Track
+   type propagation and revalidation separately for XQuery Update.
+2. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
+3. Add isolated conformance workers and per-case timeouts.
+4. Review the two QT4 namespace expectations and the processing instruction
    ambiguity in `Constr-pi-content-9`.
-4. Investigate bounded replay storage and faster comparisons between large
+5. Investigate bounded replay storage and faster comparisons between large
    computed inputs. Retain the benchmark as a regression check.
 
 ## Resume development
 
-The latest serial workspace run passed **328 tests with two ignored**.
+The latest serial and parallel workspace runs each passed **450 tests with eight ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

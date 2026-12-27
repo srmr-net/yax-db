@@ -144,6 +144,7 @@ pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) ->
                     value,
                     "schemaImport"
                         | "schemaValidation"
+                        | "typedData"
                         | "serialization"
                         | "simple-uca-fallback"
                         | "advanced-uca-fallback"

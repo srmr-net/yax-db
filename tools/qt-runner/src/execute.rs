@@ -173,6 +173,7 @@ impl Set<'_> {
             let xml = document_text(uri).map_err(|_| FODC0002)?;
             Document::from_xml(&xml).map_err(|_| FODC0002)
         });
+        sc.set_schema_resolver(local_text.clone());
         ctx.set_text_resolver(local_text.clone());
         ctx.set_xml_entity_resolver(local_text);
         let mut context_select = None;
@@ -213,6 +214,14 @@ impl Set<'_> {
                 for schema in env.named("schema") {
                     if !matches!(schema.get("xsd-version"), "" | "1.0") {
                         return Err(skip("unsupported XSD version"));
+                    }
+                    if schema.attr("file").is_none()
+                        && schema.get("uri") == "http://www.w3.org/2005/xpath-functions"
+                    {
+                        registry
+                            .load_function_schema()
+                            .map_err(|e| skip(e.to_string()))?;
+                        continue;
                     }
                     let file = schema
                         .attr("file")
@@ -330,6 +339,21 @@ impl Set<'_> {
         if let Some(uri) = base {
             sc.set_base_uri(uri)
                 .map_err(|_| skip("invalid static base URI"))?
+        }
+        for (_, _, doc, mode) in &mut docs {
+            let registry = sc.schema_registry();
+            let checked = match *mode {
+                "strict" => registry.validate(doc),
+                "lax" => registry.validate_lax(doc),
+                _ => continue,
+            }
+            .map_err(|e| skip(format!("{mode} source validation: {e}")))?;
+            if let Some(updated) = checked
+                .materialized_document()
+                .map_err(|_| skip("cannot materialize validated source"))?
+            {
+                *doc = updated;
+            }
         }
         let implicit_focus = mutable.len() == 1
             && context_select.is_none()

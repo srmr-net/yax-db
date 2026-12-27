@@ -130,6 +130,7 @@ pub(super) fn compile(
         }
         work.extend(e.children());
     }
+    let mut members = vec![];
     for e in root.children() {
         match e.kind()? {
             "complexType" | "simpleType" => (),
@@ -148,6 +149,13 @@ pub(super) fn compile(
             "element" | "attribute" => {
                 let attr = e.kind()? == "attribute";
                 let d = c.declaration(e, true, attr)?;
+                if !attr && let Some(head) = e.attr("substitutionGroup") {
+                    members.push((
+                        d.name.clone(),
+                        e.qname(head)?,
+                        e.attr("type").is_none() && e.children().next().is_none(),
+                    ));
+                }
                 let globals = if attr {
                     &mut c.registry.attributes
                 } else {
@@ -158,6 +166,33 @@ pub(super) fn compile(
                 }
             }
             other => return Err(Unsupported(other.into())),
+        }
+    }
+    for (member, head, _) in &members {
+        if !c.registry.elements.contains_key(head) {
+            return Err(Invalid("unknown substitution head".into()));
+        }
+        c.registry
+            .substitutions
+            .insert(member.clone(), head.clone());
+    }
+    for (member, head, inherit) in &members {
+        let mut q = head;
+        let mut inherited = c.registry.elements[q].type_id;
+        for _ in 0..=members.len() {
+            if q == member {
+                return Err(Invalid("cyclic substitution group".into()));
+            }
+            let Some(parent) = c.registry.substitutions.get(q) else {
+                break;
+            };
+            if inherited == c.registry.names[&name(XSD, "anyType")] {
+                inherited = c.registry.elements[parent].type_id
+            }
+            q = parent;
+        }
+        if *inherit {
+            c.registry.elements.get_mut(member).unwrap().type_id = inherited
         }
     }
     for (e, id) in types {
@@ -187,6 +222,14 @@ pub(super) fn compile(
                     .chain(&t.union_members)
                     .map(|&dep| (dep, false)),
             );
+        }
+    }
+    for (member, head, _) in members {
+        if !c.registry.derives_from(
+            c.registry.elements[&member].type_id,
+            c.registry.elements[&head].type_id,
+        ) {
+            return Err(Invalid("incompatible substitution member".into()));
         }
     }
     Ok(())
@@ -244,6 +287,7 @@ impl Compiler<'_> {
                 .ok_or_else(|| Invalid(format!("unknown declaration {q:?}")))?
                 .clone();
             d.required = required;
+            d.reference = true;
             if attr && (e.attr("fixed").is_some() || e.attr("default").is_some()) {
                 if d.fixed.is_some() && e.attr("fixed") != d.fixed.as_deref() {
                     return Err(Invalid("conflicting fixed attribute".into()));
@@ -278,6 +322,7 @@ impl Compiler<'_> {
             return Err(Invalid("conflicting value constraints".into()));
         }
         Ok(Declaration {
+            reference: false,
             name: self.declared_name(e, global, attr)?,
             type_id,
             required,

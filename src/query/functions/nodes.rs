@@ -258,7 +258,16 @@ pub(super) fn call<'a>(
                 .into_iter()
                 .map(|(p, u)| (p.to_owned(), u.to_owned()))
                 .collect();
-            return types::cast(input, "QName", false, &ns).map_err(|c| {
+            return types::cast(
+                input,
+                "QName",
+                false,
+                &Bindings {
+                    prefixes: ns,
+                    ..Default::default()
+                },
+            )
+            .map_err(|c| {
                 (
                     if c == FONS0004 { FONS0004 } else { FOCA0002 },
                     "invalid QName",
@@ -306,6 +315,9 @@ pub(super) fn call<'a>(
             if let Some(types) = &n.types {
                 for (&pre, values) in &types.values {
                     let target = if name == "idref" { "IDREF" } else { "ID" };
+                    if name != "idref" && values.len() != 1 {
+                        continue;
+                    }
                     if !values
                         .iter()
                         .any(|v| v.type_name() == target && ids.contains(&v.string_value()))

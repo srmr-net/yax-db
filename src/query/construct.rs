@@ -2,9 +2,51 @@
 //! the string value of an enclosed expression as XML markup.
 use super::*;
 mod transform;
+use crate::schema::Validated;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 use parser::direct::{Constructor, Part, declaration, resolve};
 use std::collections::HashSet;
+
+impl Validated {
+    // Construction copies a complete subtree in preorder, without inserting defaults.
+    fn copy_range(&mut self, from: &Self, root: usize, dest: usize, count: usize) {
+        for i in 0..count {
+            let src = root + i;
+            let target = dest + i;
+            if let Some(names) = from.types.get(&src) {
+                self.types.insert(target, names.clone());
+            }
+            if let Some(values) = from.values.get(&src) {
+                self.values.insert(target, values.clone());
+            }
+            if from.unavailable.contains(&src) {
+                self.unavailable.insert(target);
+            }
+            if from.empty_content.contains(&src) {
+                self.empty_content.insert(target);
+            }
+            if from.nil.contains(&src) {
+                self.nil.insert(target);
+            }
+        }
+    }
+    fn constructed_element(&mut self, pre: usize, strip: bool) {
+        if !strip {
+            static ANY: std::sync::OnceLock<Arc<[String]>> = std::sync::OnceLock::new();
+            self.types.insert(
+                pre,
+                ANY.get_or_init(|| vec!["anyType".into()].into()).clone(),
+            );
+        }
+    }
+    fn attach<'a>(self, node: Node<'a>) -> Node<'a> {
+        if self.types.is_empty() {
+            node
+        } else {
+            node.with_types(self.into())
+        }
+    }
+}
 pub(super) use transform::{apply_batch, apply_updates, copy_root};
 
 impl Query {
@@ -15,8 +57,9 @@ impl Query {
         locals: &Locals<'_, 'a>,
     ) -> Result<Sequence<'a>, Error> {
         let mut builder = DocumentBuilder::fragment();
+        let mut annotations = Validated::default();
         stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-            self.emit(part, &ctx.capture(locals), &mut builder)
+            self.emit(part, &ctx.capture(locals), &mut builder, &mut annotations)
         })?;
         let doc = builder.finish().map_err(|_| {
             Error::new(
@@ -26,9 +69,9 @@ impl Query {
                 "cannot finish constructed tree",
             )
         })?;
-        Ok(vec![Item::Node(
+        Ok(vec![Item::Node(annotations.attach(
             Node::generated(doc, 1).with_base(ctx.base_uri.clone()),
-        )])
+        ))])
     }
 
     fn insert_content(
@@ -64,14 +107,16 @@ impl Query {
                             "attribute or namespace in document content",
                         ));
                     }
-                    content.copy(b, &n, self.copy_namespaces).map_err(|code| {
-                        Error::new(
-                            &self.source,
-                            expr.offset,
-                            code,
-                            "cannot insert node into constructor",
-                        )
-                    })?;
+                    content
+                        .copy_node(b, &n, self.copy_namespaces, !self.declarations.strip_types)
+                        .map_err(|code| {
+                            Error::new(
+                                &self.source,
+                                expr.offset,
+                                code,
+                                "cannot insert node into constructor",
+                            )
+                        })?;
                 }
                 Item::Function(_) => {
                     return Err(Error::new(
@@ -116,6 +161,7 @@ impl Query {
         part: &Constructor,
         ctx: &DynamicContext<'_>,
         b: &mut DocumentBuilder,
+        annotations: &mut Validated,
     ) -> Result<(), Error> {
         let Part::Element {
             offset,
@@ -140,10 +186,12 @@ impl Query {
         q.namespaces = namespaces.clone();
         let element = resolve(name, false, namespaces).unwrap();
         let pre = b.start_element(element).map_err(build)?;
+        annotations.constructed_element(pre, self.declarations.strip_types);
         if pre != 1 {
             b.inherit_declarations_only(pre);
         }
         let mut content = Content {
+            annotations: std::mem::take(annotations),
             owner: pre,
             ..Default::default()
         };
@@ -183,17 +231,21 @@ impl Query {
                 _ => {
                     content.flush(b).map_err(build)?;
                     content.has_child = true;
-                    stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || q.emit(part, ctx, b))?;
+                    stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                        q.emit(part, ctx, b, &mut content.annotations)
+                    })?;
                 }
             }
         }
         content.flush(b).map_err(build)?;
+        *annotations = content.annotations;
         b.end_element().map_err(build)
     }
 }
 
 #[derive(Default)]
 struct Content {
+    annotations: Validated,
     owner: usize,
     declared: HashSet<String>,
     text: String,
@@ -297,9 +349,29 @@ impl Content {
         n: &Node<'_>,
         mode: CopyNamespaces,
     ) -> Result<(), ErrorCode> {
+        self.copy_node(b, n, mode, false)
+    }
+    fn copy_node(
+        &mut self,
+        b: &mut DocumentBuilder,
+        n: &Node<'_>,
+        mode: CopyNamespaces,
+        preserve: bool,
+    ) -> Result<(), ErrorCode> {
         let d = n.document();
         let p = n.pre();
         let build = |_: BuildError| Unsupported;
+        if preserve
+            && let Some(t) = &n.types
+            && (matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))) || !mode.preserve)
+            && (p..p + d.table().records()[p].subtree_size() as usize).any(|i| {
+                t.values
+                    .get(&i)
+                    .is_some_and(|vs| vs.iter().any(|v| matches!(v.primitive(), Atomic::QName(_))))
+            })
+        {
+            return Err(XQTY0086);
+        }
         match n.kind() {
             NodeKind::Document => {
                 for child in
@@ -309,7 +381,7 @@ impl Content {
                     if d.table().records()[child].kind() == NodeKind::Value(ValueKind::Text) {
                         self.text.push_str(d.value(child).unwrap());
                     } else {
-                        self.copy(b, &n.at(child), mode)?;
+                        self.copy_node(b, &n.at(child), mode, preserve)?;
                     }
                 }
             }
@@ -317,13 +389,21 @@ impl Content {
                 self.namespace(b, d.name(p).map_or("", |q| q.local), d.value(p).unwrap())?;
             }
             NodeKind::Value(ValueKind::Attribute(_)) => {
-                self.attribute(b, d.name(p).unwrap(), d.value(p).unwrap())?;
+                let dest = self.attribute(b, d.name(p).unwrap(), d.value(p).unwrap())?;
+                if preserve && let Some(types) = &n.types {
+                    self.annotations.copy_range(types, p, dest, 1);
+                }
             }
             NodeKind::Value(ValueKind::Text) => self.text.push_str(&n.string_value()),
             _ => {
                 self.flush(b).map_err(build)?;
                 self.has_child = true;
+                let dest = b.next_pre();
                 copy_subtree(b, d, p, mode).map_err(build)?;
+                if preserve && let Some(types) = &n.types {
+                    self.annotations
+                        .copy_range(types, p, dest, b.next_pre() - dest);
+                }
             }
         }
         Ok(())
@@ -425,6 +505,15 @@ pub(super) fn copy_with_defaults(
                 match kind {
                     ValueKind::Namespace(_) => return Err(BuildError::InvalidName),
                     ValueKind::Attribute(_) => b.attribute(d.name(i).unwrap(), text)?,
+                    ValueKind::Text
+                        if defaults.is_some_and(|v| {
+                            d.table()
+                                .parent(i)
+                                .is_some_and(|p| v.unavailable.contains(&p))
+                        }) =>
+                    {
+                        b.next_pre()
+                    }
                     ValueKind::Text => b.text(text)?,
                     ValueKind::Comment => b.comment(text)?,
                     ValueKind::ProcessingInstruction(_) => {
@@ -581,6 +670,9 @@ impl Query {
                 } else {
                     let pre = b.start_element(name).map_err(build)?;
                     content.owner = pre;
+                    content
+                        .annotations
+                        .constructed_element(pre, self.declarations.strip_types);
                     content.prefixes.insert(prefix, q.uri);
                     self.insert_content(body, ctx, &mut b, &mut content, false)?;
                     content.flush(&mut b).map_err(build)?;
@@ -657,8 +749,8 @@ impl Query {
                 .map_err(build)?
             }
         };
-        Ok(vec![Item::Node(
+        Ok(vec![Item::Node(content.annotations.attach(
             Node::generated(b.finish().map_err(build)?, pre).with_base(ctx.base_uri.clone()),
-        )])
+        ))])
     }
 }

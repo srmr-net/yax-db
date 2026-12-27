@@ -144,9 +144,11 @@ impl<'a> Node<'a> {
     }
     pub(super) fn matches_annotation(&self, pre: usize, ty: &str, attr: bool) -> bool {
         if let Some(t) = &self.types
-            && let Some(id) = t.types.get(&pre)
+            && let Some(names) = t.types.get(&pre)
         {
-            return t.ancestry[id].iter().any(|s| s == ty);
+            return names.iter().any(|s| {
+                s == ty || ty == "numeric" && matches!(s.as_str(), "decimal" | "float" | "double")
+            });
         }
         if attr {
             matches!(

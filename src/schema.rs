@@ -35,6 +35,7 @@ pub struct TypeId(usize);
 
 #[derive(Debug, Clone)]
 pub struct Declaration {
+    pub(crate) reference: bool,
     pub name: QName,
     pub type_id: TypeId,
     pub required: bool,
@@ -88,6 +89,7 @@ pub struct SchemaRegistry {
     types: Vec<TypeDefinition>,
     names: HashMap<QName, TypeId>,
     elements: HashMap<QName, Declaration>,
+    pub(crate) substitutions: HashMap<QName, QName>,
     attributes: HashMap<QName, Declaration>,
 }
 
@@ -99,6 +101,7 @@ impl Default for SchemaRegistry {
             types: vec![],
             names: HashMap::new(),
             elements: HashMap::new(),
+            substitutions: HashMap::new(),
             attributes: HashMap::new(),
         };
         let builtins = "anyType anySimpleType anyAtomicType untypedAtomic string boolean decimal float double duration dateTime time date gYearMonth gYear gMonthDay gDay gMonth hexBinary base64Binary anyURI QName NOTATION normalizedString token language Name NCName ID IDREF ENTITY NMTOKEN NMTOKENS IDREFS ENTITIES integer nonPositiveInteger negativeInteger long int short byte nonNegativeInteger unsignedLong unsignedInt unsignedShort unsignedByte positiveInteger dateTimeStamp dayTimeDuration yearMonthDuration";
@@ -246,7 +249,7 @@ impl SchemaRegistry {
 #[derive(Debug)]
 pub struct Annotations<'a> {
     registry: &'a SchemaRegistry,
-    doc: &'a Document,
+    pub(crate) doc: &'a Document,
     types: HashMap<usize, TypeId>,
     pub(crate) validated: Option<std::sync::Arc<Validated>>,
 }
@@ -273,9 +276,9 @@ pub(crate) struct Validated {
     pub values: HashMap<usize, Vec<crate::query::Atomic>>,
     pub defaults: HashMap<usize, Defaults>,
     pub nil: std::collections::HashSet<usize>,
+    pub empty_content: std::collections::HashSet<usize>,
     pub unavailable: std::collections::HashSet<usize>,
-    pub types: HashMap<usize, TypeId>,
-    pub ancestry: HashMap<TypeId, Vec<String>>,
+    pub types: HashMap<usize, std::sync::Arc<[String]>>,
 }
 pub(crate) fn type_key(q: &QName) -> String {
     if q.uri == XSD {
@@ -305,4 +308,32 @@ impl SchemaRegistry {
 pub(crate) struct Defaults {
     pub attributes: Vec<(QName, String)>,
     pub text: Option<String>,
+}
+
+impl SchemaRegistry {
+    /// Install the local schema for XML results of XPath functions.
+    pub fn load_function_schema(&mut self) -> Result<(), SchemaError> {
+        self.load_xsd(include_str!("schema/functions.xsd"))
+    }
+    pub(crate) fn functions() -> &'static Self {
+        static REGISTRY: std::sync::OnceLock<SchemaRegistry> = std::sync::OnceLock::new();
+        REGISTRY.get_or_init(|| {
+            let mut r = Self::default();
+            r.load_function_schema().expect("embedded function schema");
+            r
+        })
+    }
+}
+
+impl SchemaRegistry {
+    pub(crate) fn substitutes(&self, member: &QName, head: &QName) -> bool {
+        let mut next = self.substitutions.get(member);
+        while let Some(q) = next {
+            if q == head {
+                return true;
+            }
+            next = self.substitutions.get(q)
+        }
+        false
+    }
 }

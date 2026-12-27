@@ -118,6 +118,7 @@ impl StaticContext {
                     // Share host resources, keeping prolog declarations module-local.
                     let mut sc = StaticContext {
                         schema_sources: self.schema_sources.clone(),
+                        schema_resolver: self.schema_resolver.clone(),
                         schemas: self.schemas.clone(),
                         ..StaticContext::default()
                     };

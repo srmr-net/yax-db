@@ -10,28 +10,35 @@ impl StaticContext {
         if self.schemas.targets.contains(uri) || uri == XS {
             return Ok(());
         }
+        if uri == FN && hints.is_empty() {
+            return Arc::make_mut(&mut self.schemas)
+                .load_function_schema()
+                .map_err(|e| e.to_string());
+        }
         let mut sources = vec![];
         if hints.is_empty() {
             sources.extend(
                 self.schema_sources
                     .values()
                     .filter(|(ns, _)| ns == uri)
-                    .map(|(_, xml)| xml),
+                    .map(|(_, xml)| xml.clone()),
             );
         } else {
             for hint in hints {
                 let location = functions::resolve_uri(hint, self.base_uri.as_deref())
                     .map_err(|_| "invalid schema location or missing base URI")?;
-                let (target, xml) = self
-                    .schema_sources
-                    .get(&location)
-                    .ok_or_else(|| format!("unregistered schema {location}"))?;
-                if target != uri {
-                    return Err(format!(
-                        "schema at {location} declares a different target namespace"
-                    ));
+                let source = if let Some((_, source)) = self.schema_sources.get(&location) {
+                    source.clone()
+                } else if let Some(resolve) = &self.schema_resolver
+                    && let Ok(xml) = resolve(&location)
+                {
+                    Arc::from(xml)
+                } else {
+                    continue;
+                };
+                if !sources.contains(&source) {
+                    sources.push(source)
                 }
-                sources.push(xml);
             }
         }
         if sources.is_empty() {
@@ -39,7 +46,9 @@ impl StaticContext {
         }
         let registry = Arc::make_mut(&mut self.schemas);
         for xml in sources {
-            registry.load_xsd(xml).map_err(|e| e.to_string())?;
+            registry
+                .load_xsd_for_namespace(&xml, uri)
+                .map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -110,7 +119,7 @@ impl Mode {
                 .map_err(|e| (XQDY0027, e.to_string()))
         };
         let types = validate(doc)?;
-        if !types.defaults.is_empty() {
+        if !types.defaults.is_empty() || !types.unavailable.is_empty() {
             let mut b = crate::DocumentBuilder::fragment();
             let fail = |_| (XQDY0027, "cannot apply schema defaults".into());
             construct::copy_with_defaults(&mut b, doc, 0, CopyNamespaces::default(), Some(&types))
@@ -122,5 +131,190 @@ impl Mode {
                 .with_types(types));
         }
         Ok(node.with_types(types))
+    }
+}
+
+impl SchemaRegistry {
+    pub(super) fn by_key(&self, key: &str) -> Option<TypeId> {
+        let (uri, local) = key.strip_prefix("Q{")?.split_once('}')?;
+        self.type_id(uri, local)
+    }
+    pub(super) fn constructor(&self, q: &QName) -> bool {
+        q.uri != XS
+            && self
+                .type_id(&q.uri, &q.local)
+                .is_some_and(|id| !self.definition(id).unwrap().complex)
+    }
+    fn base_kind(&self, mut id: TypeId) -> TypeId {
+        loop {
+            let d = self.definition(id).unwrap();
+            if d.name.as_ref().is_some_and(|q| q.uri == XS)
+                || d.list_item.is_some()
+                || !d.union_members.is_empty()
+            {
+                return id;
+            }
+            let Some(base) = d.base else { return id };
+            id = base;
+        }
+    }
+    pub(super) fn atomic_members(&self, id: TypeId, out: &mut Vec<String>) -> bool {
+        let mut pending = vec![id];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(member) = pending.pop() {
+            if !seen.insert(member) {
+                continue;
+            }
+            let base = self.base_kind(member);
+            let d = self.definition(base).unwrap();
+            if d.list_item.is_some() {
+                return false;
+            }
+            if d.union_members.is_empty() {
+                out.push(self.annotation_key(member))
+            } else if base != member {
+                return false;
+            } else {
+                pending.extend(d.union_members.iter().rev())
+            }
+        }
+        true
+    }
+    pub(super) fn namespace_sensitive(&self, key: &str) -> bool {
+        if let Some(id) = self.by_key(key) {
+            matches!(
+                self.annotation_key(self.base_kind(id)).as_str(),
+                "QName" | "NOTATION"
+            )
+        } else {
+            matches!(key, "QName" | "NOTATION")
+        }
+    }
+    pub(super) fn constructor_signature(self: &Arc<Self>, q: &QName) -> types::Signature {
+        use types::{ItemType, Occurrence::*, SequenceType};
+        let id = self.type_id(&q.uri, &q.local).unwrap();
+        let mut members = vec![];
+        let result = if self.atomic_members(id, &mut members) {
+            SequenceType::Items(
+                ItemType::Schema(crate::schema::type_key(q), members, self.clone()),
+                Optional,
+            )
+        } else {
+            SequenceType::Items(ItemType::Atomic("anyAtomicType".into()), Many)
+        };
+        types::Signature {
+            category: types::Category::Simple,
+            params: vec![SequenceType::Items(
+                ItemType::Atomic("anyAtomicType".into()),
+                Optional,
+            )],
+            result,
+        }
+    }
+}
+impl Bindings {
+    pub(super) fn construct(&self, key: &str, input: Atomic) -> Result<Vec<Atomic>, ErrorCode> {
+        let Some(id) = self.schemas.by_key(key) else {
+            return schema::construct(key, input, self);
+        };
+        self.cast_simple(id, input, 0)
+    }
+    fn cast_simple(
+        &self,
+        id: TypeId,
+        input: Atomic,
+        depth: usize,
+    ) -> Result<Vec<Atomic>, ErrorCode> {
+        if depth > 64 {
+            return Err(FORG0001);
+        }
+        let reg = &self.schemas;
+        if input.matches_type(&reg.annotation_key(id)) {
+            return Ok(vec![input]);
+        }
+        let base = reg.base_kind(id);
+        let d = reg.definition(base).unwrap();
+        let parse = |s: &str| reg.simple_values(id, s, self).map_err(|_| FORG0001);
+        if matches!(
+            input.primitive(),
+            Atomic::String(_) | Atomic::UntypedAtomic(_)
+        ) && input.type_name() != "anyURI"
+        {
+            return parse(&input.string_value());
+        }
+        if d.list_item.is_some() {
+            return Err(XPTY0004);
+        }
+        if !d.union_members.is_empty() {
+            for &m in &d.union_members {
+                if input.matches_type(&reg.annotation_key(m)) && id == base {
+                    return Ok(vec![input]);
+                }
+            }
+            for &m in &d.union_members {
+                if let Ok(values) = self.cast_simple(m, input.clone(), depth + 1) {
+                    if base == id {
+                        return Ok(values);
+                    }
+                    if let [value] = values.as_slice() {
+                        return parse(&value.string_value());
+                    }
+                }
+            }
+            return Err(FORG0001);
+        }
+        let kind = reg.annotation_key(base);
+        let converted = schema::construct(&kind, input, self)?;
+        if base == id {
+            return Ok(converted);
+        }
+        let [value] = converted.as_slice() else {
+            return Err(XPTY0004);
+        };
+        let mut lexical = value.string_value();
+        match (kind.as_str(), value.primitive()) {
+            ("decimal", _) if !lexical.contains('.') => lexical.push_str(".0"),
+            ("float" | "double", Atomic::Double(n)) if n.is_finite() => {
+                let repr = format!("{n:E}");
+                let (mantissa, exp) = repr.split_once('E').unwrap();
+                lexical = format!(
+                    "{mantissa}{}E{exp}",
+                    if mantissa.contains('.') { "" } else { ".0" }
+                );
+            }
+            _ => (),
+        }
+        parse(&lexical)
+    }
+}
+
+pub(super) fn function_result(node: Node<'_>) -> Result<Node<'_>, operators::Fault> {
+    let types = SchemaRegistry::functions()
+        .validate(node.document())
+        .map_err(|_| (XQDY0027, "invalid function result"))?
+        .validated
+        .unwrap();
+    Ok(node.with_types(types))
+}
+
+impl crate::schema::Annotations<'_> {
+    /// Build a fresh instance only when schema defaults or ignorable
+    /// whitespace change the document. Validate the new PRE positions before use.
+    pub fn materialized_document(&self) -> Result<Option<Document>, crate::BuildError> {
+        let Some(types) = self.validated.as_deref() else {
+            return Ok(None);
+        };
+        let doc = self.doc;
+        if types.defaults.is_empty()
+            && !types.unavailable.iter().any(|&p| {
+                std::iter::successors(doc.table().first_child(p), |&i| doc.table().next_sibling(i))
+                    .any(|i| doc.table().records()[i].kind() == NodeKind::Value(ValueKind::Text))
+            })
+        {
+            return Ok(None);
+        }
+        let mut b = crate::DocumentBuilder::default();
+        construct::copy_with_defaults(&mut b, doc, 0, CopyNamespaces::default(), Some(types))?;
+        b.finish().map(Some)
     }
 }

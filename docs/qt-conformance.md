@@ -80,9 +80,14 @@ duplicate declaration and reports `XUST0026` for strict or lax mode.
 The runner loads local XSD 1.0 fixtures before binding sources, even when a
 source precedes its schema. Global environments resolve files relative to the
 catalog. Local and inline environments use the test set directory. A supplied
-schema URI must match the target namespace. The runner never fetches schemas
-from the network.
+schema URI must match the target namespace. The runner resolves explicit
+XQuery schema locations inside the canonical suite root and skips unavailable
+hints when another succeeds. It never fetches schemas from the network.
+The XPath functions namespace has an embedded schema for analyzed strings
+and validated JSON trees.
 
+The runner materializes schema defaults, strips ignorable whitespace in
+element-only content and validates the resulting document before binding.
 Strict validation requires a declared root. Lax validation checks known
 declarations and permits undeclared elements. Omitted validation and
 `validation="skip"` leave the source untyped. The focus, external variables,
@@ -101,12 +106,12 @@ limits coverage. Rebuilt update trees still lose type annotations.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,808 | 21,804 |
+| Passed | 21,868 | 21,864 |
 | Compilation rejected | 4 | 7 |
-| Unverified or skipped | 639 | 1,387 |
+| Unverified or skipped | 592 | 1,340 |
 | Unsupported during evaluation | 15 | 14 |
-| Explicit mismatches | 14 | 20 |
-| Passes / in scope | 97.01% | 93.85% |
+| Explicit mismatches | 1 | 7 |
+| Passes / in scope | 97.28% | 94.11% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -127,13 +132,13 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 30,317 (96.09%) | 57 | 1,079 | 22 | 74 |
-| QT4 | 33,108 | 30,423 (91.89%) | 58 | 2,524 | 21 | 82 |
+| QT3 | 31,549 | 30,495 (96.66%) | 0 | 1,031 | 22 | 1 |
+| QT4 | 33,108 | 30,604 (92.44%) | 0 | 2,474 | 21 | 9 |
 
-Schema-aware environments added 592 QT3 and 601 QT4 XQuery passes,
-173 QT3 and 172 QT4 XPath passes. No previous passes were lost.
-Newly exercised cases expose gaps in schema imports, user-defined casts,
-function argument conversion and typed node comparisons.
+Schema-aware query changes added 178 QT3 and 181 QT4 XQuery passes
+and 60 XPath passes per catalog. These include user-defined constructors,
+union tests, typed function conversion, validated JSON, schema imports and
+type preservation during construction. No previous passes were lost.
 
 ### Earlier milestones
 
@@ -380,8 +385,8 @@ the suite revision, language, ordered case digest and per-case outcomes.
 
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
-| QT3 | [21,808 passes](../tests/baselines/xpath-31.json) | [30,317 passes](../tests/baselines/xquery-31.json) |
-| QT4 | [21,804 passes](../tests/baselines/qt4-xpath-31.json) | [30,423 passes](../tests/baselines/qt4-xquery-31.json) |
+| QT3 | [21,868 passes](../tests/baselines/xpath-31.json) | [30,495 passes](../tests/baselines/xquery-31.json) |
+| QT4 | [21,864 passes](../tests/baselines/qt4-xpath-31.json) | [30,604 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
 root after initializing both submodules. The larger stack accommodates

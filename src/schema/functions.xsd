@@ -1,0 +1,79 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="http://www.w3.org/2005/xpath-functions"
+    xmlns:f="http://www.w3.org/2005/xpath-functions" elementFormDefault="qualified">
+    <xs:element name="analyze-string-result" type="f:analyze-string-result-type"/>
+    <xs:element name="match" type="f:match-type"/>
+    <xs:element name="non-match" type="xs:string"/>
+    <xs:element name="group" type="f:group-type"/>
+    <xs:complexType name="analyze-string-result-type">
+        <xs:choice minOccurs="0" maxOccurs="unbounded">
+            <xs:element ref="f:match"/>
+            <xs:element ref="f:non-match"/>
+        </xs:choice>
+    </xs:complexType>
+    <xs:complexType name="match-type" mixed="true">
+        <xs:sequence><xs:element ref="f:group" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>
+    </xs:complexType>
+    <xs:complexType name="group-type" mixed="true">
+        <xs:sequence><xs:element ref="f:group" minOccurs="0" maxOccurs="unbounded"/></xs:sequence>
+        <xs:attribute name="nr" type="xs:positiveInteger" use="required"/>
+    </xs:complexType>
+    <xs:element name="string" type="f:stringType"/>
+    <xs:complexType name="stringType">
+        <xs:simpleContent><xs:extension base="xs:string">
+            <xs:attribute name="escaped" type="xs:boolean"/>
+            <xs:attribute name="key" type="xs:string"/>
+            <xs:attribute name="escaped-key" type="xs:boolean"/>
+        </xs:extension></xs:simpleContent>
+    </xs:complexType>
+    <xs:element name="number" type="f:numberType"/>
+    <xs:complexType name="numberType">
+        <xs:simpleContent><xs:extension base="xs:double">
+            <xs:attribute name="key" type="xs:string"/>
+            <xs:attribute name="escaped-key" type="xs:boolean"/>
+        </xs:extension></xs:simpleContent>
+    </xs:complexType>
+    <xs:element name="boolean" type="f:booleanType"/>
+    <xs:complexType name="booleanType">
+        <xs:simpleContent><xs:extension base="xs:boolean">
+            <xs:attribute name="key" type="xs:string"/>
+            <xs:attribute name="escaped-key" type="xs:boolean"/>
+        </xs:extension></xs:simpleContent>
+    </xs:complexType>
+    <xs:element name="null" type="f:nullType"/>
+    <xs:complexType name="nullType">
+        <xs:attribute name="key" type="xs:string"/>
+        <xs:attribute name="escaped-key" type="xs:boolean"/>
+    </xs:complexType>
+    <xs:element name="array" type="f:arrayType"/>
+    <xs:complexType name="arrayType">
+        <xs:choice minOccurs="0" maxOccurs="unbounded">
+            <xs:element ref="f:string"/>
+            <xs:element ref="f:number"/>
+            <xs:element ref="f:boolean"/>
+            <xs:element ref="f:null"/>
+            <xs:element ref="f:array"/>
+            <xs:element ref="f:map"/>
+        </xs:choice>
+        <xs:attribute name="key" type="xs:string"/>
+        <xs:attribute name="escaped-key" type="xs:boolean"/>
+    </xs:complexType>
+    <xs:element name="map" type="f:mapType"/>
+    <xs:complexType name="mapType">
+        <xs:choice minOccurs="0" maxOccurs="unbounded">
+            <xs:element ref="f:string"/>
+            <xs:element ref="f:number"/>
+            <xs:element ref="f:boolean"/>
+            <xs:element name="null">
+                <xs:complexType>
+                    <xs:attribute name="key" type="xs:string" use="required"/>
+                    <xs:attribute name="escaped-key" type="xs:boolean"/>
+                </xs:complexType>
+            </xs:element>
+            <xs:element ref="f:array"/>
+            <xs:element ref="f:map"/>
+        </xs:choice>
+        <xs:attribute name="key" type="xs:string"/>
+        <xs:attribute name="escaped-key" type="xs:boolean"/>
+    </xs:complexType>
+</xs:schema>

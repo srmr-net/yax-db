@@ -122,7 +122,7 @@ impl SchemaRegistry {
                     if !matches!(a.primitive(),Atomic::QName(q) if self.notations.contains_key(q)) {
                         return Err("undeclared notation".into());
                     }
-                    a
+                    a.restricted(vec!["NOTATION".into()].into())
                 }
                 _ => schema_value(kind, &s, bindings)
                     .ok_or_else(|| format!("invalid xs:{kind} lexical value"))?,
@@ -134,10 +134,13 @@ impl SchemaRegistry {
         };
         let mut value = parse(text, ns)?;
         if !value.list && ty.union_members.is_empty() {
-            let names: Vec<_> = restrictions
+            let mut names: Vec<_> = restrictions
                 .iter()
                 .filter_map(|t| t.name.as_ref().map(type_key))
                 .collect();
+            if local == Some("NOTATION") {
+                names.push("NOTATION".into())
+            }
             if !names.is_empty() {
                 let atom = value.items.pop().unwrap();
                 value.items.push(atom.restricted(names.into()));
@@ -198,5 +201,11 @@ impl SchemaRegistry {
             }
         }
         Ok(value)
+    }
+}
+
+impl SchemaRegistry {
+    pub(crate) fn simple_values(&self, id: TypeId, text: &str, ns: &Ns) -> Result<Vec<Atomic>> {
+        self.value(id, text, ns).map(|v| v.items)
     }
 }

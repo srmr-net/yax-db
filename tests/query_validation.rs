@@ -239,3 +239,215 @@ fn library_imports_use_the_library_base_and_host_sources() {
         XPST0081
     );
 }
+
+#[test]
+fn restriction_constructors_and_casts_share_facets() {
+    assert_eq!(
+        run(
+            r#"let $make := t:Quantity#1, $lookup := function-lookup(xs:QName("t:Quantity"), 1)
+        return (t:Quantity("007") instance of t:Quantity, $make(2) + $lookup(3),
+                0 castable as t:Quantity, "4" cast as t:Quantity instance of xs:int,
+                empty(t:Quantity(())), empty(() cast as t:Quantity?))"#
+        ),
+        "true 5 false true true true"
+    );
+    for expr in [
+        "t:Quantity('0')",
+        "0 cast as t:Quantity",
+        "t:Quantity#1('invalid')",
+    ] {
+        assert_eq!(
+            compile(expr)
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            FORG0001
+        );
+    }
+    assert_eq!(
+        run("function($n as t:Quantity) as xs:int {$n}(xs:untypedAtomic('8'))"),
+        "8"
+    );
+}
+
+#[test]
+fn lists_and_unions_preserve_member_types() {
+    let mut sc = StaticContext::default();
+    sc.register_schema("urn:lists",r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:types" targetNamespace="urn:types">
+        <xs:simpleType name="number"><xs:union memberTypes="xs:integer xs:float"/></xs:simpleType>
+        <xs:simpleType name="numbers"><xs:list itemType="t:number"/></xs:simpleType>
+        <xs:element name="numbers" type="t:numbers"/>
+    </xs:schema>"#).unwrap();
+    let q=sc.compile(Language::XQuery,r#"import schema namespace t="urn:types";
+        let $n:=validate { <t:numbers>12 2.5</t:numbers> }
+        return (12 instance of t:number, "12" instance of t:number, t:number("2.5") instance of xs:float,
+                t:numbers("3 4") instance of xs:integer+, function($v as t:number+) {count($v)}($n),
+                function($v as t:number) {$v instance of xs:integer}(xs:untypedAtomic("12")))"#).unwrap();
+    assert_eq!(
+        q.evaluate_xml(&DynamicContext::default()).unwrap(),
+        "true false true true 2 true"
+    );
+}
+
+#[test]
+fn construction_preserves_or_strips_full_subtrees() {
+    for (mode, expected) in [
+        ("preserve", "true true true 3"),
+        ("strip", "false false false 1"),
+    ] {
+        let expr = format!(
+            r#"declare construction {mode};
+            let $n:=validate {{ {ORDER} }},
+                $copy:=<a><b>{{ $n/@*, $n/* }}</b></a>/b,
+                $computed:=element r {{$copy/*}}
+            return ($copy/@t:flag instance of attribute(*,xs:boolean),
+                $copy/t:qty instance of schema-element(t:qty),
+                data($computed/t:qty) instance of t:Quantity,count(data($copy/t:tags)))"#
+        );
+        assert_eq!(run(&expr), expected);
+    }
+    assert_eq!(
+        run("deep-equal(validate {<t:qty>02</t:qty>}, validate {<t:qty>2</t:qty>})"),
+        "true"
+    );
+    assert_eq!(
+        run(
+            "deep-equal(validate type xs:integer {<e>2012</e>},validate type xs:gYear {<e>2012</e>})"
+        ),
+        "false"
+    );
+}
+
+#[test]
+fn function_result_schema_is_local_and_validation_is_optional() {
+    let q = Query::xquery(
+        r#"import schema namespace f="http://www.w3.org/2005/xpath-functions";
+        let $r:=analyze-string("a","(a)"), $json:='[1,true]'
+        return ($r instance of schema-element(f:analyze-string-result),
+                $r//@nr instance of attribute(nr,xs:positiveInteger),
+                json-to-xml($json)/* instance of schema-element(f:array),
+                json-to-xml($json,map{"validate":true()})/* instance of schema-element(f:array))"#,
+    )
+    .unwrap();
+    assert_eq!(
+        q.evaluate_xml(&DynamicContext::default()).unwrap(),
+        "true true false true"
+    );
+}
+
+#[test]
+fn substitution_members_match_declarations_and_content_models() {
+    let mut sc = StaticContext::default();
+    sc.register_schema("urn:people",r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:people" targetNamespace="urn:people">
+      <xs:element name="alias" substitutionGroup="p:name"/>
+      <xs:element name="name" type="xs:token"/>
+      <xs:element name="person"><xs:complexType><xs:sequence><xs:element ref="p:name"/></xs:sequence></xs:complexType></xs:element>
+    </xs:schema>"#).unwrap();
+    let q=sc.compile(Language::XQuery,r#"import schema namespace p="urn:people";
+        let $v := validate { <p:person><p:alias> A  B </p:alias></p:person> }
+        return ($v/* instance of schema-element(p:name), $v/* instance of element(p:name), data($v/*))"#).unwrap();
+    assert_eq!(
+        q.evaluate_xml(&DynamicContext::default()).unwrap(),
+        "true false A B"
+    );
+    let mut r = SchemaRegistry::default();
+    assert!(
+        r.load_xsd(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <xs:element name="a" substitutionGroup="b"/><xs:element name="b" substitutionGroup="a"/>
+    </xs:schema>"#
+        )
+        .is_err()
+    );
+    assert!(r.element("", "a").is_none());
+}
+
+#[test]
+fn materialization_keeps_mixed_content_and_original_snapshot() {
+    let mut r = SchemaRegistry::default();
+    r.load_xsd(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:element name="root"><xs:complexType><xs:sequence>
+        <xs:element name="part"><xs:complexType mixed="true"><xs:sequence><xs:element name="br"/></xs:sequence></xs:complexType></xs:element>
+      </xs:sequence><xs:attribute name="flag" type="xs:boolean" default="true"/></xs:complexType></xs:element>
+    </xs:schema>"#).unwrap();
+    let source = Document::from_xml("<root>  <part> a <br/> b </part>  </root>").unwrap();
+    let copy = r
+        .validate(&source)
+        .unwrap()
+        .materialized_document()
+        .unwrap()
+        .unwrap();
+    let ctx = DynamicContext::validated_document(&copy, &r).unwrap();
+    let q = Query::xpath(
+        "(count(/*/text()), string-length(string(/*)), data(/*/@flag) instance of xs:boolean)",
+    )
+    .unwrap();
+    assert_eq!(q.evaluate_xml(&ctx).unwrap(), "0 6 true");
+    assert_eq!(source.query("count(/*/text())").unwrap(), ["2"]);
+    assert!(
+        r.validate(&copy)
+            .unwrap()
+            .materialized_document()
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn namespace_sensitive_copies_and_typed_function_tests() {
+    assert_eq!(
+        run("t:Quantity#1 instance of function(xs:anyAtomicType?) as xs:integer?"),
+        "true"
+    );
+    assert_eq!(
+        run("map{t:Quantity(2): 3} instance of map(t:Quantity, xs:integer)"),
+        "true"
+    );
+    let expr = r#"declare copy-namespaces no-preserve, inherit;
+        let $n := validate type xs:QName { <v xmlns:p="urn:p">p:item</v> }
+        return <copy>{$n}</copy>"#;
+    assert_eq!(
+        compile(expr)
+            .evaluate(&DynamicContext::default())
+            .unwrap_err()
+            .code,
+        XQTY0086
+    );
+    assert!(run(&expr.replace("let $n", "declare construction strip; let $n")).contains("p:item"));
+}
+
+#[test]
+fn schema_location_hints_use_only_the_host_resolver() {
+    let mut sc = StaticContext::default();
+    sc.set_base_uri("https://example.org/main.xq").unwrap();
+    sc.set_schema_resolver(|location| match location {
+        "https://example.org/shop.xsd" => Ok(XSD.into()),
+        _ => Err(XQST0059),
+    });
+    for hints in ["'missing','shop.xsd'", "'shop.xsd','missing'"] {
+        let q = sc
+            .compile(
+                Language::XQuery,
+                &format!("import schema namespace t='urn:shop' at {hints}; t:Quantity(1)"),
+            )
+            .unwrap();
+        assert_eq!(q.evaluate_xml(&DynamicContext::default()).unwrap(), "1");
+    }
+    for source in [
+        "import schema 'urn:shop' at 'missing'; 1",
+        "import schema 'urn:wrong' at 'shop.xsd'; 1",
+    ] {
+        assert_eq!(
+            sc.compile(Language::XQuery, source).err().unwrap().code,
+            XQST0059
+        );
+    }
+    assert_eq!(
+        Query::xquery("validate lax {<e/>} ! string()")
+            .err()
+            .unwrap()
+            .code,
+        XPST0003
+    );
+    assert!(Query::xquery("(validate lax {<e/>}) ! string()").is_ok());
+}

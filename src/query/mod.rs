@@ -151,6 +151,7 @@ pub enum ErrorCode {
     XQDY0101,
     XQDY0102,
     XQTY0024,
+    XQTY0086,
     XQTY0105,
     XQST0039,
     XQST0038,
@@ -335,9 +336,34 @@ impl Default for CopyNamespaces {
     }
 }
 
+impl Default for Bindings {
+    fn default() -> Self {
+        Self {
+            prefixes: HashMap::new(),
+            schemas: default_schemas(),
+        }
+    }
+}
+fn default_schemas() -> Arc<crate::schema::SchemaRegistry> {
+    static DEFAULT: std::sync::OnceLock<Arc<crate::schema::SchemaRegistry>> =
+        std::sync::OnceLock::new();
+    DEFAULT.get_or_init(Default::default).clone()
+}
+#[derive(Clone, Debug)]
+struct Bindings {
+    prefixes: HashMap<String, String>,
+    schemas: Arc<crate::schema::SchemaRegistry>,
+}
+impl std::ops::Deref for Bindings {
+    type Target = HashMap<String, String>;
+    fn deref(&self) -> &Self::Target {
+        &self.prefixes
+    }
+}
 #[derive(Clone)]
 pub struct StaticContext {
     schemas: Arc<crate::schema::SchemaRegistry>,
+    schema_resolver: Option<Arc<TextResolver>>,
     schema_sources: Arc<std::collections::BTreeMap<String, (String, Arc<str>)>>,
     sources: Arc<modules::Sources>,
     function_namespace: String,
@@ -352,12 +378,9 @@ pub struct StaticContext {
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
-            schemas: {
-                static DEFAULT: std::sync::OnceLock<Arc<crate::schema::SchemaRegistry>> =
-                    std::sync::OnceLock::new();
-                DEFAULT.get_or_init(Default::default).clone()
-            },
+            schemas: default_schemas(),
             schema_sources: Arc::default(),
+            schema_resolver: None,
             sources: Arc::default(),
             function_namespace: FN.into(),
             constructor_prefixes: Default::default(),
@@ -419,6 +442,14 @@ impl StaticContext {
     pub fn schema_registry(&self) -> &crate::schema::SchemaRegistry {
         &self.schemas
     }
+    /// Resolve explicit schema location hints under a host-defined access policy.
+    /// Unavailable hints are skipped. Imports still require a matching schema.
+    pub fn set_schema_resolver(
+        &mut self,
+        resolver: impl Fn(&str) -> Result<String, ErrorCode> + Send + Sync + 'static,
+    ) {
+        self.schema_resolver = Some(Arc::new(resolver));
+    }
     /// Register an XSD at an absolute location for explicit XQuery imports.
     pub fn register_schema(&mut self, location: &str, source: &str) -> Result<(), ErrorCode> {
         iri_string::types::IriAbsoluteStr::new(location).map_err(|_| FORG0002)?;
@@ -474,7 +505,7 @@ impl StaticContext {
         let (expr, compiled, externals, declarations) =
             parser::parse(source, self, language, target)?;
         Ok(Query {
-            schemas: compiled.schemas,
+            schemas: compiled.schemas.clone(),
             language,
             libraries: Arc::default(),
             declarations: Arc::new(declarations),
@@ -485,7 +516,10 @@ impl StaticContext {
             formats: compiled.formats,
             copy_namespaces: compiled.copy_namespaces,
             source: source.into(),
-            namespaces: Arc::new(compiled.namespaces),
+            namespaces: Arc::new(Bindings {
+                prefixes: compiled.namespaces,
+                schemas: compiled.schemas,
+            }),
         })
     }
 }
@@ -771,7 +805,7 @@ pub struct Query {
     source: Arc<str>,
     expr: Arc<Expr>,
     externals: Arc<parser::Externals>,
-    namespaces: Arc<HashMap<String, String>>,
+    namespaces: Arc<Bindings>,
 }
 impl Query {
     pub fn xpath(source: &str) -> Result<Self, Error> {
@@ -1298,6 +1332,25 @@ pub(crate) fn schema_value(
 }
 
 pub(crate) fn schema_compare(op: &str, left: &Atomic, right: &Atomic) -> bool {
+    // Partial calendar types have ordered XSD facets even though XPath
+    // does not expose their ordering through lt/gt.
+    if let (Atomic::Schema(x), Atomic::Schema(y)) = (left, right)
+        && matches!(
+            x.name.as_str(),
+            "gDay" | "gMonth" | "gMonthDay" | "gYear" | "gYearMonth"
+        )
+        && x.name == y.name
+        && let Ok(order) = schema::temporal::compare("facet", x, y, 0)
+    {
+        return match op {
+            "eq" => order.is_eq(),
+            "lt" => order.is_lt(),
+            "le" => order.is_le(),
+            "gt" => order.is_gt(),
+            "ge" => order.is_ge(),
+            _ => false,
+        };
+    }
     operators::compare(
         op,
         left.clone(),

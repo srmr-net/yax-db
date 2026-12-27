@@ -28,7 +28,7 @@ enum Binding<'a> {
         focus: Option<(Item<'a>, usize, usize)>,
         collation: Collation,
         formats: Arc<DecimalFormats>,
-        namespaces: Arc<HashMap<String, String>>,
+        namespaces: Arc<Bindings>,
         timezone: i16,
         base_uri: Option<Arc<str>>,
         resources: Arc<Resources<'a>>,
@@ -49,7 +49,7 @@ enum Binding<'a> {
     Coerced {
         target: FunctionItem<'a>,
         signature: Arc<Signature>,
-        namespaces: Arc<HashMap<String, String>>,
+        namespaces: Arc<Bindings>,
     },
     Partial {
         target: FunctionItem<'a>,
@@ -120,7 +120,7 @@ impl<'a> FunctionItem<'a> {
         name: &QName,
         arity: usize,
         collation: &Collation,
-        namespaces: &Arc<HashMap<String, String>>,
+        namespaces: &Arc<Bindings>,
         formats: &Arc<DecimalFormats>,
         ctx: &DynamicContext<'a>,
     ) -> Self {
@@ -243,8 +243,12 @@ impl<'a> FunctionItem<'a> {
                 name,
                 arity,
                 module,
+                namespaces,
                 ..
             } => {
+                if namespaces.schemas.constructor(name) {
+                    return namespaces.schemas.constructor_signature(name);
+                }
                 let mut signature = functions::signatures::named(name, *arity);
                 // Only a module with visible updating declarations can look
                 // up an updating item. Preserve the standard signature elsewhere.
@@ -315,7 +319,7 @@ impl<'a> FunctionItem<'a> {
     pub(super) fn coerce(
         &self,
         signature: &Arc<Signature>,
-        namespaces: &Arc<HashMap<String, String>>,
+        namespaces: &Arc<Bindings>,
     ) -> Result<Self, ErrorCode> {
         if !signature.category.accepts(self.is_updating()) || self.arity() != signature.params.len()
         {
@@ -426,7 +430,10 @@ impl<'a> FunctionItem<'a> {
                 evaluation,
                 focus,
                 ..
-            } if name.uri != XS && lazy::handles(&functions::signatures::key(name)) => {
+            } if name.uri != XS
+                && !namespaces.schemas.constructor(name)
+                && lazy::handles(&functions::signatures::key(name)) =>
+            {
                 let ctx = DynamicContext {
                     module: module.clone(),
                     focus: focus.clone(),
@@ -584,9 +591,14 @@ impl<'a> FunctionItem<'a> {
                 if name.uri == FN && name.local == "put" {
                     return Err(error(XUDY0038, "ordinary invocation of fn:put"));
                 }
-                if name.uri == XS {
-                    return types::cast(args.remove(0), &name.local, true, namespaces)
-                        .map_err(|code| error(code, "XML Schema constructor failed"));
+                if name.uri == XS || namespaces.schemas.constructor(name) {
+                    return types::cast(
+                        args.remove(0),
+                        &crate::schema::type_key(name),
+                        true,
+                        namespaces,
+                    )
+                    .map_err(|code| error(code, "XML Schema constructor failed"));
                 }
                 let ctx = DynamicContext {
                     module: module.clone(),
@@ -701,7 +713,7 @@ fn unrestricted(ty: Option<&SequenceType>) -> bool {
 fn convert_argument<'a>(
     arg: Stored<'a>,
     ty: Option<&SequenceType>,
-    ns: &Arc<HashMap<String, String>>,
+    ns: &Arc<Bindings>,
     q: &Query,
     offset: usize,
 ) -> Result<Stored<'a>, Error> {
@@ -723,7 +735,7 @@ fn convert_argument<'a>(
 fn convert_stream<'a>(
     input: Stream<'a>,
     ty: Option<&SequenceType>,
-    ns: &Arc<HashMap<String, String>>,
+    ns: &Arc<Bindings>,
     q: &Query,
     offset: usize,
 ) -> Result<Stream<'a>, Error> {

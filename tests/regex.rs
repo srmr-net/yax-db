@@ -61,7 +61,7 @@ fn captures_replacements_and_token_boundaries() {
 fn analyze_returns_navigable_transient_elements() {
     check(
         r"let $a := analyze-string('a12!','(a(\d+))') return
-       ($a, $a/fn:match/fn:group/@nr, $a//fn:group[@nr='2'], $a/fn:non-match,
+       ($a, $a/fn:match/fn:group/@nr, $a//fn:group[@nr=2], $a/fn:non-match,
         empty($a/parent::node()), $a is $a, $a is analyze-string('a12!','(a(\d+))'))",
         &["a12!", "1", "12", "!", "true", "true", "false"],
     );

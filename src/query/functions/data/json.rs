@@ -14,6 +14,7 @@ enum Duplicates {
 }
 
 struct Options {
+    validate: bool,
     duplicates: Duplicates,
     escape: bool,
 }
@@ -58,13 +59,15 @@ impl Options {
             Some("reject") => Duplicates::Reject,
             Some("retain") if xml && !validate => Duplicates::Retain,
             None if xml && !validate => Duplicates::Retain,
+            None if validate => Duplicates::Reject,
             None => Duplicates::First,
             _ => return Err(INVALID),
         };
-        if validate {
-            return Err((Unsupported, "JSON schema validation"));
-        }
-        Ok(Self { duplicates, escape })
+        Ok(Self {
+            duplicates,
+            escape,
+            validate,
+        })
     }
     fn string(&self, s: &mut String) {
         if self.escape {
@@ -301,9 +304,12 @@ pub(super) fn parse<'a>(
         let mut b = DocumentBuilder::default();
         let bad = |_| (FOJS0006, "cannot represent JSON as XML");
         json_xml(&mut b, &v, None, opts.escape).map_err(bad)?;
-        return Ok(vec![Item::Node(
-            Node::generated(b.finish().map_err(bad)?, 0).with_base(base),
-        )]);
+        let node = Node::generated(b.finish().map_err(bad)?, 0).with_base(base);
+        return Ok(vec![Item::Node(if opts.validate {
+            validation::function_result(node)?
+        } else {
+            node
+        })]);
     }
     Ok(json(&v))
 }
