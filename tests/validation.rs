@@ -243,3 +243,25 @@ fn qualified_local_attributes_mixed_content_and_invalid_facets() {
         assert!(r.load_xsd(&format!("<s:schema xmlns:s='{XSD}'><s:simpleType name='Bad'><s:restriction base='s:string'><s:{facet}/></s:restriction></s:simpleType></s:schema>")).is_err());
     }
 }
+
+#[test]
+fn lax_foreign_attributes_validate_known_names_without_fetching_imports() {
+    let mut r = SchemaRegistry::default();
+    r.load_xsd_for_namespace(&format!("<s:schema xmlns:s='{XSD}' targetNamespace='urn:other'><s:attribute name='count' type='s:int'/></s:schema>"),"urn:other").unwrap();
+    r.load_xsd_for_namespace(&format!("<s:schema xmlns:s='{XSD}' targetNamespace='urn:root'>
+        <s:import namespace='http://www.w3.org/XML/1998/namespace' schemaLocation='https://example.invalid/xml.xsd'/>
+        <s:element name='r'><s:complexType><s:anyAttribute namespace='##other' processContents='lax'/></s:complexType></s:element>
+        </s:schema>"),"urn:root").unwrap();
+    check(
+        &r,
+        &["<r xmlns='urn:root' xmlns:o='urn:other' o:count='1' o:unknown='ok' xml:id='abc'/>"],
+        &[
+            "<r xmlns='urn:root' xmlns:o='urn:other' o:count='no'/>",
+            "<r xmlns='urn:root' a='1'/>",
+            "<r:r xmlns:r='urn:root' r:a='1'/>",
+        ],
+    );
+    let xml = format!("<s:schema xmlns:s='{XSD}'><s:element name='x'/></s:schema>");
+    assert!(r.load_xsd_for_namespace(&xml, "urn:wrong").is_err());
+    assert!(r.element("", "x").is_none());
+}

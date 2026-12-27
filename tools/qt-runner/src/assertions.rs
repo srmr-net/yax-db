@@ -2,10 +2,10 @@
 use super::*;
 mod expected;
 mod xml;
-use yax_db::query::{Atomic, BigInt, Decimal, Item};
+use yax_db::query::{Atomic, BigInt, Decimal, Item, StaticContext};
 use yax_db::{NodeKind, ValueKind};
 
-fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
+fn type_matches(sc: &StaticContext, expected: &str, items: &[Item<'_>]) -> Option<bool> {
     // A trailing occurrence indicator can belong to the function result.
     // Parse the entire signature, including nested and parenthesized types.
     if expected.starts_with("element(")
@@ -15,9 +15,7 @@ fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
         || expected.trim_start_matches('(').starts_with("function(")
             && !expected.starts_with("function(*)")
     {
-        return yax_db::query::StaticContext::default()
-            .matches_type(items, expected)
-            .ok();
+        return sc.matches_type(items, expected).ok();
     }
     let (kind, size) = match expected.strip_suffix(['?', '+', '*']) {
         Some(k) => (
@@ -67,7 +65,7 @@ fn type_matches(expected: &str, items: &[Item<'_>]) -> Option<bool> {
         "attribute()" => {
             |i| matches!(i,Item::Node(n) if matches!(n.kind(),NodeKind::Value(ValueKind::Attribute(_))))
         }
-        _ => return None,
+        _ => return sc.matches_type(items, expected).ok(),
     };
     Some(size && items.iter().all(check))
 }
@@ -179,6 +177,7 @@ pub fn needs_output(a: &Element) -> bool {
 }
 
 pub fn check<'a>(
+    sc: &StaticContext,
     output: Option<std::result::Result<&str, &str>>,
     a: &Element,
     items: &[Item<'_>],
@@ -196,7 +195,7 @@ pub fn check<'a>(
             let any = kind == "any-of";
             let mut unknown = None;
             for child in &a.children {
-                match check(output, child, items, load, evaluate) {
+                match check(sc, output, child, items, load, evaluate) {
                     Ok(result) if result == any => return Ok(any),
                     Err(e) => unknown = Some(e),
                     _ => {}
@@ -207,7 +206,9 @@ pub fn check<'a>(
             }
             !any
         }
-        "not" if a.children.len() == 1 => !check(output, &a.children[0], items, load, evaluate)?,
+        "not" if a.children.len() == 1 => {
+            !check(sc, output, &a.children[0], items, load, evaluate)?
+        }
         "assert-true" | "assert-false" => {
             items == [Item::Atomic(Atomic::Boolean(kind == "assert-true"))]
         }
@@ -255,7 +256,7 @@ pub fn check<'a>(
                 value == *text
             }
         }
-        "assert-type" => type_matches(text.trim(), items).ok_or_else(skip)?,
+        "assert-type" => type_matches(sc, text.trim(), items).ok_or_else(skip)?,
         "assert-eq" => {
             if let Some(expected) = literal(text) {
                 items.len() == 1 && items[0].atomize().is_ok_and(|a| equal(a, expected))
@@ -331,14 +332,29 @@ fn typed_assertions_distinguish_result_and_function_cardinality() {
         .evaluate(&DynamicContext::default())
         .unwrap();
     assert_eq!(
-        type_matches("function(item()*) as xs:integer+", &fs),
+        type_matches(
+            &StaticContext::default(),
+            "function(item()*) as xs:integer+",
+            &fs
+        ),
         Some(false)
     );
     assert_eq!(
-        type_matches("(function(item()*) as xs:integer)+", &fs),
+        type_matches(
+            &StaticContext::default(),
+            "(function(item()*) as xs:integer)+",
+            &fs
+        ),
         Some(true)
     );
-    assert_eq!(type_matches("function(xs:missing) as item()", &fs), None);
+    assert_eq!(
+        type_matches(
+            &StaticContext::default(),
+            "function(xs:missing) as item()",
+            &fs
+        ),
+        None
+    );
 }
 
 #[test]
@@ -363,6 +379,7 @@ fn serialized_assertions_preserve_flags_errors_and_alternatives() {
     let result=catalog::parse(r#"<result><any-of><assert-serialization-error code="SERE0023"/><all-of><serialization-matches flags="i">^abc$</serialization-matches><assert-serialization file="value.txt"/></all-of></any-of></result>"#).unwrap();
     let test = |value| {
         check(
+            &StaticContext::default(),
             Some(value),
             &result,
             &[],

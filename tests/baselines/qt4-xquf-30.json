@@ -1,5 +1,5 @@
 {
-  "base_commit": "016f4158d28a5ac5abbdd37a886a3e32719f7d70",
+  "base_commit": "2b99670c5ec6ca0c7395e5fc857b5efd3a642ddf",
   "config": {
     "catalog_order_sha256": "a9e39c66159f692d74c0c111b791a81da5e7130b5ac13a5c354f3f0091b269bc",
     "format": 1,
@@ -9,18 +9,16 @@
     "suite": "qt4"
   },
   "counts": {
-    "FAIL": 6,
+    "FAIL": 31,
     "NA": 2,
-    "PASS": 1384,
-    "SKIP": 118
+    "PASS": 1409,
+    "SKIP": 68
   },
   "reasons": {
-    "SKIP: dependency feature schemaValidation": 31,
     "SKIP: dependency feature staticTyping": 27,
     "SKIP: dependency revalidation lax": 19,
     "SKIP: dependency revalidation skip": 1,
-    "SKIP: dependency revalidation strict": 21,
-    "SKIP: environment source": 19
+    "SKIP: dependency revalidation strict": 21
   },
   "sets": {
     "upd-AdditionalTyping": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
@@ -48,15 +46,15 @@
     "upd-ReplaceValue": "PNPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-RevalidationDeclarationLax": "SSSSSSSSSSSSSSSSSSS",
     "upd-RevalidationDeclarationLaxUnsupported": "P",
-    "upd-RevalidationDeclarationSkip": "PPSSSSSSSSSSSSSPSSSSSSSSPSSSSSSSSS",
+    "upd-RevalidationDeclarationSkip": "PPFFFFFFFFFFFPFPFFPFFFFPPPFPFFFPFF",
     "upd-RevalidationDeclarationSkipUnsupported": "S",
     "upd-RevalidationDeclarationStrict": "SSSSSSSSSSSSSSSSSSSSS",
     "upd-RevalidationDeclarationStrictUnsupported": "P",
-    "upd-RevalidationDeclarationStrictandSkip": "S",
+    "upd-RevalidationDeclarationStrictandSkip": "F",
     "upd-SoapUpdates": "P",
     "upd-StaticTyping": "SSSSSSSSSSSSSSSSSSSSSSSSSSS",
     "upd-SwitchExpression": "PPPPPPPPPPPPP",
-    "upd-TransformExpressions": "PPPPPPPPPPPPPNPPPPPPPPPPPPPPPPPPPPPPPPPPPPSSSSSSSSSPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
+    "upd-TransformExpressions": "PPPPPPPPPPPPPNPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-TransformWith": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-TryCatchExpression": "PPPPPPPPPPPPPPPPPPPPPPPPP",
     "upd-TypeswitchExpression": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP",
@@ -67,7 +65,7 @@
     "upd-fn-put": "PPPPPPPPPPPPP",
     "upd-mergeUpdates": "PP",
     "upd-propagateNamespace": "FFFFFF",
-    "upd-setToUntyped": "SSSSSSSSSS"
+    "upd-setToUntyped": "PPPPPPPPPP"
   },
-  "source_sha256": "ce2ce9b5ba6ef44e7caddbe3e874fdad4c58024cc8a0a591d7c7f92582ddbbbc"
+  "source_sha256": "37e21906bff7b575ce35ca752a0ea2e13bb53ba7d981a3d9dca45249ba374668"
 }

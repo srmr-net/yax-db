@@ -12,10 +12,9 @@ The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
 XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 1,384 passed (91.78%), six failed strict XML comparisons and
-118 were skipped. No cases remain rejected or unsupported at runtime.
+in scope, 1,409 passed (93.44%), 31 failed and 68 were skipped. No cases remain rejected or unsupported at runtime.
 
-The latest 21 gains cover mixed stored and constructed targets, updating
+An earlier run gained 21 passes covering mixed stored and constructed targets, updating
 return clauses, recursion, revalidation declarations and literal node
 assertions. The runner checks empty unprefixed element literals and text
 literals independently, preserving node kind, expanded names and content.
@@ -69,11 +68,30 @@ checks every case against scan-only execution. The report lists individual
 errors and skip reasons. Each step can update constructed trees alongside
 mutable sources. Private roots are discarded after the step.
 
-The remaining skips comprise 31 schema validation dependencies, 19 sources
-requiring validation, 27 static typing dependencies and 41 revalidation
+Schema-aware environments added 25 passes and exposed 25 failures alongside
+the six existing XML comparison failures. The remaining skips comprise
+27 static typing dependencies and 41 revalidation
 conditions. The latter include one case requiring skip mode to be unavailable.
 The engine accepts `declare revalidation skip`, reports `XUST0003` for a
 duplicate declaration and reports `XUST0026` for strict or lax mode.
+
+## Schema-aware environments
+
+The runner loads local XSD 1.0 fixtures before binding sources, even when a
+source precedes its schema. Global environments resolve files relative to the
+catalog. Local and inline environments use the test set directory. A supplied
+schema URI must match the target namespace. The runner never fetches schemas
+from the network.
+
+Strict validation requires a declared root. Lax validation checks known
+declarations and permits undeclared elements. Omitted validation and
+`validation="skip"` leave the source untyped. The focus, external variables,
+`doc()` and collections retain validated nodes. Parameters, schema imports
+and type assertions use the environment's registry.
+
+Missing fixtures, unsupported schemas and invalid sources are setup skips.
+They cannot satisfy expected query errors. The [XSD subset](xml-schema.md)
+limits coverage. Rebuilt update trees still lose type annotations.
 
 ## Current state
 
@@ -83,12 +101,12 @@ duplicate declaration and reports `XUST0026` for strict or lax mode.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,635 | 21,632 |
+| Passed | 21,808 | 21,804 |
 | Compilation rejected | 4 | 7 |
-| Unverified or skipped | 825 | 1,572 |
+| Unverified or skipped | 639 | 1,387 |
 | Unsupported during evaluation | 15 | 14 |
-| Explicit mismatches | 1 | 7 |
-| Passes / in scope | 96.24% | 93.11% |
+| Explicit mismatches | 14 | 20 |
+| Passes / in scope | 97.01% | 93.85% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -109,16 +127,15 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 29,725 (94.22%) | 0 | 1,801 | 22 | 1 |
-| QT4 | 33,108 | 29,822 (90.07%) | 0 | 3,256 | 21 | 9 |
+| QT3 | 31,549 | 30,317 (96.09%) | 57 | 1,079 | 22 | 74 |
+| QT4 | 33,108 | 30,423 (91.89%) | 58 | 2,524 | 21 | 82 |
 
-Character handling, shared evaluation fixes and suite-local XML resolution
-added 16 QT3 and 18 QT4 XQuery passes. Each XPath catalog gained two passes.
-No previous passes were lost. The sole explicit QT3 mismatch in both
-languages is `format-date-011`, corrected in QT4. The remaining QT4
-XQuery mismatches cover four cases using 4.0 syntax, two namespace
-expectations, regular expression captures, predicate evaluation and
-processing instruction tokenization.
+Schema-aware environments added 592 QT3 and 601 QT4 XQuery passes,
+173 QT3 and 172 QT4 XPath passes. No previous passes were lost.
+Newly exercised cases expose gaps in schema imports, user-defined casts,
+function argument conversion and typed node comparisons.
+
+### Earlier milestones
 
 Environment parameters, expression assertions and more precise static errors
 added 652 QT3 and 603 QT4 XQuery passes. XPath gained 508 and
@@ -149,7 +166,7 @@ variable declaration and default-value mismatches in each catalog.
 XPath gained 48 passes in each catalog. No previous passes were lost.
 All six previously rejected QT3 examples of `id`, `idref` and
 `element-with-id` now pass. They use `validate lax` with `xml:id` and
-explicit schema types on descendant elements. No QT3 XQuery cases remain
+explicit schema types on descendant elements. At that checkpoint no QT3 XQuery cases were
 rejected at compilation.
 
 [String constructors and pragmas](query-engine.md#string-constructors-and-pragmas),
@@ -358,13 +375,13 @@ The runner checks for local changes in the selected suite.
 
 ## 2. Run and compare
 
-The four indexed 3.1 baselines were generated from `80cc2ed`. Each file records
+Each indexed 3.1 baseline records
 the suite revision, language, ordered case digest and per-case outcomes.
 
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
-| QT3 | [21,635 passes](../tests/baselines/xpath-31.json) | [29,725 passes](../tests/baselines/xquery-31.json) |
-| QT4 | [21,632 passes](../tests/baselines/qt4-xpath-31.json) | [29,822 passes](../tests/baselines/qt4-xquery-31.json) |
+| QT3 | [21,808 passes](../tests/baselines/xpath-31.json) | [30,317 passes](../tests/baselines/xquery-31.json) |
+| QT4 | [21,804 passes](../tests/baselines/qt4-xpath-31.json) | [30,423 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
 root after initializing both submodules. The larger stack accommodates

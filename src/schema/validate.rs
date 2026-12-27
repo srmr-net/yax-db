@@ -136,6 +136,10 @@ impl SchemaRegistry {
     pub fn validate<'a>(&'a self, doc: &'a Document) -> Result<Annotations<'a>> {
         self.validate_as(doc, None, false)
     }
+    /// Validate known declarations and xsi:type, leaving unknown elements untyped.
+    pub fn validate_lax<'a>(&'a self, doc: &'a Document) -> Result<Annotations<'a>> {
+        self.validate_as(doc, None, true)
+    }
     pub(crate) fn validate_as<'a>(
         &'a self,
         doc: &'a Document,
@@ -275,7 +279,13 @@ impl SchemaRegistry {
                     result.types.insert(a, id);
                     continue;
                 }
-                if id != any {
+                let wildcard = !q.uri.is_empty()
+                    && chain.iter().any(|t| {
+                        t.lax_other_attributes
+                            .as_ref()
+                            .is_some_and(|ns| *ns != q.uri)
+                    });
+                if id != any && !wildcard {
                     return Err(error(a, format!("undeclared attribute {q:?}")));
                 }
                 if let Some(ad) = self.attributes.get(&q) {

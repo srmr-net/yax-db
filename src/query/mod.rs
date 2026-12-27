@@ -415,6 +415,10 @@ impl StaticContext {
     pub fn set_schema_registry(&mut self, registry: crate::schema::SchemaRegistry) {
         self.schemas = registry.into();
     }
+    /// Access the schema definitions used to compile expressions in this context.
+    pub fn schema_registry(&self) -> &crate::schema::SchemaRegistry {
+        &self.schemas
+    }
     /// Register an XSD at an absolute location for explicit XQuery imports.
     pub fn register_schema(&mut self, location: &str, source: &str) -> Result<(), ErrorCode> {
         iri_string::types::IriAbsoluteStr::new(location).map_err(|_| FORG0002)?;
@@ -540,7 +544,7 @@ struct Resources<'a> {
     trace: Option<fn(&str, &[Item<'_>])>,
     modules: HashMap<String, FunctionItem<'a>>,
     stylesheets: HashMap<String, Stylesheet>,
-    documents: HashMap<String, &'a Document>,
+    documents: HashMap<String, Node<'a>>,
     texts: HashMap<String, String>,
     document_resolver: Option<Arc<DocumentResolver>>,
     text_resolver: Option<Arc<TextResolver>>,
@@ -618,9 +622,23 @@ impl<'a> DynamicContext<'a> {
 
     /// Expose an existing snapshot to doc() under this URI.
     pub fn bind_document(&mut self, uri: impl Into<String>, doc: &'a Document) {
+        self.bind_document_node(uri, Node::stored(doc, 0).unwrap())
+            .expect("document root");
+    }
+    /// Preserve the supplied document node's identity and validated types for
+    /// both doc() and URI-backed collections.
+    pub fn bind_document_node(
+        &mut self,
+        uri: impl Into<String>,
+        node: Node<'a>,
+    ) -> Result<(), ErrorCode> {
+        if node.kind() != crate::NodeKind::Document {
+            return Err(XPTY0004);
+        }
         Arc::make_mut(&mut self.resources)
             .documents
-            .insert(uri.into(), doc);
+            .insert(uri.into(), node);
+        Ok(())
     }
     /// Resolve unbound doc() and doc-available() URIs. The host controls access.
     /// Results are cached for the evaluation to preserve document identity.

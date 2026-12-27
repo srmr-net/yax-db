@@ -74,7 +74,11 @@ struct Compiler<'a> {
     ids: HashMap<usize, TypeId>,
 }
 
-pub(super) fn compile(doc: &Document, registry: &mut SchemaRegistry) -> Result<()> {
+pub(super) fn compile(
+    doc: &Document,
+    registry: &mut SchemaRegistry,
+    expected: Option<&str>,
+) -> Result<()> {
     let root = Element(doc, 0)
         .children()
         .next()
@@ -85,6 +89,9 @@ pub(super) fn compile(doc: &Document, registry: &mut SchemaRegistry) -> Result<(
     let target = root.attr("targetNamespace").unwrap_or("");
     if target == XSD || root.attr("targetNamespace") == Some("") {
         return Err(Invalid("invalid target namespace".into()));
+    }
+    if expected.is_some_and(|uri| uri != target) {
+        return Err(Invalid("catalog target namespace mismatch".into()));
     }
     registry.targets.insert(target.into());
     let mut c = Compiler {
@@ -126,6 +133,8 @@ pub(super) fn compile(doc: &Document, registry: &mut SchemaRegistry) -> Result<(
     for e in root.children() {
         match e.kind()? {
             "complexType" | "simpleType" => (),
+            // xml:id is handled by the validator. Never fetch an import hint.
+            "import" if e.attr("namespace") == Some("http://www.w3.org/XML/1998/namespace") => (),
             "notation" => {
                 let q = c.declared_name(e, true, false)?;
                 let notation = Notation {
@@ -412,6 +421,13 @@ impl Compiler<'_> {
                         return Err(Invalid("duplicate attribute".into()));
                     }
                     def.attributes.push(a);
+                }
+                "anyAttribute"
+                    if child.attr("namespace") == Some("##other")
+                        && child.attr("processContents") == Some("lax")
+                        && def.lax_other_attributes.is_none() =>
+                {
+                    def.lax_other_attributes = Some(self.target.into());
                 }
                 "sequence" | "choice" | "all" if def.content.is_none() => {
                     def.content = Some(self.particle(child, 0)?)

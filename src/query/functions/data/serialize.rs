@@ -781,7 +781,7 @@ fn query_params(query: &Query, ctx: &DynamicContext<'_>, legacy: bool) -> Result
         let resources = &ctx.resources;
         let owned;
         let doc = if let Some(d) = resources.documents.get(&uri) {
-            *d
+            d.document()
         } else {
             let text = if let Some(text) = resources.texts.get(&uri) {
                 text.clone()

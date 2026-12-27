@@ -32,9 +32,10 @@ Supported components include
   qualification, required attributes, nillability and value constraints.
 
 Facet values and constraints are retained as metadata. The compiler does
-not check every XSD grammar or component constraint. Includes, imports,
-wildcards, identity constraints and XSD 1.1 assertions are outside this
-subset. Loading a schema never retrieves a URL or opens a referenced file.
+not check every XSD grammar or component constraint. The compiler accepts imports of the built-in XML namespace and
+`xs:anyAttribute` with `namespace="##other"` and `processContents="lax"`.
+Other imports and wildcards, includes, identity constraints and XSD 1.1
+assertions remain unsupported. Loading a schema never retrieves a URL or opens a referenced file.
 
 ## Instance validation
 
@@ -136,5 +137,7 @@ Run `cargo test --test validation -- --include-ignored` to check local
 instances and the QT4 bibliography and atomic value documents. Omit the
 arguments after `validation` when the submodule is absent.
 
-Run `cargo test --test query_validation` for query integration. Schema-aware
-QT environment bindings and update revalidation remain separate work.
+Run `cargo test --test query_validation` for query integration. Run
+`cargo test -p qt-runner schema_bindings` for [QT environment
+bindings](qt-conformance.md#schema-aware-environments). Automatic update
+revalidation remains pending.

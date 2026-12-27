@@ -2,6 +2,7 @@ use super::*;
 use yax_db::{
     Document,
     query::{DynamicContext, Item, Node, QName, StaticContext, update::ExpressionClass},
+    schema::SchemaRegistry,
 };
 
 fn skip(reason: impl Into<String>) -> (&'static str, String) {
@@ -47,11 +48,12 @@ fn bind_source<'a>(
     sc: &StaticContext,
     role: &str,
     uri: &str,
-    doc: &'a Document,
+    root: Node<'a>,
     implicit_focus: bool,
 ) -> Check<()> {
-    ctx.bind_document(uri, doc);
-    let node = Item::Node(Node::stored(doc, 0).unwrap());
+    ctx.bind_document_node(uri, root.clone())
+        .map_err(|_| skip("invalid source root"))?;
+    let node = Item::Node(root);
     if implicit_focus || role == "." {
         ctx.set_focus(node.clone(), 1, 1).unwrap();
     }
@@ -205,6 +207,25 @@ impl Set<'_> {
                 }
                 uri.into()
             };
+            // Sources may precede the schema that declares their root.
+            if env.child("schema").is_some() {
+                let mut registry = SchemaRegistry::default();
+                for schema in env.named("schema") {
+                    if !matches!(schema.get("xsd-version"), "" | "1.0") {
+                        return Err(skip("unsupported XSD version"));
+                    }
+                    let file = schema
+                        .attr("file")
+                        .ok_or_else(|| skip("schema without local fixture"))?;
+                    let text = read(dir, file, self.root)?;
+                    let loaded = match schema.attr("uri") {
+                        Some(uri) => registry.load_xsd_for_namespace(&text, uri),
+                        None => registry.load_xsd(&text),
+                    };
+                    loaded.map_err(|e| skip(format!("schema {file}: {e}")))?;
+                }
+                sc.set_schema_registry(registry);
+            }
             for entry in env.named("namespace") {
                 sc.namespace(entry.get("prefix"), entry.get("uri"));
             }
@@ -264,9 +285,6 @@ impl Set<'_> {
                         }
                         let mut uris = vec![];
                         for source in entry.named("source") {
-                            if !matches!(source.get("validation"), "" | "skip") {
-                                return Err(skip("collection validation"));
-                            }
                             let uri = resolve(source.attr("uri").unwrap_or(source.get("file")));
                             let xml = read(dir, source.get("file"), self.root)?;
                             docs.push((
@@ -274,14 +292,15 @@ impl Set<'_> {
                                 uri.clone(),
                                 Document::from_xml(&xml)
                                     .map_err(|_| skip("unsupported collection document"))?,
+                                source.get("validation"),
                             ));
                             uris.push(uri.to_owned());
                         }
                         ctx.bind_collection(name, uris);
                     }
-                    "namespace" | "decimal-format" => (),
+                    "namespace" | "decimal-format" | "schema" => (),
                     "description" | "created" | "modified" => {}
-                    "source" if matches!(entry.get("validation"), "" | "skip") => {
+                    "source" => {
                         let role = entry.get("role");
                         if self.updates && matches!(entry.get("mutable"), "true" | "1") {
                             mutable.push(docs.len());
@@ -301,6 +320,7 @@ impl Set<'_> {
                             role,
                             resolve(entry.attr("uri").unwrap_or(entry.get("file"))),
                             doc,
+                            entry.get("validation"),
                         ));
                     }
                     other => return Err(skip(format!("environment {other}"))),
@@ -311,8 +331,34 @@ impl Set<'_> {
             sc.set_base_uri(uri)
                 .map_err(|_| skip("invalid static base URI"))?
         }
-        for (role, uri, doc) in &docs {
-            bind_source(&mut ctx, &sc, role, uri, doc, false)?;
+        let implicit_focus = mutable.len() == 1
+            && context_select.is_none()
+            && !docs.iter().any(|(role, ..)| *role == ".");
+        for (i, (role, uri, doc, mode)) in docs.iter().enumerate() {
+            let root = match *mode {
+                "" | "skip" => Node::stored(doc, 0).unwrap(),
+                "strict" | "lax" => {
+                    let registry = sc.schema_registry();
+                    let checked = if *mode == "lax" {
+                        registry.validate_lax(doc)
+                    } else {
+                        registry.validate(doc)
+                    };
+                    checked
+                        .map_err(|e| skip(format!("{mode} source validation: {e}")))?
+                        .validated_node(0)
+                        .unwrap()
+                }
+                _ => return Err(skip(format!("unknown source validation {mode}"))),
+            };
+            bind_source(
+                &mut ctx,
+                &sc,
+                role,
+                uri,
+                root,
+                implicit_focus && mutable[0] == i,
+            )?;
         }
         ctx.use_indexes(!self.scan);
         // Resolve parameters after loading documents, in declaration order.
@@ -379,9 +425,6 @@ impl Set<'_> {
             }
         };
         let mut current: Vec<_> = mutable.iter().map(|&i| &docs[i].2).collect();
-        let implicit_focus = mutable.len() == 1
-            && context_select.is_none()
-            && !docs.iter().any(|(role, _, _)| *role == ".");
         let mut steps = steps.into_iter().zip(&snapshots).peekable();
         let (query, items) = loop {
             let (step, slot) = steps.next().unwrap();
@@ -410,10 +453,6 @@ impl Set<'_> {
                 // Evaluate intermediate values for errors, then discard them.
                 // A private copy must never replace a mutable source.
                 continue;
-            }
-            if implicit_focus {
-                ctx.set_focus(Item::Node(Node::stored(current[0], 0).unwrap()), 1, 1)
-                    .unwrap();
             }
             let batch = match query.apply_updates_with_puts(&current, &ctx) {
                 Err(yax_db::query::update::UpdateError::Query(e)) => return handle(e, "FAIL"),
@@ -445,8 +484,15 @@ impl Set<'_> {
                     continue;
                 };
                 *base = doc;
-                let (role, uri, _) = &docs[index];
-                bind_source(&mut ctx, &sc, role, uri, doc, implicit_focus)?;
+                let (role, uri, ..) = &docs[index];
+                bind_source(
+                    &mut ctx,
+                    &sc,
+                    role,
+                    uri,
+                    Node::stored(doc, 0).unwrap(),
+                    implicit_focus,
+                )?;
             }
         };
         // Bind the original XDM sequence once, only for cases with XPath assertions.
@@ -476,6 +522,7 @@ impl Set<'_> {
                 .map_err(|e| skip(format!("unverified assert: {e}")))
         };
         if !assertions::check(
+            &sc,
             output
                 .as_ref()
                 .map(|r| r.as_ref().map(String::as_str).map_err(String::as_str)),
@@ -866,6 +913,73 @@ mod tests {
             "FAIL"
         );
         assert_eq!(fs::read_to_string(root.join("doc.xml")).unwrap(), xml);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn schema_bindings_share_types_across_focus_params_and_collections() {
+        let dir = std::env::temp_dir().join(format!("yax-qt-schema-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        fs::write(root.join("qty.xsd"),r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:test" targetNamespace="urn:test">
+          <xs:simpleType name="Quantity"><xs:restriction base="xs:positiveInteger"/></xs:simpleType>
+          <xs:element name="qty" type="t:Quantity"/>
+        </xs:schema>"#).unwrap();
+        fs::write(root.join("qty.xml"), "<qty xmlns='urn:test'>003</qty>").unwrap();
+        fs::write(root.join("bad.xml"), "<qty xmlns='urn:test'>0</qty>").unwrap();
+        fs::write(
+            root.join("other.xml"),
+            "<other><qty xmlns='urn:test'>5</qty></other>",
+        )
+        .unwrap();
+        let env = r#"<dependency type="feature" value="schemaImport"/>
+          <dependency type="feature" value="schemaValidation"/>
+          <environment>
+            <source role="." file="qty.xml" uri="focus.xml" validation="strict"/>
+            <source role="$doc" file="qty.xml" uri="var.xml" validation="strict"/>
+            <collection uri="items"><source file="qty.xml" uri="in-collection.xml" validation="strict"/></collection>
+            <schema uri="urn:test" file="qty.xsd"/>
+            <namespace prefix="t" uri="urn:test"/>
+            <param name="p" select="data($doc/*)" as="t:Quantity"/>
+          </environment>"#;
+        let test = r#"<test>. is doc('focus.xml') and $doc is doc('var.xml') and
+            collection('items') is doc('in-collection.xml') and
+            data(doc('focus.xml')/*) instance of t:Quantity and
+            data(collection('items')/*) instance of t:Quantity and $p eq 3</test>
+            <result><assert-true/></result>"#;
+        outcome_in(&root, &format!("{env}{test}")).unwrap();
+        outcome_in(
+            &root,
+            &format!(
+                "{env}<test>data(/*)</test><result><assert-type>t:Quantity</assert-type></result>"
+            ),
+        )
+        .unwrap();
+        run_case(&root,&format!("{env}<test>import schema namespace q='urn:test'; validate {{ &lt;q:qty>2&lt;/q:qty> }}</test><result><assert-type>schema-element(t:qty)</assert-type></result>"),true).unwrap();
+        let one = |mode: &str, file: &str, expr: &str| {
+            outcome_in(
+                &root,
+                &format!(
+                    r#"<environment>
+            <schema file="qty.xsd" uri="urn:test"/><source role="." validation="{mode}" file="{file}"/>
+            </environment><test>{expr}</test><result><assert-true/></result>"#
+                ),
+            )
+        };
+        one("skip", "bad.xml", "data(/*) instance of xs:untypedAtomic").unwrap();
+        one("lax", "other.xml", "data(/*/*) instance of xs:integer").unwrap();
+        for (mode, file) in [
+            ("strict", "bad.xml"),
+            ("strict", "other.xml"),
+            ("lax", "bad.xml"),
+        ] {
+            let (status, detail) = one(mode, file, "true()").unwrap_err();
+            assert_eq!(status, "SKIP");
+            assert!(detail.contains("source validation"), "{detail}");
+        }
+        let mismatch = env.replace("uri=\"urn:test\" file", "uri=\"urn:wrong\" file");
+        let err = outcome_in(&root, &format!("{mismatch}{test}")).unwrap_err();
+        assert!(err.1.contains("namespace mismatch"), "{err:?}");
         fs::remove_dir_all(dir).unwrap();
     }
 }

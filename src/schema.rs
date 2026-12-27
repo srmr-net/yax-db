@@ -72,6 +72,7 @@ pub struct TypeDefinition {
     pub(crate) facet_namespaces: Vec<HashMap<String, String>>,
     pub content: Option<Particle>,
     pub attributes: Vec<Declaration>,
+    pub(crate) lax_other_attributes: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -138,9 +139,16 @@ impl SchemaRegistry {
     /// Compile one schema atomically. References can use previously loaded
     /// namespaces. No external resources are fetched.
     pub fn load_xsd(&mut self, xml: &str) -> Result<(), SchemaError> {
+        self.load_schema(xml, None)
+    }
+    /// Check the catalog's expected target namespace before publishing any components.
+    pub fn load_xsd_for_namespace(&mut self, xml: &str, uri: &str) -> Result<(), SchemaError> {
+        self.load_schema(xml, Some(uri))
+    }
+    fn load_schema(&mut self, xml: &str, expected: Option<&str>) -> Result<(), SchemaError> {
         let doc = Document::from_xml(xml)?;
         let mut staged = self.clone();
-        compile::compile(&doc, &mut staged)?;
+        compile::compile(&doc, &mut staged, expected)?;
         *self = staged;
         Ok(())
     }

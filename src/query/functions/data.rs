@@ -86,7 +86,7 @@ pub(super) fn call<'a>(
         })
     };
     let doc = |u: &str| {
-        if let Some(node) = r.documents.get(u).and_then(|d| Node::stored(d, 0)) {
+        if let Some(node) = r.documents.get(u).cloned() {
             return Ok(Item::Node(node));
         }
         let resolver = r

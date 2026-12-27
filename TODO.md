@@ -68,7 +68,8 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Validate instance values, facets, content models and attribute uses against registered schemas.
 - [x] Expose validated types and values through XPath atomization and schema tests.
 - [x] Implement XQuery `import schema` and `validate` with explicit schema resolution.
-- [ ] Support schema-dependent QT environments.
+- [x] Support schema-dependent QT environments for the implemented XSD subset.
+- [ ] Implement update type propagation for validated sources.
 - [ ] Preserve types during schema-aware construction and support user-defined casts and constructors.
 - [ ] Add isolated workers and per-case timeouts to the QT runner.
 
@@ -141,7 +142,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Stage `fn:put()` outputs with URI conflict checks, serialization parameters and host-controlled publication.
 - [x] Support skip revalidation, updating transform returns and mixed private and stored targets in memory.
 - [ ] Resolve the six whitespace differences in the QT4 namespace propagation fixtures with the catalog maintainers.
-- [ ] Add schema-aware source validation and strict and lax revalidation.
+- [ ] Implement strict and lax update revalidation.
 - [ ] Evaluate optional static typing support for XQuery Update.
 
 ### Native XSLT 3.0 and future 4.0 support

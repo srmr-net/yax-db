@@ -18,8 +18,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   `annotate` for declaration lookup alone. Revalidate after edits or reopen.
   [Validated query nodes](xml-schema.md#query-integration) retain their typed
   values during navigation. XQuery imports host-registered XSD sources and
-  validates fresh copies in strict, lax or named-type mode. Schema-dependent
-  QT environments and automatic update revalidation remain pending.
+  validates fresh copies in strict, lax or named-type mode. The [QT runner](qt-conformance.md#schema-aware-environments)
+  validates sources against local fixtures. Automatic update revalidation
+  remains pending.
 - **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
   node IDs across generations. Rust commits validate a batch and rebuild
   the entire snapshot. CLI edits require an explicit generation. The
@@ -213,7 +214,7 @@ two million. These are medians over three runs.
 
 ### XQuery Update 3.0 on QT4
 
-The [update profile](qt-conformance.md#xquery-update-30) passes 1,384 of
+The [update profile](qt-conformance.md#xquery-update-30) passes 1,409 of
 1,508 in-scope cases. All 31 declaration tests pass with support for
 both `declare updating function` and `declare %updating function`. Dispatching update-enabled steps by expression class
 resolved 55 unexpected `XUST0002` errors and two skipped cases. All 105 `upd-TransformWith` cases pass. The operator
@@ -223,7 +224,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-29,725 of 31,549 QT3 cases and 29,822 of 33,108 QT4 cases. Indexed and
+30,317 of 31,549 QT3 cases and 30,423 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -258,29 +259,24 @@ sets had no mismatches. `prod-FunctionCall` passed 94 of 127 in scope,
 `prod-NamedFunctionRef` passed 552 of 556 and `prod-InlineFunctionExpr`
 passed 36 of 36. The remaining cases were skipped.
 
-The eleven FLWOR sets below had no mismatches. The counts exclude one
-out-of-scope `prod-LetClause` case and three `prod-WhereClause` cases.
+All 205 ordering and 135 window cases pass. Three mismatches remain
+across the eleven FLWOR sets. Counts exclude out-of-scope cases.
 
-| QT3 set | In scope | Passed | Rejected | Skipped |
+| QT3 set | In scope | Passed | Mismatches | Skipped |
 | --- | ---: | ---: | ---: | ---: |
-| `prod-ForClause` | 189 | 178 | 0 | 11 |
+| `prod-ForClause` | 189 | 188 | 1 | 0 |
 | `prod-LetClause` | 88 | 88 | 0 | 0 |
 | `prod-PositionalVar` | 34 | 34 | 0 | 0 |
 | `prod-AllowingEmpty` | 19 | 19 | 0 | 0 |
-| `prod-OrderByClause` | 205 | 139 | 0 | 66 |
+| `prod-OrderByClause` | 205 | 205 | 0 | 0 |
 | `prod-GroupByClause` | 36 | 36 | 0 | 0 |
 | `prod-WhereClause` | 82 | 82 | 0 | 0 |
 | `prod-CountClause` | 13 | 13 | 0 | 0 |
-| `prod-WindowClause` | 135 | 116 | 0 | 19 |
-| `prod-FLWORExpr` | 21 | 0 | 0 | 21 |
+| `prod-WindowClause` | 135 | 135 | 0 | 0 |
+| `prod-FLWORExpr` | 21 | 16 | 2 | 3 |
 | `prod-FLWORExpr.static-typing` | 28 | 0 | 0 | 28 |
-| **Total** | **850** | **705** | **0** | **145** |
+| **Total** | 850 | 816 | 3 | 31 |
 
-The 19 window skips and all 21 `prod-FLWORExpr` skips require schema
-support. The static typing set requires the optional static typing feature.
-
-The ordering skips cover 62 cases using a strictly validated source
-and four requiring schema imports.
 The QName permutation in `group-015` and the local function in `group-020` both pass.
 
 ### XPath 3.1 on QT3 and QT4
@@ -290,8 +286,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,635 (96.24%) | 4 | 825 | 15 | 1 |
-| QT4 | 23,232 | 21,632 (93.11%) | 7 | 1,572 | 14 | 7 |
+| QT3 | 22,480 | 21,808 (97.01%) | 4 | 639 | 15 | 14 |
+| QT4 | 23,232 | 21,804 (93.85%) | 7 | 1,387 | 14 | 20 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -301,12 +297,11 @@ records earlier milestones for functions, collections and XML assertions.
 Both catalogs gained 27 passes at `108afe0` compared with `537a5d2`,
 including `K-XQueryComment-20`, `K-FunctionCallExpr-7` and
 `K-FunctionCallExpr-8`. Both suites now pass `K-ErrorFunc-4a` and
-`CastableAs664`. The only remaining explicit QT3 mismatch in either
-language is `format-date-011`. QT4 corrects the week number for
+`CastableAs664`. One QT3 mismatch shared by both languages is `format-date-011`. QT4 corrects the week number for
 2006-01-30 and passes with the current implementation.
 
 The [four regression baselines](qt-conformance.md#2-run-and-compare)
-cover both languages on the pinned QT3 and QT4 revisions at `80cc2ed`.
+cover both languages on the pinned QT3 and QT4 revisions.
 The QT3 XPath refresh retained all 1,318 original passes and added 20,317.
 CI checks for lost passes and new panics, then compares each indexed result
 and diagnostic with the scan-only run. Review baseline changes separately.

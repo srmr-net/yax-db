@@ -178,7 +178,7 @@ pub(super) fn call<'a>(
                 ctx.resources
                     .documents
                     .iter()
-                    .filter(|(_, doc)| std::ptr::eq(**doc, d))
+                    .filter(|(_, doc)| std::ptr::eq(doc.document(), d))
                     .map(|(u, _)| u.as_str())
                     .min()
             }) else {
@@ -200,7 +200,7 @@ pub(super) fn call<'a>(
                 .resources
                 .documents
                 .iter()
-                .filter(|(_, doc)| std::ptr::eq(**doc, d))
+                .filter(|(_, doc)| std::ptr::eq(doc.document(), d))
                 .map(|(u, _)| u.clone())
                 .min()
                 .or_else(|| {

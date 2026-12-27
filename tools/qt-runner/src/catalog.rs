@@ -142,7 +142,9 @@ pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) ->
             || d.get("type") == "feature"
                 && matches!(
                     value,
-                    "serialization"
+                    "schemaImport"
+                        | "schemaValidation"
+                        | "serialization"
                         | "simple-uca-fallback"
                         | "advanced-uca-fallback"
                         | "olson-timezone"
