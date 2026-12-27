@@ -308,6 +308,12 @@ pub struct PendingUpdateList<'a> {
     sink: Sink<'a>,
 }
 
+pub(super) struct Checkpoint {
+    entries: usize,
+    roots: usize,
+    conflicts: std::collections::HashSet<(NodeRef, ErrorCode)>,
+}
+
 #[derive(Debug)]
 pub(super) struct Sink<'a> {
     pub(super) roots: Vec<Node<'a>>,
@@ -328,21 +334,40 @@ impl<'a> Sink<'a> {
             conflicts: Default::default(),
         }
     }
-    pub(super) fn checkpoint(&self) -> (usize, usize) {
-        (self.entries.len(), self.roots.len())
+    // A protected expression has its own conflict domain. Its successful
+    // updates merge into the enclosing list outside this try's handler.
+    pub(super) fn checkpoint(&mut self) -> Checkpoint {
+        Checkpoint {
+            entries: self.entries.len(),
+            roots: self.roots.len(),
+            conflicts: std::mem::take(&mut self.conflicts),
+        }
     }
-    pub(super) fn rollback(&mut self, (checkpoint, roots): (usize, usize)) {
-        for root in self.roots.drain(roots..) {
-            if let Some(index) = &mut self.constructed {
-                index.remove(&root.document().metadata().database_uuid);
+    pub(super) fn finish_try(
+        &mut self,
+        checkpoint: Checkpoint,
+        success: bool,
+    ) -> std::result::Result<(), ErrorCode> {
+        let inner = std::mem::replace(&mut self.conflicts, checkpoint.conflicts);
+        if success {
+            for entry in &self.entries[checkpoint.entries..] {
+                if let Some(code) = entry.action.conflict()
+                    && self.conflicts.contains(&(entry.target, code))
+                {
+                    return Err(code);
+                }
             }
-        }
-        self.modes.truncate(checkpoint);
-        for entry in self.entries.drain(checkpoint..) {
-            if let Some(code) = entry.action.conflict() {
-                self.conflicts.remove(&(entry.target, code));
+            self.conflicts.extend(inner);
+        } else {
+            for root in self.roots.drain(checkpoint.roots..) {
+                if let Some(index) = &mut self.constructed {
+                    index.remove(&root.document().metadata().database_uuid);
+                }
             }
+            self.modes.truncate(checkpoint.entries);
+            self.entries.truncate(checkpoint.entries);
         }
+        Ok(())
     }
     // A FLWOR may construct a separate tree for every tuple. Index these
     // roots by identity while retaining first-target order in the vector.
@@ -367,11 +392,12 @@ impl<'a> Sink<'a> {
             .iter()
             .any(|r| std::ptr::eq(r.document(), node.document()))
         {
-            return Err(if self.roots.first().is_some_and(|r| r.is_constructed()) {
-                XUDY0014
-            } else {
-                Unsupported
-            });
+            if !self.roots.first().is_some_and(|r| r.is_constructed()) {
+                return Err(Unsupported);
+            }
+            // A modify clause checks ownership after evaluating its entire
+            // body. A failed try branch may discard this target first.
+            self.roots.push(node.at(node.root_pre()));
         }
         Ok(())
     }

@@ -73,7 +73,21 @@ impl Query {
                     .as_ref()
                     .map(|sink| sink.lock().unwrap().checkpoint());
                 let epoch = binding::begin_try();
-                let err = match self.eval(body, ctx, locals) {
+                let result = self.eval(body, ctx, locals);
+                if let (Some(sink), Some(checkpoint)) = (&ctx.updates, checkpoint) {
+                    sink.lock()
+                        .unwrap()
+                        .finish_try(checkpoint, result.is_ok())
+                        .map_err(|code| {
+                            Error::new(
+                                &self.source,
+                                body.offset,
+                                code,
+                                "conflicting updates across try boundary",
+                            )
+                        })?;
+                }
+                let err = match result {
                     Ok(items) => return Ok(Stream::items(items)),
                     Err(e)
                         if e.phase == ErrorPhase::Dynamic
@@ -84,9 +98,6 @@ impl Query {
                     }
                     Err(e) => return Err(e),
                 };
-                if let (Some(sink), Some(checkpoint)) = (&ctx.updates, checkpoint) {
-                    sink.lock().unwrap().rollback(checkpoint);
-                }
                 let name = err
                     .error_name
                     .clone()

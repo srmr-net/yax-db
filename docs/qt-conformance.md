@@ -12,7 +12,7 @@ The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
 XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 1,340 passed (88.86%), 24 failed assertions or returned unexpected
+in scope, 1,348 passed (89.39%), 16 failed assertions or returned unexpected
 errors, 10 were rejected at compilation, one was unsupported during evaluation
 and 133 were skipped. Adding `transform with` gained 186 passes over the
 initial baseline of 998, including all 102 previously failing or rejected
@@ -21,6 +21,14 @@ cases in the 105-case `upd-TransformWith` set.
 All 31 `upd-FunctionDeclaration` cases pass. Legacy declarations and
 dispatch by linked expression class added 26 passes. Source-free execution
 added 61 passes, including all 58 remaining `upd-AdditionalTyping` cases.
+
+Namespace propagation and conflict timing added eight passes. All 25
+`upd-TryCatchExpression` cases pass. The six `upd-propagateNamespace`
+assertions still fail strict XML comparison. Their queries preserve single
+spaces between elements while their expected XML contains indented line
+breaks. Comparing the trees without whitespace-only text nodes confirmed
+the same names and namespace values in all six cases. The baseline retains
+the strict results.
 
 Each case starts from fresh fixtures. Within the update profile the
 compiled expression class determines execution, including when a converted

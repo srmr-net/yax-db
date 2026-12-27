@@ -913,3 +913,66 @@ fn source_free_updates_rollback_roots_and_conflicts() {
     );
     assert!(q("delete node <x/>").plan_updates(&d, &ctx).is_err());
 }
+
+#[test]
+fn update_conflicts_are_checked_at_their_merge_boundary() {
+    for (first, second, code) in [
+        ("rename node . as 'a'", "rename node . as 'b'", XUDY0015),
+        (
+            "replace node x with <b/>",
+            "replace node x with <c/>",
+            XUDY0016,
+        ),
+        (
+            "replace value of node x with 1",
+            "replace value of node x with 2",
+            XUDY0017,
+        ),
+    ] {
+        let protected = format!(
+            "<r><x/></r> transform with {{try {{ {first}, {second} }} catch * {{ delete node x }} }}"
+        );
+        assert_eq!(transformed(&protected).unwrap(), "<r/>");
+        let merged = format!(
+            "<r><x/></r> transform with {{ {first}, try {{ {second} }} catch * {{ () }} }}"
+        );
+        assert_eq!(transformed(&merged).unwrap_err().code, code);
+    }
+    let nested = "<r/> transform with { try { rename node . as 'a', try { rename node . as 'b' } catch * { () } } catch err:XUDY0015 { rename node . as 'caught' } }";
+    assert_eq!(transformed(nested).unwrap(), "<caught/>");
+}
+
+#[test]
+fn modify_checks_ownership_only_for_surviving_updates() {
+    let invalid =
+        "let $x := <x/> return <a/> transform with { try { delete node $x } catch * { () } }";
+    assert_eq!(transformed(invalid).unwrap_err().code, XUDY0014);
+    let discarded = "let $x := <x/> return <a/> transform with { try { delete node $x, error() } catch err:FOER0000 { insert node <b/> into . } }";
+    assert_eq!(transformed(discarded).unwrap(), "<a><b/></a>");
+}
+
+#[test]
+fn new_namespace_bindings_reach_literal_descendants_and_stop_at_shadowing() {
+    for update in [
+        "rename node . as 'p:r'",
+        "rename node @id as 'p:id'",
+        "insert node attribute p:new {1} into .",
+        "replace node @id with attribute p:new {1}",
+    ] {
+        for (mode, expected) in [("inherit", "new"), ("no-inherit", "absent")] {
+            let query = format!(
+                r#"declare copy-namespaces preserve, {mode};
+                declare namespace p="new";
+                let $r := <r id="1"><a><b/></a><c xmlns:p="local"><d/></c></r> transform with {{ {update} }}
+                return string-join((namespace-uri-for-prefix('p',$r),
+                    (namespace-uri-for-prefix('p',$r/a/b),'absent')[1],
+                    namespace-uri-for-prefix('p',$r/c/d)), ',')"#
+            );
+            assert_eq!(
+                transformed(&query).unwrap(),
+                format!("new,{expected},local"),
+                "{query}"
+            );
+        }
+    }
+}

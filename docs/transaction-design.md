@@ -70,7 +70,10 @@ before emitting nodes in preorder.
    replacement intact. Coalesce adjacent text and omit empty text.
 
 Each insertion and replacement copies its original payload with the
-originating query's namespace policy. Conflicts with existing bindings raise
+originating query's namespace policy. Under `inherit`, new prefix bindings
+from renames and attribute updates become declarations visible to existing
+descendants until shadowed. Under `no-inherit`, those bindings stay local.
+Conflicts with existing bindings raise
 `XUDY0023`. Conflicting new bindings raise `XUDY0024`. Validate final expanded
 attribute names even on detached elements. A stored document must have
 exactly one document element and no top-level text. Private XDM fragments

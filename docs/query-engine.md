@@ -145,6 +145,13 @@ Static errors, unsupported operations and errors in earlier bindings
 propagate past the handler, even when a lazy binding is first read inside
 the protected expression.
 
+An updating `try` checks duplicate renames and replacements within its
+own pending update list. A handler can catch those conflicts. Successful
+updates merge into the surrounding list after the protected expression
+finishes. A conflict at that boundary can be caught by an enclosing
+`try`. A transform checks target ownership after its modify clause
+finishes, so discarded updates cannot cause `XUDY0014`.
+
 Selected return branches stream. The engine materializes a `typeswitch`
 operand and buffers a protected `try` result so late errors discard all
 partial output. The usual one-million-item materialization limit applies.

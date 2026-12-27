@@ -45,6 +45,14 @@ impl Query {
         modify.updates = Some(sink.clone());
         self.eval(&t.modify, &modify, &mut vec![])?;
         let sink = sink.lock().unwrap();
+        if sink.roots.len() != roots.len() {
+            return Err(Error::new(
+                &self.source,
+                t.modify.offset,
+                XUDY0014,
+                "update target is outside the copied trees",
+            ));
+        }
         let changes = Changes::compile(&sink).map_err(|code| {
             Error::new(
                 &self.source,
@@ -113,7 +121,10 @@ fn copy_root<'a>(source: &Node<'_>, mode: CopyNamespaces) -> Result<Node<'a>, Er
 struct Effects<'b, 'a> {
     name: Option<Name<'b>>,
     value: Option<&'b str>,
-    attributes: Vec<&'b Node<'a>>,
+    attributes: Vec<(&'b Node<'a>, bool)>,
+    inherit_rename: bool,
+    namespaces: Vec<(String, String)>,
+    restrict_children: bool,
     inserts: Vec<(Placement, &'b [Node<'a>], CopyNamespaces)>,
     replacement: Option<(&'b [Node<'a>], CopyNamespaces)>,
     delete: bool,
@@ -199,8 +210,12 @@ impl<'b, 'a> Changes<'b, 'a> {
             };
             let effects = changes.by_target.entry(entry.target).or_default();
             match &entry.action {
-                Action::Rename(n) => effects.name = Some(*n),
+                Action::Rename(n) => {
+                    effects.name = Some(*n);
+                    effects.inherit_rename = mode.inherit;
+                }
                 Action::RenameComputed { prefix, name } => {
+                    effects.inherit_rename = mode.inherit;
                     effects.name = Some(Name {
                         prefix,
                         uri: &name.uri,
@@ -227,7 +242,7 @@ impl<'b, 'a> Changes<'b, 'a> {
                             .entry(key)
                             .or_default()
                             .attributes
-                            .extend(&nodes[..split]);
+                            .extend(nodes[..split].iter().map(|node| (node, mode.inherit)));
                         affected.insert(owner.order_key(), owner);
                     }
                     continue;
@@ -274,33 +289,37 @@ impl<'b, 'a> Changes<'b, 'a> {
         self.by_target.get(&reference(n)).unwrap_or(&self.empty)
     }
 
-    fn validate_element(&self, n: &Node<'a>) -> Result<(), ErrorCode> {
+    fn validate_element(&mut self, n: &Node<'a>) -> Result<(), ErrorCode> {
         let d = n.document();
         let p = n.pre();
         let existing = functions::nodes::bindings(d, p);
         let mut added = HashMap::new();
         let mut names = HashSet::new();
-        let mut binding = |name: Name<'_>, attribute: bool| -> Result<(), ErrorCode> {
-            if attribute && name.prefix.is_empty() {
-                return Ok(());
-            }
-            if existing
-                .get(name.prefix)
-                .is_some_and(|uri| *uri != name.uri)
-            {
-                return Err(XUDY0023);
-            }
-            if added
-                .insert(name.prefix.to_owned(), name.uri.to_owned())
-                .is_some_and(|uri| uri != name.uri)
-            {
-                return Err(XUDY0024);
-            }
-            Ok(())
-        };
+        let mut binding =
+            |name: Name<'_>, attribute: bool, inherit: bool| -> Result<(), ErrorCode> {
+                if attribute && name.prefix.is_empty() {
+                    return Ok(());
+                }
+                if existing
+                    .get(name.prefix)
+                    .is_some_and(|uri| *uri != name.uri)
+                {
+                    return Err(XUDY0023);
+                }
+                if !existing.contains_key(name.prefix) && !name.uri.is_empty() {
+                    let (uri, propagate) = added
+                        .entry(name.prefix.to_owned())
+                        .or_insert_with(|| (name.uri.to_owned(), false));
+                    if uri != name.uri {
+                        return Err(XUDY0024);
+                    }
+                    *propagate |= inherit;
+                }
+                Ok(())
+            };
         let effects = self.at(n);
         if let Some(name) = effects.name {
-            binding(name, false)?;
+            binding(name, false, effects.inherit_rename)?;
         }
         let mut attr = |name: Name<'_>| -> Result<(), ErrorCode> {
             if !names.insert((name.uri.to_owned(), name.local.to_owned())) {
@@ -311,22 +330,34 @@ impl<'b, 'a> Changes<'b, 'a> {
         for i in d.table().attributes(p).unwrap() {
             let a = self.at(&n.at(i));
             if let Some(name) = a.name {
-                binding(name, true)?;
+                binding(name, true, a.inherit_rename)?;
             }
-            if let Some((nodes, _)) = a.replacement {
+            if let Some((nodes, mode)) = a.replacement {
                 for node in nodes {
                     let name = node.document().name(node.pre()).unwrap();
-                    binding(name, true)?;
+                    binding(name, true, mode.inherit)?;
                     attr(name)?;
                 }
             } else if !a.delete {
                 attr(a.name.unwrap_or_else(|| d.name(i).unwrap()))?;
             }
         }
-        for node in &effects.attributes {
+        for &(node, inherit) in &effects.attributes {
             let name = node.document().name(node.pre()).unwrap();
-            binding(name, true)?;
+            binding(name, true, inherit)?;
             attr(name)?;
+        }
+        // Literal children inherit declarations, not bindings inferred from
+        // names. Promote only the bindings introduced by inheriting updates.
+        if !added.is_empty() {
+            let effects = self.by_target.entry(reference(n)).or_default();
+            for (prefix, (uri, inherit)) in added {
+                if inherit {
+                    effects.namespaces.push((prefix, uri));
+                } else {
+                    effects.restrict_children = true;
+                }
+            }
         }
         Ok(())
     }
@@ -408,7 +439,13 @@ impl<'b, 'a> Changes<'b, 'a> {
                     if !doc.inherits_namespaces(p) {
                         b.isolate_namespaces(owner);
                     }
-                    if doc.inherits_declarations_only(p) {
+                    if doc.inherits_declarations_only(p)
+                        || (p != n.root_pre()
+                            && doc
+                                .table()
+                                .parent(p)
+                                .is_some_and(|parent| self.at(&n.at(parent)).restrict_children))
+                    {
                         b.inherit_declarations_only(owner);
                     }
                     for (prefix, uri) in doc.declarations(p) {
@@ -421,10 +458,14 @@ impl<'b, 'a> Changes<'b, 'a> {
                         b.declare(owner, prefix, uri).map_err(build)?;
                         content.prefixes.insert(prefix.into(), uri.into());
                     }
+                    for (prefix, uri) in &e.namespaces {
+                        b.declare(owner, prefix, uri).map_err(build)?;
+                        content.prefixes.insert(prefix.clone(), uri.clone());
+                    }
                     for i in doc.table().attributes(p).unwrap() {
                         self.emit(&n.at(i), b, &mut content, retained)?;
                     }
-                    for attr in &e.attributes {
+                    for (attr, _) in &e.attributes {
                         attribute(
                             &mut content,
                             b,
