@@ -357,7 +357,10 @@ fn transform_errors_are_scoped() {
         ("copy $x := 1 modify () return $x", XUTY0013),
         ("copy $x := /r modify delete node /r/a return $x", XUDY0014),
         ("copy $x := /r modify 1 return $x", XUST0002),
-        ("copy $x := /r modify () return delete node $x", XUST0001),
+        (
+            "count(copy $x := /r modify () return delete node $x)",
+            XUST0001,
+        ),
         ("copy $x := delete node /r modify () return $x", XUST0001),
         (
             "copy $x := /r modify (rename node $x as 'a',rename node $x as 'b') return $x",
@@ -975,4 +978,54 @@ fn new_namespace_bindings_reach_literal_descendants_and_stop_at_shadowing() {
             );
         }
     }
+}
+
+#[test]
+fn updating_return_stages_private_and_bound_targets_together() {
+    let d = doc();
+    let query = q("declare revalidation skip;
+        copy $c := /r modify delete node $c/a[2]
+        return (rename node $c/a as 'new', insert node <stored/> into /r,
+                put($c,'urn:copy'), put(/r,'urn:db'))");
+    assert_eq!(query.expression_class(), ExpressionClass::Updating);
+    let ctx = DynamicContext::document(&d);
+    let result = query.apply_updates_with_puts(&[&d], &ctx).unwrap();
+    assert_eq!(result.constructed.len(), 1);
+    assert_eq!(result.documents.len(), 1);
+    assert_eq!(result.puts[0].bytes, br#"<r><new id="1">old</new></r>"#);
+    assert_eq!(
+        result.puts[1].bytes,
+        br#"<r><a id="1">old</a><a/><stored/></r>"#
+    );
+    assert!(query.apply_updates_with_puts(&[], &ctx).is_err());
+    assert_eq!(d.query("count(/r/stored)").unwrap(), ["0"]);
+}
+
+#[test]
+fn revalidation_modes_are_checked_statically() {
+    for (mode, expected) in [
+        ("skip; declare revalidation skip", XUST0003),
+        ("strict", XUST0026),
+        ("lax", XUST0026),
+        ("unknown", XPST0003),
+    ] {
+        let err = Query::xquery(&format!("declare revalidation {mode}; ()"))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, expected);
+        assert_eq!(err.phase, ErrorPhase::Static);
+    }
+}
+
+#[test]
+fn recursive_updates_share_the_pending_list() {
+    assert_eq!(
+        transformed(
+            "declare %updating function local:add($n, $i) {
+        if ($i gt 0) then (insert node <x/> into $n, local:add($n, $i - 1)) else ()
+    }; count((<a/> transform with {local:add(.,500)})/x)"
+        )
+        .unwrap(),
+        "500"
+    );
 }

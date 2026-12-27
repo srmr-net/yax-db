@@ -366,6 +366,7 @@ pub(super) fn parse(
     let mut seen_empty = false;
     let mut seen_copy = false;
     let mut seen_construction = false;
+    let mut seen_revalidation = false;
     let mut seen_ordering = false;
     let mut declared = std::collections::HashSet::new();
     let mut seen_space = false;
@@ -427,6 +428,22 @@ pub(super) fn parse(
                 locations,
                 offset,
             });
+            continue;
+        }
+        if p.next_is("revalidation") {
+            if seen_revalidation {
+                return Err(p.coded(XUST0003, "duplicate revalidation declaration"));
+            }
+            seen_revalidation = true;
+            p.pos += 2;
+            match p.peek() {
+                "skip" => p.pos += 1,
+                "strict" | "lax" => {
+                    return Err(p.coded(XUST0026, "schema revalidation is unavailable"));
+                }
+                _ => return Err(p.coded(XPST0003, "expected revalidation mode")),
+            }
+            p.expect(";")?;
             continue;
         }
         // All stored nodes are untyped. Stable document order is also a

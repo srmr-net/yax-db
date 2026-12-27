@@ -81,7 +81,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - **[Declared functions](query-engine.md#declared-xquery-functions).** Resolve
   expanded names and arities after parsing the prolog. Direct calls and
   named references share the typed closure evaluator. Each evaluation gets
-  its own global bindings. Named calls allow 128 levels of nesting.
+  its own global bindings. Named calls allow 128 levels of nesting for ordinary functions and 512 for updating functions.
 - **[Library modules](query-engine.md#library-modules-and-imports).** The
   compiler resolves source locations once and links public exports by
   expanded name and arity. Each evaluation shares globals across imports.
@@ -178,8 +178,11 @@ receiving list intact. See `tests/query_updates.rs` for examples.
 Rust and CLI queries. Sequential copy bindings create distinct XDM trees.
 The private update list accepts only these trees, then rebuilds them before
 streaming the return expression. Both the initial copies and rebuilt trees
-can be resident at once. Strict mode requires simple copy sources and
-returns, with an updating or vacuous modify clause.
+can be resident at once. Copy sources must be simple and
+the modify clause must be updating or vacuous. The return clause determines
+the expression class. An updating return contributes to the outer pending
+list. In-memory batches can stage private trees alongside bound documents.
+Persistent plans remain restricted to their original snapshot.
 
 `PendingUpdateList::apply()` builds a private candidate with the original
 database UUID. The shared transform engine resolves insertion positions,
@@ -202,7 +205,7 @@ two million. These are medians over three runs.
 
 ### XQuery Update 3.0 on QT4
 
-The [update profile](qt-conformance.md#xquery-update-30) passes 1,363 of
+The [update profile](qt-conformance.md#xquery-update-30) passes 1,384 of
 1,508 in-scope cases. All 31 declaration tests pass with support for
 both `declare updating function` and `declare %updating function`. Dispatching update-enabled steps by expression class
 resolved 55 unexpected `XUST0002` errors and two skipped cases. All 105 `upd-TransformWith` cases pass. The operator

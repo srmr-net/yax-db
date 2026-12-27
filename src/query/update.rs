@@ -33,6 +33,7 @@ fn vacuous(expr: &Expr) -> bool {
             else_branch,
             ..
         } => vacuous(then_branch) && vacuous(else_branch),
+        Kind::Transform(t) => vacuous(&t.result),
         Kind::Let(_, _, body) | Kind::For(_, _, body) => vacuous(body),
         Kind::Flwor(_, body) => vacuous(body),
         Kind::Control(control) => match control.as_ref() {
@@ -381,7 +382,7 @@ pub(super) struct Sink<'a> {
     pub(super) puts: Vec<Put<'a>>,
     put_start: usize,
     pub(super) roots: Vec<Node<'a>>,
-    // Only source-free evaluations may register new target trees.
+    // In-memory batches can register private trees after the bound documents.
     constructed: Option<std::collections::HashMap<uuid::Uuid, usize>>,
     pub(super) modes: Vec<CopyNamespaces>,
     pub(super) entries: Vec<PendingUpdate<'a>>,
@@ -468,14 +469,17 @@ impl<'a> Sink<'a> {
         target: NodeRef,
     ) -> std::result::Result<(), ErrorCode> {
         if let Some(index) = &mut self.constructed {
-            if !node.is_constructed() {
-                return Err(Unsupported);
-            }
-            let i = index.entry(target.database_uuid).or_insert_with(|| {
-                self.roots.push(node.at(node.root_pre()));
-                self.roots.len() - 1
-            });
-            if !std::ptr::eq(self.roots[*i].document(), node.document()) {
+            let i = match index.entry(target.database_uuid) {
+                std::collections::hash_map::Entry::Occupied(e) => *e.get(),
+                std::collections::hash_map::Entry::Vacant(e) if node.is_constructed() => {
+                    let i = self.roots.len();
+                    self.roots.push(node.at(node.root_pre()));
+                    e.insert(i);
+                    i
+                }
+                _ => return Err(Unsupported),
+            };
+            if !std::ptr::eq(self.roots[i].document(), node.document()) {
                 return Err(Unsupported);
             }
         } else if !self
@@ -546,7 +550,7 @@ impl<'a> PendingUpdateList<'a> {
 
     /// Stage candidate documents and serialized outputs without external I/O.
     pub fn apply_with_puts(&self) -> Result<UpdateResult<'a>> {
-        construct::apply_batch(&self.sink, false)
+        construct::apply_batch(&self.sink, 1)
     }
     /// Build a validated in-memory candidate. The base and any on-disk
     /// snapshot remain unchanged. An empty list preserves the generation.
@@ -744,6 +748,7 @@ fn check_positions(
             add(then_branch)?;
             add(else_branch)?;
         }
+        Kind::Transform(t) => add(&t.result)?,
         Kind::Let(_, _, body) | Kind::For(_, _, body) => add(body)?,
         Kind::Flwor(_, body) => add(body)?,
         Kind::Control(control) => match control.as_ref() {
@@ -803,22 +808,26 @@ impl Query {
         if !sink.puts.is_empty() {
             return Err(UpdateError::PutDestinationRequired);
         }
-        Ok(construct::apply_batch(&sink, false)?.documents)
+        Ok(construct::apply_batch(&sink, documents.len())?.documents)
     }
 
     /// Evaluate one update snapshot and stage all fn:put outputs in memory.
-    /// With no mutable documents, allow updates to constructed trees.
+    /// Constructed targets are returned separately from mutable documents.
     pub fn apply_updates_with_puts<'a>(
         &self,
         documents: &[&'a Document],
         context: &DynamicContext<'a>,
     ) -> Result<UpdateResult<'a>> {
         let mut sink = Sink::documents(documents)?;
-        if documents.is_empty() {
-            sink.constructed = Some(Default::default());
-        }
+        sink.constructed = Some(
+            documents
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (d.metadata().database_uuid, i))
+                .collect(),
+        );
         let sink = self.evaluate_updates(context.clone(), sink)?;
-        construct::apply_batch(&sink, documents.is_empty())
+        construct::apply_batch(&sink, documents.len())
     }
 
     /// Evaluate an updating or vacuous query without supplying a database.
@@ -835,7 +844,7 @@ impl Query {
         if !sink.puts.is_empty() {
             return Err(UpdateError::PutDestinationRequired);
         }
-        Ok(construct::apply_batch(&sink, true)?.constructed)
+        Ok(construct::apply_batch(&sink, 0)?.constructed)
     }
 
     fn evaluate_updates<'a>(

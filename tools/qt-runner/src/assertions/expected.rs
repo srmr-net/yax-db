@@ -1,8 +1,10 @@
 //! Prefer independent checks for literals before falling back to XPath expressions.
-use super::{Atomic, Item, equal, literal};
+use super::{Atomic, Item, NodeKind, ValueKind, equal, literal, xml};
 
 pub(super) enum Expected {
     Atom(Atomic),
+    Text(String),
+    EmptyElement(String),
     Array(Vec<Vec<Expected>>),
     Map(Vec<(Atomic, Vec<Expected>)>),
 }
@@ -88,6 +90,28 @@ fn sequence(text: &str, depth: usize) -> Option<Vec<Expected>> {
                 entries.push((literal(key)?, sequence(value, depth + 1)?));
             }
             out.push(Expected::Map(entries));
+        } else if let Some(body) = term.strip_prefix("element #") {
+            // QT4 literal unprefixed names with empty content.
+            let (name, content) = body.split_once('{')?;
+            let name = name.trim_end();
+            if content.trim() != "}"
+                || !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+            {
+                return None;
+            }
+            out.push(Expected::EmptyElement(format!("<{name}/>")));
+        } else if let Some(body) = term.strip_prefix("text") {
+            let body = body.trim_start().strip_prefix('{')?.strip_suffix('}')?;
+            let Atomic::String(value) = literal(body)? else {
+                return None;
+            };
+            if value.is_empty() {
+                return None;
+            }
+            out.push(Expected::Text(value));
         } else {
             out.push(Expected::Atom(literal(term)?));
         }
@@ -97,6 +121,13 @@ fn sequence(text: &str, depth: usize) -> Option<Vec<Expected>> {
 
 fn item_matches(got: &Item<'_>, want: &Expected) -> bool {
     match (got, want) {
+        (Item::Node(n), Expected::Text(value)) => {
+            n.kind() == NodeKind::Value(ValueKind::Text) && n.string_value() == *value
+        }
+        (Item::Node(n), Expected::EmptyElement(xml)) => {
+            matches!(n.kind(), NodeKind::Element(_))
+                && xml::matches(std::slice::from_ref(got), xml, true, false).unwrap_or(false)
+        }
         (Item::Atomic(a), Expected::Atom(b)) => {
             // Unlike value equality, deep equality treats two NaNs as equal.
             matches!((a.primitive(), b.primitive()), (Atomic::Double(x), Atomic::Double(y)) if x.is_nan() && y.is_nan())

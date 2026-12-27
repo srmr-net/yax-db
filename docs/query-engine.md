@@ -238,8 +238,8 @@ differ. Use a custom namespace or `declare default function namespace "urn:app";
 to define your own names. After changing the default, qualify standard
 functions with `fn:`.
 
-Functions can call later declarations and recurse mutually. A named call
-can enter up to 128 nested call levels. Deeper calls return `Unsupported`.
+Functions can call later declarations and recurse mutually. Ordinary named calls
+allow 128 nested levels and named updating calls allow 512. Deeper calls return `Unsupported`.
 Functions see module globals and their parameters. They start without the
 caller's focus or local bindings. Type annotations use the same conversions
 as inline functions. Named references, partial application, arrow calls and

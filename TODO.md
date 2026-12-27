@@ -134,6 +134,10 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Apply source-free updates to constructed trees and run the corresponding QT4 cases.
 - [x] Support multiple mutable documents in the update runner.
 - [x] Stage `fn:put()` outputs with URI conflict checks, serialization parameters and host-controlled publication.
+- [x] Support skip revalidation, updating transform returns and mixed private and stored targets in memory.
+- [ ] Resolve the six whitespace differences in the QT4 namespace propagation fixtures with the catalog maintainers.
+- [ ] Add schema-aware source validation and strict and lax revalidation.
+- [ ] Evaluate optional static typing support for XQuery Update.
 
 ### Native XSLT 3.0 and future 4.0 support
 

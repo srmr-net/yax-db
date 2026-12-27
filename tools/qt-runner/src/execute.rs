@@ -514,6 +514,26 @@ impl Set<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn literal_node_expectations_preserve_kind_and_content() {
+        for (query, expected, pass) in [
+            ("<x/>, text {'abc'}", "element #x {}, text {'abc'}", true),
+            ("<x>abc</x>", "element #x {}", false),
+            ("<x xmlns='urn:x'/>", "element #x {}", false),
+            ("'abc'", "text {'abc'}", false),
+        ] {
+            let case = format!(
+                "<test><![CDATA[{query}]]></test><result><assert-deep-eq>{expected}</assert-deep-eq></result>"
+            );
+            let result = run_case(Path::new("."), &case, true);
+            if pass {
+                result.unwrap()
+            } else {
+                assert_eq!(result.unwrap_err().0, "FAIL")
+            }
+        }
+    }
+
     fn outcome(case: &str) -> Check<()> {
         outcome_in(Path::new("."), case)
     }

@@ -12,9 +12,15 @@ The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
 including converted XQUTS cases. It uses XQuery 3.1 syntax and accepts
 XQUF 1.0+ and 3.0+ dependencies. The [tracked baseline](../tests/baselines/qt4-xquf-30.json)
 contains 1,510 cases. Two fall outside the selected versions. Of the 1,508
-in scope, 1,363 passed (90.38%), 7 failed assertions or returned unexpected
-errors, 4 were rejected at compilation, one was unsupported during evaluation
-and 133 were skipped. Adding `transform with` gained 186 passes over the
+in scope, 1,384 passed (91.78%), six failed strict XML comparisons and
+118 were skipped. No cases remain rejected or unsupported at runtime.
+
+The latest 21 gains cover mixed stored and constructed targets, updating
+return clauses, recursion, revalidation declarations and literal node
+assertions. The runner checks empty unprefixed element literals and text
+literals independently, preserving node kind, expanded names and content.
+
+Adding `transform with` gained 186 passes over the
 initial baseline of 998, including all 102 previously failing or rejected
 cases in the 105-case `upd-TransformWith` set.
 
@@ -60,10 +66,14 @@ cargo run --locked -p qt-runner -- --suite qt4 --language xquf30 --report target
 
 The regression test compares indexed execution with the baseline and
 checks every case against scan-only execution. The report lists individual
-errors and skip reasons. Without a mutable source, the runner applies
-updates to constructed trees and discards their private roots after each
-step. Schema validation, static typing and revalidation dependencies
-still limit coverage.
+errors and skip reasons. Each step can update constructed trees alongside
+mutable sources. Private roots are discarded after the step.
+
+The remaining skips comprise 31 schema validation dependencies, 19 sources
+requiring validation, 27 static typing dependencies and 41 revalidation
+conditions. The latter include one case requiring skip mode to be unavailable.
+The engine accepts `declare revalidation skip`, reports `XUST0003` for a
+duplicate declaration and reports `XUST0026` for strict or lax mode.
 
 ## Current state
 

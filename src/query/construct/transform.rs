@@ -148,21 +148,16 @@ type Retained = Vec<(usize, u64)>;
 
 pub(in crate::query) fn apply_batch<'a>(
     sink: &Sink<'a>,
-    private: bool,
+    document_count: usize,
 ) -> Result<update::UpdateResult<'a>, update::UpdateError> {
     let fail = |code| Error::new("", 0, code, "invalid pending update result");
     let changes = Changes::compile(sink).map_err(fail)?;
-    let (documents, constructed) = if private {
-        let roots = sink
-            .roots
-            .iter()
-            .map(|root| changes.apply(root))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(fail)?;
-        (vec![], roots)
-    } else {
-        (apply_documents(sink, &changes)?, vec![])
-    };
+    let documents = apply_documents(sink, &changes, document_count)?;
+    let constructed = sink.roots[document_count..]
+        .iter()
+        .map(|root| changes.apply(root))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(fail)?;
     let mut puts = Vec::with_capacity(sink.puts.len());
     for put in &sink.puts {
         let n = &put.node;
@@ -175,9 +170,9 @@ pub(in crate::query) fn apply_batch<'a>(
                 && let Some(pre) = doc.resolve(reference(n))
             {
                 Node::stored(doc, pre).unwrap()
-            } else if private && n.pre() == n.root_pre() {
-                constructed[i].clone()
-            } else if private || documents[i].is_some() {
+            } else if i >= document_count && n.pre() == n.root_pre() {
+                constructed[i - document_count].clone()
+            } else if i >= document_count || documents[i].is_some() {
                 // A detached element or a constructed descendant has no stable
                 // position in the rebuilt tree. Emit its own updated subtree.
                 let mut b = DocumentBuilder::fragment();
@@ -225,13 +220,14 @@ pub(in crate::query) fn apply_updates<'a>(
 fn apply_documents(
     sink: &Sink<'_>,
     changes: &Changes<'_, '_>,
+    document_count: usize,
 ) -> Result<Vec<Option<Document>>, update::UpdateError> {
     let touched: HashSet<_> = sink
         .entries
         .iter()
         .map(|entry| entry.target.database_uuid)
         .collect();
-    sink.roots
+    sink.roots[..document_count]
         .iter()
         .map(|root| {
             let base = root.document();

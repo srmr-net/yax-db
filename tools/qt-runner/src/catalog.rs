@@ -128,6 +128,10 @@ pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) ->
             if matches == matches!(d.get("satisfied"), "false" | "0") {
                 return Err(("NA", format!("spec {value}")));
             }
+        } else if updates && d.get("type") == "revalidation" {
+            if (value == "skip") == matches!(d.get("satisfied"), "false" | "0") {
+                return Err(("SKIP", format!("dependency revalidation {value}")));
+            }
         } else if updates && d.get("type") == "feature" && value == "XQUpdate"
             || matches!(
                 (d.get("type"), value),

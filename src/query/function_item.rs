@@ -483,7 +483,14 @@ impl<'a> FunctionItem<'a> {
                 evaluation,
                 scan_only,
             } => {
-                if depth >= call_limit(name) {
+                // Named updating calls share one pending list and return no
+                // value stream. Keep a separate bound for recursive updates.
+                let limit = if name.is_some() && definition.is_updating() {
+                    512
+                } else {
+                    call_limit(name)
+                };
+                if depth >= limit {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }
                 let updates = if definition.is_updating() {
