@@ -19,14 +19,17 @@ impl StaticContext {
         if hints.is_empty() {
             sources.extend(
                 self.schema_sources
-                    .values()
-                    .filter(|(ns, _)| ns == uri)
-                    .map(|(_, xml)| xml.clone()),
+                    .iter()
+                    .filter(|(_, (ns, _))| ns == uri)
+                    .map(|(loc, (_, xml))| (loc.clone(), xml.clone(), Some(uri.to_owned()))),
             );
         } else {
             for hint in hints {
                 let location = functions::resolve_uri(hint, self.base_uri.as_deref())
                     .map_err(|_| "invalid schema location or missing base URI")?;
+                if sources.iter().any(|(loc, _, _)| loc == &location) {
+                    continue;
+                }
                 let source = if let Some((_, source)) = self.schema_sources.get(&location) {
                     source.clone()
                 } else if let Some(resolve) = &self.schema_resolver
@@ -36,21 +39,25 @@ impl StaticContext {
                 } else {
                     continue;
                 };
-                if !sources.contains(&source) {
-                    sources.push(source)
-                }
+                sources.push((location, source, Some(uri.to_owned())));
             }
         }
         if sources.is_empty() {
             return Err(format!("no schema registered for {uri}"));
         }
-        let registry = Arc::make_mut(&mut self.schemas);
-        for xml in sources {
-            registry
-                .load_xsd_for_namespace(&xml, uri)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        let registered: Vec<_> = self
+            .schema_sources
+            .iter()
+            .map(|(loc, (ns, _))| (loc.clone(), ns.clone()))
+            .collect();
+        Arc::make_mut(&mut self.schemas)
+            .load_sources(sources, &registered, |location| {
+                self.schema_sources
+                    .get(location)
+                    .map(|(_, xml)| xml.to_string())
+                    .or_else(|| self.schema_resolver.as_ref()?(location).ok())
+            })
+            .map_err(|e| e.to_string())
     }
 }
 

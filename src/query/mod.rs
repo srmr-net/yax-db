@@ -442,7 +442,7 @@ impl StaticContext {
     pub fn schema_registry(&self) -> &crate::schema::SchemaRegistry {
         &self.schemas
     }
-    /// Resolve explicit schema location hints under a host-defined access policy.
+    /// Resolve XQuery schema hints and nested XSD imports and includes under host policy.
     /// Unavailable hints are skipped. Imports still require a matching schema.
     pub fn set_schema_resolver(
         &mut self,

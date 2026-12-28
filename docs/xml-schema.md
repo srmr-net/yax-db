@@ -38,9 +38,36 @@ Supported components include
 - Global and local declarations, references, form defaults, explicit
   qualification, required attributes, nillability and value constraints.
 
-The compiler accepts imports of the built-in XML namespace. Other imports,
-includes and XSD 1.1 assertions remain unsupported. Loading a schema never
-retrieves a URL or opens a referenced file.
+### Schema composition
+
+Use `SchemaRegistry::load_xsd_with_resolver` for a root schema with an
+absolute location. The callback receives absolute URIs and returns
+`Some(xml)` for permitted resources or `None` otherwise. The compiler
+performs no file or network I/O. Relative locations use the referring
+schema's URI and any `xml:base` on the schema and directive.
+
+```rust
+registry.load_xsd_with_resolver("https://example.org/root.xsd", root, |uri| {
+    match uri {
+        "https://example.org/types.xsd" => Some(types.to_owned()),
+        _ => None,
+    }
+})?;
+```
+
+Use `load_xsd_sources` for multiple roots. Supply each location, schema text
+and optional expected target namespace. The compiler links the entire graph
+before publishing changes. Cycles and repeated paths share components.
+Conflicting definitions and namespace mismatches fail the whole load.
+Each document retains its namespace bindings and form defaults.
+
+- `xs:include` requires a location. A schema without a target namespace
+  adopts the including namespace and can be reused in multiple namespaces.
+- `xs:import` references a different namespace. Omit `namespace` to import
+  declarations with no namespace. Imports without a location use loaded
+  namespaces, other roots or XQuery sources registered for that namespace.
+- The graph is limited to 4,096 distinct resolution requests. `xs:redefine`,
+  `xs:override` and XSD 1.1 assertions remain unsupported.
 
 ### Derivation checks
 
@@ -152,7 +179,8 @@ that compilation. Unknown locations and mismatched target namespaces raise
 `XQST0059`. Duplicate schema imports raise `XQST0058`. For location hints, a host can
 install `StaticContext::set_schema_resolver`. Unavailable locations are
 skipped if another hint supplies the schema. Each source must match the
-target namespace. No implicit file or network resolver is installed.
+target namespace. Nested dependencies use registered locations first, then
+the same host resolver. No implicit file or network resolver is installed.
 
 A [validate expression](https://www.w3.org/TR/xquery-31/#id-validate)
 returns a fresh, parentless copy. Schema defaults can add attributes and

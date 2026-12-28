@@ -1,5 +1,5 @@
 {
-  "base_commit": "adcfb14d0e47d690f67eb9567a7568e4b0527b94",
+  "base_commit": "e79c40ca746c59634244efe7045e5a6a68bbff45",
   "config": {
     "catalog_order_sha256": "add1120b80a74478e3eb7d7abe6ebb7a452a4989813a6d97eefbf6a6bf86fa5c",
     "format": 1,
@@ -11,8 +11,8 @@
   "counts": {
     "FAIL": 10,
     "NA": 17783,
-    "PASS": 30945,
-    "SKIP": 2132,
+    "PASS": 30952,
+    "SKIP": 2125,
     "UNSUPPORTED": 21
   },
   "reasons": {
@@ -34,7 +34,6 @@
     "SKIP: dependency feature moduleImport": 13,
     "SKIP: dependency feature non_empty_sequence_collection": 21,
     "SKIP: dependency feature remote_http": 2,
-    "SKIP: dependency feature schema-location-hint": 3,
     "SKIP: dependency feature staticTyping": 76,
     "SKIP: dependency format-integer-sequence Α": 1,
     "SKIP: dependency format-integer-sequence α": 1,
@@ -73,7 +72,6 @@
     "SKIP: invalid UTF-8 fixture": 1,
     "SKIP: invalid catalog module": 1,
     "SKIP: invalid static base URI": 11,
-    "SKIP: schema SchemaImport/qischema032.xsd: unsupported schema component: import": 4,
     "SKIP: unsupported source document": 16,
     "SKIP: unverified error code": 17,
     "UNSUPPORTED: JSON parsing option": 15,
@@ -785,7 +783,7 @@
     "prod-QuantifiedExpr": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPNPNPNNNNNNPPPPPNNNNNNNNNNN",
     "prod-RecordType": "NNNNNNNNNNNNNNNNNNNNNNN",
     "prod-ReturnClause": "PPPPPPPPPPPPPPPPPPPPP",
-    "prod-SchemaImport": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPNPPPSSSSPPSSPPPPPPPPPPPPPPPPSPPPPPPPPPPPPPPPPPPNNPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSPPPPPPPPPPPPPPPPPPP",
+    "prod-SchemaImport": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPNPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPNNPPPPPPPPPPSSSSSSSSSSSSSSSSSSSSSSPPPPPPPPPPPPPPPPPPP",
     "prod-SequenceType": "PPPPPPPPPPPPPPPPPPPPPNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
     "prod-SquareArrayConstructor": "PPPPPPP",
     "prod-StepExpr": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPNNNNNNNNNNNPPPPNPPNPNPPNPPPPPPPPPPPPPP",
@@ -869,5 +867,5 @@
     "xs-numeric": "PPPPPPPPPPPPPPPPPPPPPP",
     "xs-token": "PPNPPPP"
   },
-  "source_sha256": "11f23bba1cb3434cdd0ddc7dd258993b8e40a7f16f453145fee839b86d84e439"
+  "source_sha256": "35ee8e0551be6e0eb6a035809c92b16e574cd966a10be2e6ace6e2690d66e4da"
 }

@@ -7,6 +7,7 @@ mod value;
 pub use validate::ValidationError;
 mod builtin;
 mod compile;
+mod compose;
 use crate::{Document, NodeKind, NodeRef, ValueKind, query::QName};
 pub(crate) use builtin::atomic_parent;
 pub(crate) use compile::target_namespace;
@@ -102,6 +103,9 @@ pub struct Notation {
 #[derive(Debug, Clone)]
 pub struct SchemaRegistry {
     pub(crate) targets: std::collections::HashSet<String>,
+    groups: HashMap<(bool, QName), (std::sync::Arc<compile::Source>, usize)>,
+    group_types: HashMap<(u64, usize), TypeId>,
+    locations: HashMap<(String, String), String>,
     notations: HashMap<QName, Notation>,
     constraints: HashMap<QName, identity::Constraint>,
     types: Vec<TypeDefinition>,
@@ -115,6 +119,9 @@ impl Default for SchemaRegistry {
     fn default() -> Self {
         let mut r = Self {
             targets: Default::default(),
+            groups: HashMap::new(),
+            group_types: HashMap::new(),
+            locations: HashMap::new(),
             notations: HashMap::new(),
             constraints: HashMap::new(),
             types: vec![],
@@ -168,17 +175,11 @@ impl SchemaRegistry {
         self.load_schema(xml, Some(uri))
     }
     fn load_schema(&mut self, xml: &str, expected: Option<&str>) -> Result<(), SchemaError> {
-        let doc = Document::from_xml(xml)?;
-        let mut staged = self.clone();
-        use sha2::{Digest, Sha256};
-        compile::compile(
-            &doc,
-            &mut staged,
-            expected,
-            &format!("{:x}", Sha256::digest(xml.as_bytes())),
-        )?;
-        *self = staged;
-        Ok(())
+        self.load_sources(
+            vec![(String::new(), xml.into(), expected.map(str::to_owned))],
+            &[],
+            |_| None,
+        )
     }
 
     pub fn type_id(&self, uri: &str, local: &str) -> Option<TypeId> {

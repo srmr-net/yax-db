@@ -83,7 +83,9 @@ source precedes its schema. Global environments resolve files relative to the
 catalog. Local and inline environments use the test set directory. A supplied
 schema URI must match the target namespace. The runner resolves explicit
 XQuery schema locations inside the canonical suite root and skips unavailable
-hints when another succeeds. It never fetches schemas from the network.
+hints when another succeeds. It links multipart schema hints together and
+resolves nested imports and includes relative to each XSD inside the same
+suite root. It never fetches schemas from the network.
 The XPath functions namespace has an embedded schema for analyzed strings
 and validated JSON trees.
 
@@ -143,8 +145,11 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 30,824 (97.70%) | 0 | 702 | 22 | 1 |
-| QT4 | 33,108 | 30,945 (93.47%) | 0 | 2,132 | 21 | 10 |
+| QT3 | 31,549 | 30,831 (97.72%) | 0 | 695 | 22 | 1 |
+| QT4 | 33,108 | 30,952 (93.49%) | 0 | 2,125 | 21 | 10 |
+
+Schema composition and multipart location hints added seven XQuery passes
+per catalog in `prod-SchemaImport`, with no regressions in any profile.
 
 Identity constraints, derivation checks and XML fixture decoding added
 47 QT3 and 49 QT4 XQuery passes, plus two XPath passes per catalog.
@@ -404,8 +409,8 @@ the suite revision, language, ordered case digest and per-case outcomes.
 
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
-| QT3 | [21,876 passes](../tests/baselines/xpath-31.json) | [30,824 passes](../tests/baselines/xquery-31.json) |
-| QT4 | [21,872 passes](../tests/baselines/qt4-xpath-31.json) | [30,945 passes](../tests/baselines/qt4-xquery-31.json) |
+| QT3 | [21,876 passes](../tests/baselines/xpath-31.json) | [30,831 passes](../tests/baselines/xquery-31.json) |
+| QT4 | [21,872 passes](../tests/baselines/qt4-xpath-31.json) | [30,952 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
 root after initializing both submodules. The larger stack accommodates

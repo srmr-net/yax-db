@@ -145,6 +145,7 @@ pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) ->
                 && matches!(
                     value,
                     "schemaImport"
+                        | "schema-location-hint"
                         | "schemaValidation"
                         | "typedData"
                         | "serialization"

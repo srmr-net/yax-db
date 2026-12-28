@@ -75,7 +75,8 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Check derivations for supported XSD components and enforce key, keyref and unique constraints.
 - [x] Persist validated types and atomic values in owned and mapped snapshots.
 - [x] Check unique particle attribution across groups, extensions and substitution members.
-- [ ] Support additional XSD composition forms, including imports and includes.
+- [x] Link XSD imports and includes through host-controlled schema resolution.
+- [ ] Support XSD component redefinition with `xs:redefine`.
 - [ ] Add isolated workers and per-case timeouts to the QT runner.
 
 ### Native XPath

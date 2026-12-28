@@ -87,6 +87,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   initializer retain node identity. Unordered mode keeps stable order.
   Construction preserves typed subtrees by default. Use `strip` for untyped
   copies. Schema imports expose constructors, casts and pure union tests.
+  The [schema compiler](xml-schema.md#schema-composition) links imports and
+  includes through registered sources and the host resolver.
 - **[String constructors and pragmas](query-engine.md#string-constructors-and-pragmas).**
   Interpolations reuse streamed XML simple content. Unknown pragmas run
   their fallback expression. Extension annotations are syntax-checked.
@@ -227,7 +229,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-30,824 of 31,549 QT3 cases and 30,945 of 33,108 QT4 cases. Indexed and
+30,831 of 31,549 QT3 cases and 30,952 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -304,7 +306,7 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
-1. Expand XSD schema imports and includes with explicit host resolution.
+1. Extend schema composition to support `xs:redefine`.
 2. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
 3. Add isolated conformance workers and per-case timeouts.
 4. Review the two QT4 namespace expectations and the processing instruction
@@ -314,7 +316,7 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Resume development
 
-The latest serial and parallel workspace runs each passed **450 tests with eight ignored**.
+The latest serial and parallel workspace runs each passed **475 tests with eight ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

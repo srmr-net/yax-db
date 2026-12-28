@@ -297,7 +297,8 @@ types without checking the values. Neither call changes the document.
 To save the typed view, call `schemas.validated_document(&doc)?` and
 `save_new` on the returned document. Owned and mapped reads restore its
 annotations. Keep the schema available for future revalidation.
-See [XML Schema support](docs/xml-schema.md) for scope and limits.
+For multipart schemas, use `load_xsd_with_resolver` to supply imported and
+included documents by absolute URI. See [XML Schema support](docs/xml-schema.md) for scope and limits.
 
 ## Query validated XML
 

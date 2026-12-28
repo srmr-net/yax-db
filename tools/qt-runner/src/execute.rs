@@ -178,7 +178,7 @@ impl Set<'_> {
         });
         sc.set_schema_resolver(local_text.clone());
         ctx.set_text_resolver(local_text.clone());
-        ctx.set_xml_entity_resolver(local_text);
+        ctx.set_xml_entity_resolver(local_text.clone());
         let mut context_select = None;
         let mut params = vec![];
         let mut computed_collections = vec![];
@@ -214,6 +214,7 @@ impl Set<'_> {
             // Sources may precede the schema that declares their root.
             if env.child("schema").is_some() {
                 let mut registry = SchemaRegistry::default();
+                let mut roots = vec![];
                 for schema in env.named("schema") {
                     if !matches!(schema.get("xsd-version"), "" | "1.0") {
                         return Err(skip("unsupported XSD version"));
@@ -230,11 +231,28 @@ impl Set<'_> {
                         .attr("file")
                         .ok_or_else(|| skip("schema without local fixture"))?;
                     let text = read(dir, file, self.root)?;
-                    let loaded = match schema.attr("uri") {
-                        Some(uri) => registry.load_xsd_for_namespace(&text, uri),
-                        None => registry.load_xsd(&text),
-                    };
-                    loaded.map_err(|e| skip(format!("schema {file}: {e}")))?;
+                    let path = dir
+                        .join(file)
+                        .canonicalize()
+                        .map_err(|_| skip("invalid schema path"))?;
+                    let relative = path
+                        .strip_prefix(self.root)
+                        .map_err(|_| skip("schema outside suite"))?;
+                    roots.push((
+                        format!("https://suite.invalid/{}", relative.to_string_lossy()),
+                        text.into(),
+                        schema.attr("uri").map(str::to_owned),
+                    ));
+                }
+                if !roots.is_empty() {
+                    registry
+                        .load_xsd_sources(roots, |uri| local_text(uri).ok())
+                        .map_err(|e| {
+                            skip(format!(
+                                "schema {}: {e}",
+                                env.child("schema").unwrap().get("file")
+                            ))
+                        })?;
                 }
                 sc.set_schema_registry(registry);
             }
@@ -1041,6 +1059,28 @@ mod tests {
             assert_eq!(status, "SKIP");
             assert!(detail.contains("source validation"), "{detail}");
         }
+        // Resolve dependencies relative to the environment schema, independent
+        // of the query's static base. A listed dependency is compiled only once.
+        fs::create_dir(root.join("schemas")).unwrap();
+        fs::write(
+            root.join("schemas/main.xsd"),
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:test">
+          <xs:include schemaLocation="../qty.xsd"/>
+        </xs:schema>"#,
+        )
+        .unwrap();
+        let composed = env
+            .replace(
+                "<environment>",
+                r#"<environment><static-base-uri uri="https://elsewhere.invalid/q"/>"#,
+            )
+            .replace("qty.xsd", "schemas/main.xsd");
+        outcome_in(&root, &format!("{composed}{test}")).unwrap();
+        let listed = composed.replace(
+            "</environment>",
+            r#"<schema file="qty.xsd"/></environment>"#,
+        );
+        outcome_in(&root, &format!("{listed}{test}")).unwrap();
         let mismatch = env.replace("uri=\"urn:test\" file", "uri=\"urn:wrong\" file");
         let err = outcome_in(&root, &format!("{mismatch}{test}")).unwrap_err();
         assert!(err.1.contains("namespace mismatch"), "{err:?}");

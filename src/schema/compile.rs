@@ -2,23 +2,24 @@ use super::*;
 use crate::import::ncname;
 use SchemaError::{Invalid, Unsupported};
 use derivation::*;
+use std::sync::Arc;
 type Result<T> = std::result::Result<T, SchemaError>;
 
 #[derive(Clone, Copy)]
-pub(super) struct Element<'a>(&'a Document, usize);
+pub(super) struct Element<'a>(&'a Source, usize);
 impl<'a> Element<'a> {
     pub(super) fn kind(self) -> Result<&'a str> {
-        let n = self.0.name(self.1).unwrap();
+        let n = self.0.doc.name(self.1).unwrap();
         if n.uri != XSD {
             return Err(Invalid(format!("expected XSD component, found {n:?}")));
         }
         Ok(n.local)
     }
     pub(super) fn attr(self, key: &str) -> Option<&'a str> {
-        self.0.table().attributes(self.1)?.find_map(|i| {
-            let n = self.0.name(i)?;
+        self.0.doc.table().attributes(self.1)?.find_map(|i| {
+            let n = self.0.doc.name(i)?;
             if n.uri.is_empty() && n.local == key {
-                self.0.value(i)
+                self.0.doc.value(i)
             } else {
                 None
             }
@@ -36,7 +37,7 @@ impl<'a> Element<'a> {
         }
     }
     pub(super) fn children(self) -> impl Iterator<Item = Self> {
-        let table = self.0.table();
+        let table = self.0.doc.table();
         std::iter::successors(table.first_child(self.1), move |&p| table.next_sibling(p))
             .filter(move |&p| matches!(table.records()[p].kind(), NodeKind::Element(_)))
             .map(move |p| Self(self.0, p))
@@ -53,11 +54,19 @@ impl<'a> Element<'a> {
         }
         let uri = self
             .0
+            .doc
             .namespace_scope(self.1)
             .find(|(p, _)| *p == prefix)
             .map(|(_, u)| u)
             .or_else(|| prefix.is_empty().then_some(""))
             .ok_or_else(|| Invalid(format!("unbound prefix {prefix}")))?;
+        // Chameleon includes adopt the including namespace for component
+        // references that would otherwise have no namespace.
+        let uri = if uri.is_empty() && self.0.adopted {
+            &self.0.target
+        } else {
+            uri
+        };
         Ok(name(uri, local))
     }
 }
@@ -70,157 +79,226 @@ fn qualified(form: &str) -> Result<bool> {
     }
 }
 
-struct Compiler<'a> {
-    registry: &'a mut SchemaRegistry,
-    target: &'a str,
+#[derive(Debug, Default)]
+struct SchemaDefaults {
     final_default: u8,
     block_default: u8,
     elements_qualified: bool,
     attributes_qualified: bool,
-    ids: HashMap<usize, TypeId>,
-    groups: HashMap<(bool, QName), usize>,
+}
+#[derive(Debug)]
+pub(super) struct Source {
+    pub(super) doc: Document,
+    pub(super) target: String,
+    adopted: bool,
+    defaults: SchemaDefaults,
+    pub(super) digest: String,
+}
+impl Source {
+    pub(super) fn parse(xml: &str, adopt: Option<&str>) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        let mut source = Self {
+            doc: Document::from_xml(xml)?,
+            target: String::new(),
+            adopted: false,
+            defaults: SchemaDefaults::default(),
+            digest: format!("{:x}", Sha256::digest(xml.as_bytes())),
+        };
+        let root = source.root()?;
+        let target = root.attr("targetNamespace");
+        if matches!(target, Some(XSD | "")) {
+            return Err(Invalid("invalid target namespace".into()));
+        }
+        let defaults = SchemaDefaults {
+            final_default: methods(
+                root.attr("finalDefault"),
+                EXTENSION | RESTRICTION | LIST | UNION,
+                0,
+            )?,
+            block_default: methods(
+                root.attr("blockDefault"),
+                EXTENSION | RESTRICTION | SUBSTITUTION,
+                0,
+            )?,
+            elements_qualified: qualified(
+                root.attr("elementFormDefault").unwrap_or("unqualified"),
+            )?,
+            attributes_qualified: qualified(
+                root.attr("attributeFormDefault").unwrap_or("unqualified"),
+            )?,
+        };
+        let adopted = target.is_none() && adopt.is_some_and(|ns| !ns.is_empty());
+        source.target = target.or(adopt).unwrap_or("").to_owned();
+        source.adopted = adopted;
+        source.defaults = defaults;
+        Ok(source)
+    }
+    pub(super) fn root(&self) -> Result<Element<'_>> {
+        let root = Element(self, 0)
+            .children()
+            .next()
+            .ok_or_else(|| Invalid("missing schema".into()))?;
+        if root.kind()? != "schema" {
+            return Err(Invalid("expected xs:schema".into()));
+        }
+        Ok(root)
+    }
+}
+impl<'d> Element<'d> {
+    fn key(self) -> (u64, usize) {
+        (self.0.doc.tree_order, self.1)
+    }
+    pub(super) fn xml_base(self) -> Option<&'d str> {
+        self.0.doc.table().attributes(self.1)?.find_map(|i| {
+            let n = self.0.doc.name(i)?;
+            (n.uri == "http://www.w3.org/XML/1998/namespace" && n.local == "base")
+                .then(|| self.0.doc.value(i))
+                .flatten()
+        })
+    }
+}
+struct Compiler<'a> {
+    registry: &'a mut SchemaRegistry,
+    ids: HashMap<(u64, usize), TypeId>,
     group_budget: std::cell::Cell<usize>,
 }
-
-pub(super) fn compile(
-    doc: &Document,
-    registry: &mut SchemaRegistry,
-    expected: Option<&str>,
-    schema_digest: &str,
-) -> Result<()> {
-    let root = Element(doc, 0)
-        .children()
-        .next()
-        .ok_or_else(|| Invalid("missing schema".into()))?;
-    if root.kind()? != "schema" {
-        return Err(Invalid("expected xs:schema".into()));
-    }
-    let target = root.attr("targetNamespace").unwrap_or("");
-    if target == XSD || root.attr("targetNamespace") == Some("") {
-        return Err(Invalid("invalid target namespace".into()));
-    }
-    if expected.is_some_and(|uri| uri != target) {
-        return Err(Invalid("catalog target namespace mismatch".into()));
-    }
-    registry.targets.insert(target.into());
+pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) -> Result<()> {
+    let start = registry.types.len();
     let mut c = Compiler {
+        ids: registry.group_types.clone(),
         registry,
-        target,
-        final_default: methods(
-            root.attr("finalDefault"),
-            EXTENSION | RESTRICTION | LIST | UNION,
-            0,
-        )?,
-        block_default: methods(
-            root.attr("blockDefault"),
-            EXTENSION | RESTRICTION | SUBSTITUTION,
-            0,
-        )?,
-        elements_qualified: qualified(root.attr("elementFormDefault").unwrap_or("unqualified"))?,
-        attributes_qualified: qualified(
-            root.attr("attributeFormDefault").unwrap_or("unqualified"),
-        )?,
-        ids: HashMap::new(),
-        groups: HashMap::new(),
         group_budget: std::cell::Cell::new(65536),
     };
-    let start = c.registry.types.len();
-    // Reserve named and anonymous components before resolving forward references.
-    let mut work = vec![root];
     let mut types = vec![];
-    while let Some(e) = work.pop() {
-        if matches!(e.kind()?, "complexType" | "simpleType") {
-            let global = doc.table().parent(e.1) == Some(root.1);
-            let id = TypeId(c.registry.types.len());
-            let mut def = TypeDefinition {
-                complex: e.kind()? == "complexType",
-                abstract_type: e.boolean("abstract")?,
-                exclusions: methods(
-                    e.attr("final"),
-                    if e.kind()? == "complexType" {
-                        EXTENSION | RESTRICTION
-                    } else {
-                        RESTRICTION | LIST | UNION
-                    },
-                    c.final_default,
-                )?,
-                block: methods(e.attr("block"), EXTENSION | RESTRICTION, c.block_default)?,
-                method: RESTRICTION,
-                ..Default::default()
-            };
-            if global {
-                let q = c.declared_name(e, true, false)?;
-                if c.registry.names.insert(q.clone(), id).is_some() {
-                    return Err(Invalid(format!("duplicate type {q:?}")));
+    for source in sources {
+        let root = source.root()?;
+        let doc = &source.doc;
+        c.registry.targets.insert(source.target.clone());
+        // Reserve named and anonymous components before resolving forward references.
+        let mut work = vec![root];
+
+        while let Some(e) = work.pop() {
+            if matches!(e.kind()?, "complexType" | "simpleType") {
+                let global = doc.table().parent(e.1) == Some(root.1);
+                let id = TypeId(c.registry.types.len());
+                let mut def = TypeDefinition {
+                    complex: e.kind()? == "complexType",
+                    abstract_type: e.boolean("abstract")?,
+                    exclusions: methods(
+                        e.attr("final"),
+                        if e.kind()? == "complexType" {
+                            EXTENSION | RESTRICTION
+                        } else {
+                            RESTRICTION | LIST | UNION
+                        },
+                        source.defaults.final_default,
+                    )?,
+                    block: methods(
+                        e.attr("block"),
+                        EXTENSION | RESTRICTION,
+                        source.defaults.block_default,
+                    )?,
+                    method: RESTRICTION,
+                    ..Default::default()
+                };
+                if global {
+                    let q = c.declared_name(e, true, false)?;
+                    if c.registry.names.insert(q.clone(), id).is_some() {
+                        return Err(Invalid(format!("duplicate type {q:?}")));
+                    }
+                    def.name = Some(q);
+                } else if e.attr("name").is_some() {
+                    return Err(Invalid("named local type".into()));
                 }
-                def.name = Some(q);
-            } else if e.attr("name").is_some() {
-                return Err(Invalid("named local type".into()));
+                if !global {
+                    let mut key = format!("#anonymous:{}:{}", source.digest, e.1);
+                    if source.adopted {
+                        key.push(':');
+                        key.push_str(&source.target);
+                    }
+                    def.anonymous_key = Some(key);
+                }
+                c.ids.insert(e.key(), id);
+                c.registry.types.push(def);
+                types.push((e, id));
             }
-            if !global {
-                def.anonymous_key = Some(format!("#anonymous:{schema_digest}:{}", e.1));
+            if matches!(e.kind()?, "key" | "unique" | "keyref") {
+                let q = c.declared_name(e, true, false)?;
+                let constraint = identity::Constraint::compile(e)?;
+                if c.registry.constraints.insert(q, constraint).is_some() {
+                    return Err(Invalid("duplicate identity constraint".into()));
+                }
             }
-            c.ids.insert(e.1, id);
-            c.registry.types.push(def);
-            types.push((e, id));
+            work.extend(e.children());
         }
-        if matches!(e.kind()?, "key" | "unique" | "keyref") {
-            let q = c.declared_name(e, true, false)?;
-            let constraint = identity::Constraint::compile(e)?;
-            if c.registry.constraints.insert(q, constraint).is_some() {
-                return Err(Invalid("duplicate identity constraint".into()));
-            }
-        }
-        work.extend(e.children());
     }
     identity::check_references(&c.registry.constraints)?;
     let mut members = vec![];
-    for e in root.children() {
-        match e.kind()? {
-            "complexType" | "simpleType" => (),
-            kind @ ("group" | "attributeGroup") => {
-                let key = (kind == "attributeGroup", c.declared_name(e, true, false)?);
-                if c.groups.insert(key, e.1).is_some() {
-                    return Err(Invalid("duplicate schema group".into()));
+    for source in sources {
+        let root = source.root()?;
+        for e in root.children() {
+            match e.kind()? {
+                "complexType" | "simpleType" => (),
+                kind @ ("group" | "attributeGroup") => {
+                    let key = (kind == "attributeGroup", c.declared_name(e, true, false)?);
+                    if c.registry
+                        .groups
+                        .insert(key, (source.clone(), e.1))
+                        .is_some()
+                    {
+                        return Err(Invalid("duplicate schema group".into()));
+                    }
                 }
+                "import" | "include" => (),
+                "notation" => {
+                    let q = c.declared_name(e, true, false)?;
+                    let notation = Notation {
+                        public: e.required("public")?.into(),
+                        system: e.attr("system").map(String::from),
+                    };
+                    if c.registry.notations.insert(q, notation).is_some() {
+                        return Err(Invalid("duplicate notation".into()));
+                    }
+                }
+                "element" | "attribute" => {
+                    let attr = e.kind()? == "attribute";
+                    let d = c.declaration(e, true, attr)?;
+                    if !attr && let Some(head) = e.attr("substitutionGroup") {
+                        members.push((
+                            d.name.clone(),
+                            e.qname(head)?,
+                            e.attr("type").is_none()
+                                && !e
+                                    .children()
+                                    .any(|c| matches!(c.kind(), Ok("simpleType" | "complexType"))),
+                        ));
+                    }
+                    let globals = if attr {
+                        &mut c.registry.attributes
+                    } else {
+                        &mut c.registry.elements
+                    };
+                    if globals.insert(d.name.clone(), d).is_some() {
+                        return Err(Invalid("duplicate declaration".into()));
+                    }
+                }
+                other => return Err(Unsupported(other.into())),
             }
-            // xml:id is handled by the validator. Never fetch an import hint.
-            "import" if e.attr("namespace") == Some("http://www.w3.org/XML/1998/namespace") => (),
-            "notation" => {
-                let q = c.declared_name(e, true, false)?;
-                let notation = Notation {
-                    public: e.required("public")?.into(),
-                    system: e.attr("system").map(String::from),
-                };
-                if c.registry.notations.insert(q, notation).is_some() {
-                    return Err(Invalid("duplicate notation".into()));
-                }
-            }
-            "element" | "attribute" => {
-                let attr = e.kind()? == "attribute";
-                let d = c.declaration(e, true, attr)?;
-                if !attr && let Some(head) = e.attr("substitutionGroup") {
-                    members.push((
-                        d.name.clone(),
-                        e.qname(head)?,
-                        e.attr("type").is_none()
-                            && !e
-                                .children()
-                                .any(|c| matches!(c.kind(), Ok("simpleType" | "complexType"))),
-                    ));
-                }
-                let globals = if attr {
-                    &mut c.registry.attributes
-                } else {
-                    &mut c.registry.elements
-                };
-                if globals.insert(d.name.clone(), d).is_some() {
-                    return Err(Invalid("duplicate declaration".into()));
-                }
-            }
-            other => return Err(Unsupported(other.into())),
         }
     }
+    // Group definitions can be referenced by subsequently loaded schemas.
+    let owners: std::collections::HashSet<_> = c
+        .registry
+        .groups
+        .values()
+        .map(|(s, _)| s.doc.tree_order)
+        .collect();
+    c.registry.group_types.extend(
+        c.ids
+            .iter()
+            .filter(|((doc, _), _)| owners.contains(doc))
+            .map(|(&k, &v)| (k, v)),
+    );
     for (member, head, _) in &members {
         if !c.registry.elements.contains_key(head) {
             return Err(Invalid("unknown substitution head".into()));
@@ -298,16 +376,16 @@ impl Compiler<'_> {
             return Err(Invalid(format!("invalid name {local}")));
         }
         let default = if attr {
-            self.attributes_qualified
+            e.0.defaults.attributes_qualified
         } else {
-            self.elements_qualified
+            e.0.defaults.elements_qualified
         };
         let qualified = global
             || e.attr("form")
                 .map(qualified)
                 .transpose()?
                 .unwrap_or(default);
-        Ok(name(if qualified { self.target } else { "" }, local))
+        Ok(name(if qualified { &e.0.target } else { "" }, local))
     }
     fn resolve(&self, e: Element, value: &str) -> Result<TypeId> {
         let q = e.qname(value)?;
@@ -368,7 +446,7 @@ impl Compiler<'_> {
                 }
                 d.fixed = e.attr("fixed").map(String::from);
                 d.default = e.attr("default").map(String::from);
-                d.namespaces = namespaces(e.0, e.1);
+                d.namespaces = namespaces(&e.0.doc, e.1);
             }
             if required && d.default.is_some() {
                 return Err(Invalid("required attribute with default".into()));
@@ -389,7 +467,7 @@ impl Compiler<'_> {
             (Some(v), None) => self.resolve(e, v)?,
             (None, Some(child)) => *self
                 .ids
-                .get(&child.1)
+                .get(&child.key())
                 .ok_or_else(|| Unsupported("declaration child".into()))?,
             (None, None) => {
                 self.registry.names[&name(XSD, if attr { "anySimpleType" } else { "anyType" })]
@@ -410,9 +488,13 @@ impl Compiler<'_> {
             block: methods(
                 e.attr("block"),
                 EXTENSION | RESTRICTION | SUBSTITUTION,
-                self.block_default,
+                e.0.defaults.block_default,
             )?,
-            exclusions: methods(e.attr("final"), EXTENSION | RESTRICTION, self.final_default)?,
+            exclusions: methods(
+                e.attr("final"),
+                EXTENSION | RESTRICTION,
+                e.0.defaults.final_default,
+            )?,
             constraints,
             reference: false,
             name: self.declared_name(e, global, attr)?,
@@ -421,7 +503,7 @@ impl Compiler<'_> {
             nillable: e.boolean("nillable")?,
             default,
             fixed,
-            namespaces: namespaces(e.0, e.1),
+            namespaces: namespaces(&e.0.doc, e.1),
         })
     }
     fn facet(def: &mut TypeDefinition, facet: Element) -> Result<()> {
@@ -467,7 +549,7 @@ impl Compiler<'_> {
         if facet.boolean("fixed")? {
             def.fixed_facets.insert(k.into());
         }
-        def.facet_namespaces.push(namespaces(facet.0, facet.1));
+        def.facet_namespaces.push(namespaces(&facet.0.doc, facet.1));
         def.facets.push((k.into(), v.into()));
         Ok(())
     }
@@ -491,7 +573,7 @@ impl Compiler<'_> {
             let inline = |child: Element| {
                 let id = self
                     .ids
-                    .get(&child.1)
+                    .get(&child.key())
                     .ok_or_else(|| Invalid("expected inline simple type".into()))?;
                 simple(*id)
             };
@@ -582,7 +664,7 @@ impl Compiler<'_> {
                         && def.facets.is_empty()
                         && def.attributes.is_empty() =>
                 {
-                    def.inline_value = Some(self.ids[&child.1]);
+                    def.inline_value = Some(self.ids[&child.key()]);
                 }
                 "attribute" => {
                     let a = self.declaration(child, false, true)?;
@@ -608,7 +690,7 @@ impl Compiler<'_> {
         }
         Ok(def)
     }
-    fn group<'d>(&self, e: Element<'d>, attr: bool) -> Result<Element<'d>> {
+    fn group(&self, e: Element<'_>, attr: bool) -> Result<Element<'_>> {
         // A shallow DAG can still expand exponentially.
         let remaining = self
             .group_budget
@@ -617,11 +699,12 @@ impl Compiler<'_> {
             .ok_or_else(|| Unsupported("schema group expansion limit".into()))?;
         self.group_budget.set(remaining);
         let q = e.qname(e.required("ref")?)?;
-        let pre = self
+        let (source, pre) = self
+            .registry
             .groups
             .get(&(attr, q))
             .ok_or_else(|| Invalid("unknown schema group".into()))?;
-        Ok(Element(e.0, *pre))
+        Ok(Element(source, *pre))
     }
     fn wildcard(&self, e: Element) -> Result<Wildcard> {
         let process = match e.attr("processContents").unwrap_or("strict") {
@@ -632,12 +715,12 @@ impl Compiler<'_> {
         };
         let namespaces = match e.attr("namespace").unwrap_or("##any").trim() {
             "##any" => NamespaceConstraint::Any,
-            "##other" => NamespaceConstraint::Other(self.target.into()),
+            "##other" => NamespaceConstraint::Other(e.0.target.clone()),
             "" => return Err(Invalid("empty namespace constraint".into())),
             list => NamespaceConstraint::OneOf(
                 list.split_whitespace()
                     .map(|s| match s {
-                        "##targetNamespace" => Ok(self.target.to_owned()),
+                        "##targetNamespace" => Ok(e.0.target.clone()),
                         "##local" => Ok(String::new()),
                         s if s.starts_with("##") => {
                             Err(Invalid("invalid wildcard namespace".into()))
@@ -714,13 +797,5 @@ impl Compiler<'_> {
 }
 
 pub(crate) fn target_namespace(xml: &str) -> Result<String> {
-    let doc = Document::from_xml(xml)?;
-    let root = Element(&doc, 0)
-        .children()
-        .next()
-        .ok_or_else(|| Invalid("missing schema".into()))?;
-    if root.kind()? != "schema" {
-        return Err(Invalid("expected xs:schema".into()));
-    }
-    Ok(root.attr("targetNamespace").unwrap_or("").into())
+    Ok(Source::parse(xml, None)?.target)
 }
