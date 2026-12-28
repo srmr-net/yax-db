@@ -557,3 +557,113 @@ fn union_map_keys_and_nilled_element_only_content() {
         FOTY0012
     );
 }
+
+#[test]
+fn skip_preserves_inserted_and_replaced_types_only_in_typed_parents() {
+    let mut r = SchemaRegistry::default();
+    r.load_xsd(XSD).unwrap();
+    let plain = Document::from_xml(ORDER).unwrap();
+    let typed = r.validated_document(&plain).unwrap();
+    for (base, construction, expected) in [
+        (&typed, "preserve", "true true"),
+        (&typed, "strip", "false false"),
+        (&plain, "preserve", "false false"),
+    ] {
+        let q=compile(&format!("declare construction {construction};
+        let $source := validate {{ {ORDER} }}
+        return (replace node /*/t:qty with $source/t:qty, insert node $source/t:tags as first into /*)"));
+        let result = q
+            .plan_updates(base, &DynamicContext::default())
+            .unwrap()
+            .apply()
+            .unwrap();
+        assert_eq!(
+            compile(
+                "(data(/*/t:qty) instance of t:Quantity, data(/*/t:tags[1]) instance of xs:int+)"
+            )
+            .evaluate_xml(&DynamicContext::document(&result))
+            .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn unchanged_validated_focus_and_comment_only_updates_keep_annotations() {
+    let mut r = SchemaRegistry::default();
+    r.load_xsd(XSD).unwrap();
+    let base = Document::from_xml(ORDER).unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.set_focus(
+        Item::Node(r.validate(&base).unwrap().validated_node(0).unwrap()),
+        1,
+        1,
+    )
+    .unwrap();
+    for body in [
+        "delete nodes /missing",
+        "insert node comment {'note'} into /*/t:qty",
+        "insert node processing-instruction p {'v'} into /*",
+    ] {
+        // No schema in the query context. Revalidating this tree would fail.
+        let q = Query::xquery(&format!(
+            "declare revalidation strict; declare namespace t='urn:shop'; {body}"
+        ))
+        .unwrap();
+        let result = q.plan_updates(&base, &ctx).unwrap().apply().unwrap();
+        assert_eq!(
+            compile(
+                "(/* instance of schema-element(t:order),data(/*/t:qty) instance of t:Quantity)"
+            )
+            .evaluate_xml(&DynamicContext::document(&result))
+            .unwrap(),
+            "true true"
+        );
+    }
+    assert_eq!(
+        run(
+            "declare revalidation strict; copy $x := <unknown/> modify insert node comment {'ok'} into $x return string($x/comment())"
+        ),
+        "ok"
+    );
+}
+
+#[test]
+fn constructed_put_uses_surviving_descendant_after_revalidation() {
+    let mut sc = StaticContext::default();
+    sc.register_schema("urn:put",r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema">
+        <s:element name="r"><s:complexType><s:sequence>
+        <s:element name="n" maxOccurs="unbounded"><s:complexType><s:simpleContent><s:extension base="s:int">
+        <s:attribute name="status" default="ok"/></s:extension></s:simpleContent></s:complexType></s:element>
+        </s:sequence><s:attribute name="version" default="1"/></s:complexType></s:element>
+    </s:schema>"#).unwrap();
+    let query=sc.compile(Language::XQuery,"declare revalidation strict; import schema '' at 'urn:put';
+        let $x := <r><n>2</n><n>3</n></r> return
+        (put($x/n[2],'urn:second'),insert node <n>1</n> as first into $x, replace value of node $x/n[2] with 4)").unwrap();
+    let result = query
+        .apply_updates_with_puts(&[], &DynamicContext::default())
+        .unwrap();
+    assert_eq!(result.puts[0].bytes, br#"<n status="ok">4</n>"#);
+}
+
+#[test]
+fn namespace_sensitive_attribute_updates_obey_construction_mode() {
+    let mut sc = StaticContext::default();
+    sc.register_schema("urn:q",r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema">
+        <s:element name="r"><s:complexType><s:attribute name="a" type="s:QName"/></s:complexType></s:element>
+    </s:schema>"#).unwrap();
+    for action in ["insert node $a into $x", "replace node $x/@old with $a"] {
+        for mode in ["preserve", "strip"] {
+            let q=sc.compile(Language::XQuery,&format!("declare construction {mode}; import schema '' at 'urn:q';
+              let $a := (validate {{ <r xmlns:p='urn:p' a='p:local'/> }})/@a, $x := <x old='v'/> return {action}")).unwrap();
+            let result = q.apply_constructed_updates(&DynamicContext::default());
+            if mode == "preserve" {
+                assert!(
+                    matches!(result,Err(yax_db::query::update::UpdateError::Query(e)) if e.code==XQTY0086)
+                );
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+    }
+}

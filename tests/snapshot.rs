@@ -580,3 +580,64 @@ fn persisted_anonymous_types_do_not_depend_on_registry_allocation_order() {
         "true an item"
     );
 }
+
+#[test]
+fn skip_updates_persist_only_surviving_type_information() {
+    use yax_db::{
+        Edit, NewNode,
+        query::{DynamicContext, Query},
+        schema::SchemaRegistry,
+    };
+    let dir = Fixture::new();
+    let path = dir.0.join("update-types.yax");
+    let mut registry = SchemaRegistry::default();
+    registry.load_xsd(r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema">
+      <s:element name="r"><s:complexType><s:sequence>
+        <s:element name="n" type="s:int"/><s:element name="values"><s:simpleType><s:list itemType="s:int"/></s:simpleType></s:element>
+        <s:element name="empty" type="s:int" nillable="true"/>
+      </s:sequence><s:attribute name="flag" type="s:boolean"/></s:complexType></s:element>
+    </s:schema>"#).unwrap();
+    let base=registry.validated_document(&Document::from_xml("<r xmlns:i='http://www.w3.org/2001/XMLSchema-instance' flag='true'><n>2</n><values>3 4</values><empty i:nil='true'/></r>").unwrap()).unwrap();
+    base.save_new(&path).unwrap();
+    let n = base.node_ref(3).unwrap();
+    let values = base.node_ref(5).unwrap();
+    base.commit(
+        &path,
+        &[Edit::Insert {
+            parent: n,
+            before: None,
+            node: NewNode::Comment("note"),
+        }],
+    )
+    .unwrap();
+    let after = Document::open(&path).unwrap();
+    assert_eq!(
+        Query::xpath("data(/r/n) instance of xs:int")
+            .unwrap()
+            .evaluate_xml(&DynamicContext::document(&after))
+            .unwrap(),
+        "true"
+    );
+    let q = Query::xquery(
+        "declare revalidation skip;
+      (replace value of node /r/n with 'not-an-int', rename node /r/@flag as 'renamed',
+       insert node /r/values as first into /r)",
+    )
+    .unwrap();
+    q.plan_updates(&after, &DynamicContext::default())
+        .unwrap()
+        .commit(&path)
+        .unwrap();
+    let check=Query::xpath("(data(/r/n) instance of xs:untypedAtomic, data(/r/@renamed) instance of xs:untypedAtomic, sum(/r/values[1]),sum(/r/values[2]),nilled(/r/empty),empty(data(/r/empty)),/r instance of element(*,xs:untyped))").unwrap();
+    for doc in [Document::open(&path).unwrap(), unsafe {
+        Document::open_mapped(&path).unwrap()
+    }] {
+        assert_eq!(doc.metadata().generation, base.metadata().generation + 2);
+        assert_eq!(doc.resolve(n), Some(5));
+        assert_eq!(doc.resolve(values), Some(7));
+        assert_eq!(
+            check.evaluate_xml(&DynamicContext::document(&doc)).unwrap(),
+            "true true 7 7 true true false"
+        );
+    }
+}

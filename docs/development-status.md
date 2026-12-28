@@ -20,7 +20,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   values during navigation. XQuery imports host-registered XSD sources and
   validates fresh copies in strict, lax or named-type mode. The [QT runner](qt-conformance.md#schema-aware-environments)
   validates sources against local fixtures. Updates support [strict, lax and skip
-  revalidation](xml-schema.md#xquery-update-revalidation). Use
+  revalidation](xml-schema.md#xquery-update-revalidation). Skip mode preserves
+  unaffected annotations. Strict and lax modes check each marked tree before
+  publication and before staging output. Use
   `SchemaRegistry::validated_document` for a typed snapshot. Owned and
   mapped reads restore the annotations without loading the schema.
 - **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
@@ -315,14 +317,15 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Resume development
 
-The latest workspace run passed **479 tests with eight ignored**.
+Serial and parallel workspace reruns each passed **484 tests with eight ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 
 `recovery_rejects_unexpected_temporary_entries` failed once during a parallel
 run. A later parallel run failed the temporary file cleanup assertion in
 `recovery_requires_valid_live_file_and_exclusive_access`. Both passed
-on serial and parallel reruns. The cause remains unknown.
+on serial and parallel reruns. The cleanup assertion at `managed/tests.rs:371`
+recurred during schema update testing and passed both reruns. The cause remains unknown.
 If it recurs, capture the failing assertion and compare with a serial run.
 
 Run from the repository root. The [suite submodules](qt-submodules.md)

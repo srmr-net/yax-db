@@ -158,6 +158,7 @@ impl<'a> UpdateExpr<'a> {
             .set_focus(Item::Node(update_focus(base, &context)), 1, 1)
             .expect("singleton focus");
         let mut list = PendingUpdateList::new(base);
+        list.sink.roots[0] = update_focus(base, &context);
         self.collect(&context, &mut list)?;
         Ok(list)
     }
@@ -577,7 +578,9 @@ impl<'a> PendingUpdateList<'a> {
             return Err(UpdateError::PutDestinationRequired);
         }
         if self.entries().is_empty() {
-            return Ok(self.base.detached_snapshot());
+            let mut snapshot = self.base.detached_snapshot();
+            snapshot.annotations = self.sink.roots[0].types.clone();
+            return Ok(snapshot);
         }
         construct::apply_updates(&self.sink, self.base)
     }
@@ -818,7 +821,8 @@ impl Query {
         context
             .set_focus(Item::Node(update_focus(base, &context)), 1, 1)
             .expect("singleton focus");
-        let sink = self.evaluate_updates(context, PendingUpdateList::new(base).sink)?;
+        let sink = Sink::new(vec![update_focus(base, &context)]);
+        let sink = self.evaluate_updates(context, sink)?;
         Ok(PendingUpdateList { base, sink })
     }
 

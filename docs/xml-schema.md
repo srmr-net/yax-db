@@ -282,20 +282,33 @@ import schema namespace t = "urn:shop";
 replace value of node /t:order/t:qty with 3
 ```
 
-Strict mode requires a declaration for each changed tree's document
-element or standalone element. Lax mode also accepts unknown roots and
-validates known descendants. Both modes validate the final candidate
-before publication or staging `fn:put()` output. A schema violation raises
-`XQDY0027`. For a document, ID references must resolve within the document.
+Strict mode requires a declaration for the root element of each tree marked
+for revalidation. Lax mode accepts unknown roots and validates known
+descendants. Both modes check the whole marked tree after applying all
+pending changes. This catches broken identity constraints across siblings
+while allowing a key and its references to change in one batch.
+A schema violation raises `XQDY0027` before publication or staging
+`fn:put()` output. Document ID references must resolve within the document.
 An independently validated element can refer to IDs outside its subtree.
 
-The default mode, `skip`, removes affected type annotations along the
-ancestor path and preserves annotations on unaffected stored subtrees.
-Transform copies start untyped. Strict and lax validation materialize
-defaults, preserve surviving node IDs and advance the snapshot generation
-once. Typed candidates persist their annotations on commit. Raw storage
-edits have no registry. They drop affected annotations and preserve
-unaffected entries by stable ID.
+The default mode, `skip`, follows the [XQuery Update type removal rules](https://www.w3.org/TR/xquery-update-30/) in section 8.2.5.
+Changed typed elements become `xs:anyType` and changed attributes become
+`xs:untypedAtomic`. Type removal propagates up to the first untyped
+element. Unaffected nodes keep their annotations, including list values
+and nilled state. Comment and processing instruction edits alone leave
+types intact and do not trigger revalidation.
+
+Insertions and replacements respect `declare construction`. An untyped
+parent strips incoming annotations. A typed parent can preserve them,
+subject to namespace-sensitive copy checks. Transform copies start untyped.
+Strict and lax validation materialize defaults, preserve surviving node IDs
+and advance the snapshot generation once. Staged `fn:put()` output for a
+surviving descendant includes defaults supplied by its enclosing schema.
+
+Use `SchemaRegistry::validated_document` for a persistently typed base.
+Owned and mapped reads restore committed annotations. Raw storage edits
+have no registry. They drop affected annotations and preserve unaffected
+entries by stable ID.
 
 ## Verification and next steps
 
@@ -309,5 +322,5 @@ arguments after `validation` when the submodule is absent.
 
 Run `cargo test --test query_validation` for query integration. Run
 `cargo test -p qt-runner schema_bindings` for [QT environment
-bindings](qt-conformance.md#schema-aware-environments). Run `cargo test --test snapshot schema_revalidation`
-to verify rollback, stable IDs and schema defaults.
+bindings](qt-conformance.md#schema-aware-environments). Run `cargo test --test snapshot`
+to verify rollback, stable IDs, schema defaults and typed reopening.

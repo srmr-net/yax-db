@@ -69,7 +69,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Expose validated types and values through XPath atomization and schema tests.
 - [x] Implement XQuery `import schema` and `validate` with explicit schema resolution.
 - [x] Support schema-dependent QT environments for the implemented XSD subset.
-- [ ] Implement update type propagation for validated sources.
+- [x] Implement [update type propagation](docs/xml-schema.md#xquery-update-revalidation) for validated sources.
 - [x] Preserve types during schema-aware construction and support user-defined casts and constructors.
 - [x] Support XSD model and attribute groups, complex and simple content restrictions and namespace wildcards.
 - [x] Check derivations for supported XSD components and enforce key, keyref and unique constraints.

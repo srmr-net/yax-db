@@ -634,8 +634,33 @@ pub(crate) fn rebuild(
                 next = base.table().parent(p);
             }
         };
+        // Comments and processing instructions do not contribute to a
+        // schema value, including when moved between typed elements.
+        let trivia = |doc: &Document, r| {
+            doc.resolve(r).is_some_and(|p| {
+                matches!(
+                    doc.table().records()[p].kind(),
+                    NodeKind::Value(ValueKind::Comment | ValueKind::ProcessingInstruction(_))
+                )
+            })
+        };
+        let new_trivia = |node| match node {
+            New::Comment(_) | New::Instruction(..) => true,
+            New::Subtree(doc, r) => trivia(doc, r),
+            _ => false,
+        };
         for &edit in edits {
             match edit {
+                Edit::Insert { node, .. } if new_trivia(node) => continue,
+                Edit::Replace(r, node) if trivia(base, r) && new_trivia(node) => continue,
+                Edit::Delete(r)
+                | Edit::Value(r, _)
+                | Edit::Rename(r, _)
+                | Edit::Move { target: r, .. }
+                    if trivia(base, r) =>
+                {
+                    continue;
+                }
                 Edit::Delete(r) | Edit::Replace(r, _) | Edit::Value(r, _) | Edit::Rename(r, _) => {
                     invalidate(r)
                 }

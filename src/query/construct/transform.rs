@@ -71,7 +71,12 @@ impl Query {
         })?;
         for ((name, _), root) in t.bindings.iter().zip(roots) {
             let result = changes
-                .apply(&root, self.declarations.revalidation, &self.schemas)
+                .apply(
+                    &root,
+                    self.declarations.revalidation,
+                    &self.schemas,
+                    &mut HashMap::new(),
+                )
                 .map_err(|code| {
                     Error::new(
                         &self.source,
@@ -146,6 +151,8 @@ struct Effects<'b, 'a> {
 #[derive(Default)]
 struct Changes<'b, 'a> {
     invalidated: HashSet<crate::NodeRef>,
+    marked: HashSet<crate::NodeRef>,
+    put_targets: HashSet<crate::NodeRef>,
     by_target: HashMap<crate::NodeRef, Effects<'b, 'a>>,
     empty: Effects<'b, 'a>,
 }
@@ -159,9 +166,10 @@ pub(in crate::query) fn apply_batch<'a>(
     let fail = |code| Error::new("", 0, code, "invalid pending update result");
     let changes = Changes::compile(sink).map_err(fail)?;
     let documents = apply_documents(sink, &changes, document_count)?;
+    let mut put_positions = HashMap::new();
     let constructed = sink.roots[document_count..]
         .iter()
-        .map(|root| changes.apply(root, sink.revalidation, &sink.schemas))
+        .map(|root| changes.apply(root, sink.revalidation, &sink.schemas, &mut put_positions))
         .collect::<Result<Vec<_>, _>>()
         .map_err(fail)?;
     let mut puts = Vec::with_capacity(sink.puts.len());
@@ -178,8 +186,12 @@ pub(in crate::query) fn apply_batch<'a>(
                 Node::stored(doc, pre).unwrap()
             } else if i >= document_count && n.pre() == n.root_pre() {
                 constructed[i - document_count].clone()
+            } else if i >= document_count
+                && let Some(&pre) = put_positions.get(&reference(n))
+            {
+                constructed[i - document_count].at(pre)
             } else if i >= document_count || documents[i].is_some() {
-                // A detached element or a constructed descendant has no stable
+                // A detached element has no stable
                 // position in the rebuilt tree. Emit its own updated subtree.
                 let mut b = DocumentBuilder::fragment();
                 changes
@@ -266,7 +278,8 @@ fn rebuild_document(
             }
         },
     )?;
-    if sink.revalidation == update::Revalidation::Skip {
+    if sink.revalidation == update::Revalidation::Skip || !changes.marked.contains(&reference(root))
+    {
         if !content.annotations.types.is_empty() {
             doc.annotations = Some(content.annotations.into());
         }
@@ -309,6 +322,12 @@ fn rebuild_document(
 impl<'b, 'a> Changes<'b, 'a> {
     fn compile(sink: &'b Sink<'a>) -> Result<Self, ErrorCode> {
         let mut changes = Self::default();
+        changes.put_targets.extend(
+            sink.puts
+                .iter()
+                .filter(|p| p.node.is_constructed() && p.node.pre() != p.node.root_pre())
+                .map(|p| reference(&p.node)),
+        );
         let mut affected = std::collections::BTreeMap::new();
         for (entry, &mode) in sink.entries.iter().zip(&sink.modes) {
             let (root, p) = sink.resolve(entry.target).ok_or(XUDY0021)?;
@@ -333,7 +352,16 @@ impl<'b, 'a> Changes<'b, 'a> {
                 Action::Delete | Action::ReplaceNode(_) => parent(),
                 _ => Some(target.clone()),
             };
+            // Mark the entire tree for revalidation independently of how far
+            // upd:removeType propagates. An untyped element ends propagation.
+            if affected_node.is_some() {
+                changes.marked.insert(reference(root));
+            }
             while let Some(n) = affected_node {
+                if matches!(n.kind(), Element(_)) && n.matches_annotation(n.pre(), "untyped", false)
+                {
+                    break;
+                }
                 if !changes.invalidated.insert(reference(&n)) || n.pre() == root.root_pre() {
                     break;
                 }
@@ -498,6 +526,7 @@ impl<'b, 'a> Changes<'b, 'a> {
         root: &Node<'a>,
         policy: update::Revalidation,
         schemas: &crate::schema::SchemaRegistry,
+        put_positions: &mut HashMap<crate::NodeRef, usize>,
     ) -> Result<Node<'a>, ErrorCode> {
         if !self
             .by_target
@@ -512,21 +541,46 @@ impl<'b, 'a> Changes<'b, 'a> {
             b.start_element(Name::unqualified("owner")).map_err(build)?;
         }
         let mut content = Content::default();
-        self.emit(root, &mut b, &mut content, &mut vec![])?;
+        let mut retained = vec![];
+        self.emit(root, &mut b, &mut content, &mut retained)?;
         if attr {
             b.end_element().map_err(build)?;
         }
         let node = content.annotations.attach(finish(b, root.pre(), root)?);
-        if !matches!(node.kind(), Root | Element(_)) {
-            return Ok(node);
-        }
-        let mode = match policy {
-            update::Revalidation::Skip => return Ok(node),
-            update::Revalidation::Strict => validation::Mode::Strict,
-            update::Revalidation::Lax => validation::Mode::Lax,
+        let result = if policy != update::Revalidation::Skip
+            && self.marked.contains(&reference(root))
+            && matches!(node.kind(), Root | Element(_))
+        {
+            let mode = if policy == update::Revalidation::Strict {
+                validation::Mode::Strict
+            } else {
+                validation::Mode::Lax
+            };
+            mode.evaluate(schemas, &[Item::Node(node.clone())])
+                .map_err(|_| XQDY0027)?
+        } else {
+            node.clone()
         };
-        mode.evaluate(schemas, &[Item::Node(node)])
-            .map_err(|_| XQDY0027)
+        if !retained.is_empty() {
+            // Validation may add attributes and text or remove whitespace.
+            // Element order is invariant, even when PRE positions change.
+            fn elements<'n>(n: &'n Node<'_>) -> impl Iterator<Item = usize> + 'n {
+                n.document()
+                    .table()
+                    .records()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pre, r)| matches!(r.kind(), Element(_)).then_some(pre))
+            }
+            let mut positions = elements(&node).zip(elements(&result));
+            for (before, id) in retained {
+                let (_, after) = positions.find(|&(pre, _)| pre == before).ok_or(XUDY0021)?;
+                let mut key = reference(root);
+                key.node_id = id;
+                put_positions.insert(key, after);
+            }
+        }
+        Ok(result)
     }
 
     fn emit(
@@ -560,7 +614,7 @@ impl<'b, 'a> Changes<'b, 'a> {
         }
         // Text is buffered until the next non-text child. Only the first
         // nonempty contributor to the run owns the resulting record.
-        if n.reference().is_some()
+        if (n.reference().is_some() || self.put_targets.contains(&reference(n)))
             && p != 0
             && (n.kind() != Value(Text) || (parent.text.is_empty() && !text().is_empty()))
         {
@@ -631,19 +685,7 @@ impl<'b, 'a> Changes<'b, 'a> {
                         self.emit(&n.at(i), b, &mut content, retained)?;
                     }
                     for (attr, _) in &e.attributes {
-                        if preserve_inserted_types(&content)
-                            && let Some(types) = &attr.types
-                        {
-                            content
-                                .annotations
-                                .copy_range(types, attr.pre(), b.next_pre(), 1);
-                        }
-                        attribute(
-                            &mut content,
-                            b,
-                            attr.document().name(attr.pre()).unwrap(),
-                            &attr.string_value(),
-                        )?;
+                        append(&mut content, b, attr, CopyNamespaces::default())?;
                     }
                 }
                 // Replacing element content supersedes every child update,
@@ -721,23 +763,13 @@ fn append(
     node: &Node<'_>,
     mode: CopyNamespaces,
 ) -> Result<(), ErrorCode> {
-    if matches!(node.kind(), Value(Attribute(_))) {
-        if preserve_inserted_types(content)
-            && let Some(types) = &node.types
-        {
-            content
-                .annotations
-                .copy_range(types, node.pre(), b.next_pre(), 1);
-        }
-        attribute(
-            content,
-            b,
-            node.document().name(node.pre()).unwrap(),
-            &node.string_value(),
-        )
-    } else {
-        content
-            .copy_node(b, node, mode, preserve_inserted_types(content))
-            .map_err(|e| if e == Unsupported { XUDY0021 } else { e })
-    }
+    content
+        .copy_node(b, node, mode, preserve_inserted_types(content))
+        .map_err(|e| {
+            if matches!(e, Unsupported | XQDY0025) {
+                XUDY0021
+            } else {
+                e
+            }
+        })
 }
