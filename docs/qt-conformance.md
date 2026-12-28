@@ -408,11 +408,43 @@ cargo run --release --locked -p qt-runner -- --suite qt4 --language xquery31 \
 
 The indexed comparison fails on a lost pass, a new panic or a different
 catalog configuration. New passes cannot offset lost passes. Existing
-non-passing cases can change status without failing the comparison.
+non-passing cases can change status without failing the comparison, except
+when a registered correction stops matching.
 The integration tests then compare scan-only outcomes and diagnostics
 against the indexed run for every case. Reports land in
 `target/qt-regression/`. CI retains them on failure. Ordinary workspace
 tests validate snapshot structure and counts without running the catalogs.
+
+### Known test-suite defects
+
+The [registry](../tools/qt-runner/src/defects.rs) records the suite, affected
+Git revision, full case ID, published and corrected tokens, rationale and
+upstream commit. Only normalized `assert-string-value` assertions with one
+unambiguous token replacement are supported. The runner checks the entire
+result against the corrected expectation without evaluating the query twice.
+
+For example, inspect the QT3 calendar discrepancy with
+
+```sh
+cargo run --release --locked -p qt-runner -- --suite qt3 --language xpath31 \
+  --set fn-format-date --case format-date-011 --report target/calendar.json
+```
+
+The report retains the raw `FAIL` in `cases`, `counts` and the baseline row.
+Pass rates use those raw results. `failure_summary` splits raw failures into
+`implementation` and `known_defects`. Other statuses keep their own counts.
+The `defects` object records the review state for each registered case run.
+
+| State | Action |
+| --- | --- |
+| `KNOWN_DEFECT` | The corrected result matched. A focused run succeeds. |
+| `CORRECTION_NOT_MET` | Inspect the engine result. The run fails even if the baseline already recorded a failure. |
+| `UPSTREAM_CORRECTED` | The catalog now contains the correction. Remove the obsolete entry after review. |
+| `REVIEW_REQUIRED` | The pinned revision or assertion changed. Review the upstream change before updating the registry. |
+
+The last two states apply no exception. Normal catalog comparisons and
+exit rules apply. To register another defect, add a reviewed entry and a
+test covering a nearby incorrect result. Keep the suite checkout unchanged.
 
 ### Refreshing a baseline
 

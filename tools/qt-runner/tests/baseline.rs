@@ -108,6 +108,8 @@ fn compare(suite: &str, language: &str) {
     };
     let indexed = run(false);
     let scan = run(true);
+    assert_eq!(indexed["failure_summary"], scan["failure_summary"]);
+    assert_eq!(indexed["defects"], scan["defects"]);
     let cases = indexed["cases"].as_object().unwrap();
     let scanned = scan["cases"].as_object().unwrap();
     assert_eq!(cases.len(), scanned.len());

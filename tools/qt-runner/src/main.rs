@@ -1,6 +1,7 @@
 //! Native QT catalog runner.
 mod assertions;
 mod catalog;
+mod defects;
 mod execute;
 use catalog::Element;
 use serde_json::{Value, json};
@@ -105,6 +106,9 @@ fn main() -> Result<()> {
     let mut ids = Vec::new();
     let mut hash = Sha256::new();
     let mut failures = 0;
+    let mut known_count = 0;
+    let mut reviews = BTreeMap::new();
+    let mut missed = Vec::new();
     let mut reasons = BTreeMap::<String, usize>::new();
     for entry in catalog.named("test-set") {
         let name = entry.get("name");
@@ -141,12 +145,34 @@ fn main() -> Result<()> {
                 continue;
             }
             let key = format!("{name}/{id}");
-            let outcome = std::panic::catch_unwind(|| set.run(case))
+            let review = defects::lookup(&opt.suite, &revision, &key, case);
+            let correction = review.as_ref().and_then(defects::Review::expected);
+            let outcome = std::panic::catch_unwind(|| set.run(case, correction))
                 .unwrap_or_else(|_| Err(("CRASH", "panic".into())));
             let (status, message) = match outcome {
                 Ok(()) => ("PASS", String::new()),
                 Err(reason) => reason,
             };
+            let known = status == "KNOWN_DEFECT";
+            let status = if known {
+                known_count += 1;
+                "FAIL"
+            } else {
+                status
+            };
+            if let Some(review) = &review {
+                let record = review.report(known);
+                println!(
+                    "{} {key} — {} ({})",
+                    record["state"].as_str().unwrap(),
+                    record["explanation"].as_str().unwrap(),
+                    record["upstream"].as_str().unwrap()
+                );
+                if correction.is_some() && !known {
+                    missed.push(key.clone());
+                }
+                reviews.insert(key.clone(), record);
+            }
             if matches!(status, "REJECTED" | "SKIP" | "UNSUPPORTED") {
                 let reason = if message.starts_with("unverified error code") {
                     "unverified error code"
@@ -159,7 +185,7 @@ fn main() -> Result<()> {
                 };
                 *reasons.entry(format!("{status}: {reason}")).or_default() += 1;
             }
-            if matches!(status, "FAIL" | "CRASH") {
+            if !known && matches!(status, "FAIL" | "CRASH") {
                 failures += 1
             }
             *totals.entry(status).or_default() += 1;
@@ -192,6 +218,10 @@ fn main() -> Result<()> {
         applicable,
         100. * passed as f64 / applicable.max(1) as f64
     );
+    let implementation_failures = totals.get("FAIL").copied().unwrap_or_default() - known_count;
+    println!(
+        "Implementation failures = {implementation_failures}, known suite defects = {known_count}"
+    );
     let meta = json!({"suite":opt.suite,"revision":revision,"profile":opt.profile,"scan":opt.scan,
         "catalog_order_sha256":format!("{:x}",hash.finalize()),"format":1});
     let mut source = Sha256::new();
@@ -216,12 +246,22 @@ fn main() -> Result<()> {
         source.update([0]);
         source.update(Sha256::digest(fs::read(repo.join(path))?));
     }
-    let mut doc = json!({"config":meta,"base_commit":git(&repo,&["rev-parse","HEAD"])?,
+    let doc = json!({"config":meta,"base_commit":git(&repo,&["rev-parse","HEAD"])?,
         "source_sha256":format!("{:x}",source.finalize()),"counts":totals,"reasons":reasons,"sets":rows});
     if let Some(path) = opt.report {
-        doc["cases"] = json!(details);
-        save(&path, &doc)?;
-        doc.as_object_mut().unwrap().remove("cases");
+        let mut report = doc.clone();
+        report["defects"] = json!(reviews);
+        report["failure_summary"] =
+            json!({"implementation":implementation_failures,"known_defects":known_count});
+        report["cases"] = json!(details);
+        save(&path, &report)?;
+    }
+    if !missed.is_empty() {
+        return Err(format!(
+            "registered corrections no longer matched: {}",
+            missed.join(", ")
+        )
+        .into());
     }
     if let Some(path) = opt.write {
         if passed == 0 || totals.contains_key("CRASH") {
@@ -259,7 +299,7 @@ fn main() -> Result<()> {
             return Err("baseline regressions".into());
         }
     } else if (failures > 0 && (opt.case.is_some() || opt.set.is_some()))
-        || (opt.case.is_some() && passed != ids.len())
+        || (opt.case.is_some() && passed + known_count != ids.len())
         || totals.contains_key("CRASH")
     {
         return Err("case failures".into());

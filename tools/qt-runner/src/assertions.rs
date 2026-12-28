@@ -162,9 +162,17 @@ fn equal(got: Atomic, expected: Atomic) -> bool {
     }
 }
 
-fn normalize(s: &str) -> String {
+pub(super) fn normalize(s: &str) -> String {
     s.split([' ', '\r', '\n', '\t'])
         .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn string_value(items: &[Item<'_>]) -> String {
+    items
+        .iter()
+        .map(Item::string_value)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -245,11 +253,7 @@ pub fn check<'a>(
         "assert-empty" => items.is_empty(),
         "assert-count" => items.len() == text.trim().parse::<usize>().map_err(|_| skip())?,
         "assert-string-value" => {
-            let value = items
-                .iter()
-                .map(Item::string_value)
-                .collect::<Vec<_>>()
-                .join(" ");
+            let value = string_value(items);
             if matches!(a.get("normalize-space"), "true" | "1") {
                 normalize(&value) == normalize(text)
             } else {

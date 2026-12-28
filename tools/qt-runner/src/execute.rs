@@ -89,7 +89,7 @@ fn permits_error(result: &Element) -> bool {
 }
 
 impl Set<'_> {
-    pub fn run(&self, case: &Element) -> Check<()> {
+    pub fn run(&self, case: &Element, correction: Option<&str>) -> Check<()> {
         catalog::eligible(self.set, case, self.lang, self.updates)?;
         let result = case.child("result").ok_or_else(|| skip("missing result"))?;
         let test = case.child("test").ok_or_else(|| skip("missing test"))?;
@@ -564,13 +564,17 @@ impl Set<'_> {
                     ),
                 ));
             }
+            // Only the final assertion mismatch can match a correction. Query
+            // errors, skipped fixtures and panics retain their original status.
+            let known = correction
+                .is_some_and(|s| assertions::normalize(&assertions::string_value(&items)) == s);
             let sample: Vec<_> = items
                 .iter()
                 .take(3)
                 .map(|i| i.string_value().chars().take(80).collect::<String>())
                 .collect();
             return Err((
-                "FAIL",
+                if known { "KNOWN_DEFECT" } else { "FAIL" },
                 format!(
                     "{}: got {} items {sample:?}",
                     result.children[0].name,
@@ -605,6 +609,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn corrections_require_the_full_result_and_cannot_mask_errors() {
+        let catalog = catalog::parse("<catalog/>").unwrap();
+        let set = Set {
+            catalog: &catalog,
+            set: &catalog,
+            filename: "set.xml",
+            dir: Path::new("."),
+            root: Path::new("."),
+            lang: Language::XPath,
+            scan: false,
+            updates: false,
+        };
+        let check = |query: &str| {
+            let case=catalog::parse(&format!(r#"<test-case><test>{query}</test><result>
+                <assert-string-value normalize-space="true">a old z</assert-string-value></result></test-case>"#)).unwrap();
+            set.run(&case, Some("a new z"))
+        };
+        assert_eq!(check("'a','new','z'").unwrap_err().0, "KNOWN_DEFECT");
+        assert_eq!(check("'a','new','wrong'").unwrap_err().0, "FAIL");
+        assert_eq!(check("1 div 0").unwrap_err().0, "FAIL");
+        assert!(check("'a old z'").is_ok());
+    }
+
     fn outcome(case: &str) -> Check<()> {
         outcome_in(Path::new("."), case)
     }
@@ -628,7 +656,7 @@ mod tests {
             scan: false,
             updates,
         }
-        .run(&case)
+        .run(&case, None)
     }
     #[test]
     fn json_resources_decode_paths_once_and_report_bad_utf8() {
