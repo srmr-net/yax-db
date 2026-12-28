@@ -281,7 +281,7 @@ impl SchemaRegistry {
         Ok(())
     }
 
-    fn compatible(&self, a: &Declaration, b: &Declaration) -> bool {
+    pub(super) fn compatible(&self, a: &Declaration, b: &Declaration) -> bool {
         a.name == b.name
             && (!a.nillable || b.nillable)
             && (a.block & b.block) == b.block
@@ -298,7 +298,7 @@ impl SchemaRegistry {
             })
     }
 
-    fn restricts(&self, a: &Particle, b: &Particle) -> bool {
+    pub(super) fn restricts(&self, a: &Particle, b: &Particle) -> bool {
         use Term::*;
         let a = a.simplify();
         let b = b.simplify();
@@ -436,7 +436,7 @@ impl Particle {
     }
 }
 impl Wildcard {
-    fn subset(&self, base: &Self) -> bool {
+    pub(super) fn subset(&self, base: &Self) -> bool {
         use NamespaceConstraint::*;
         !matches!(
             (self.process, base.process),

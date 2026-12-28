@@ -145,7 +145,7 @@ impl Source {
     }
 }
 impl<'d> Element<'d> {
-    fn key(self) -> (u64, usize) {
+    pub(super) fn key(self) -> (u64, usize) {
         (self.0.doc.tree_order, self.1)
     }
     pub(super) fn xml_base(self) -> Option<&'d str> {
@@ -157,14 +157,23 @@ impl<'d> Element<'d> {
         })
     }
 }
+mod redefine;
+type Key = (u64, usize);
 struct Compiler<'a> {
+    original_bases: HashMap<Key, Key>,
     registry: &'a mut SchemaRegistry,
     ids: HashMap<(u64, usize), TypeId>,
     group_budget: std::cell::Cell<usize>,
 }
-pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) -> Result<()> {
+pub(super) fn compile(
+    sources: &[Arc<Source>],
+    dependencies: &HashMap<Key, usize>,
+    registry: &mut SchemaRegistry,
+) -> Result<()> {
     let start = registry.types.len();
+    let plan = redefine::plan(sources, dependencies, registry)?;
     let mut c = Compiler {
+        original_bases: plan.bases,
         ids: registry.group_types.clone(),
         registry,
         group_budget: std::cell::Cell::new(65536),
@@ -179,7 +188,9 @@ pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) ->
 
         while let Some(e) = work.pop() {
             if matches!(e.kind()?, "complexType" | "simpleType") {
-                let global = doc.table().parent(e.1) == Some(root.1);
+                let global =
+                    doc.table().parent(e.1) == Some(root.1) || plan.replacements.contains(&e.key());
+                let public = global && !plan.hidden.contains(&e.key());
                 let id = TypeId(c.registry.types.len());
                 let mut def = TypeDefinition {
                     complex: e.kind()? == "complexType",
@@ -201,16 +212,16 @@ pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) ->
                     method: RESTRICTION,
                     ..Default::default()
                 };
-                if global {
+                if public {
                     let q = c.declared_name(e, true, false)?;
                     if c.registry.names.insert(q.clone(), id).is_some() {
                         return Err(Invalid(format!("duplicate type {q:?}")));
                     }
                     def.name = Some(q);
-                } else if e.attr("name").is_some() {
+                } else if !global && e.attr("name").is_some() {
                     return Err(Invalid("named local type".into()));
                 }
-                if !global {
+                if !public {
                     let mut key = format!("#anonymous:{}:{}", source.digest, e.1);
                     if source.adopted {
                         key.push(':');
@@ -236,7 +247,14 @@ pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) ->
     let mut members = vec![];
     for source in sources {
         let root = source.root()?;
-        for e in root.children() {
+        for e in root.children().chain(
+            root.children()
+                .filter(|e| e.kind().ok() == Some("redefine"))
+                .flat_map(Element::children),
+        ) {
+            if plan.hidden.contains(&e.key()) {
+                continue;
+            }
             match e.kind()? {
                 "complexType" | "simpleType" => (),
                 kind @ ("group" | "attributeGroup") => {
@@ -249,7 +267,7 @@ pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) ->
                         return Err(Invalid("duplicate schema group".into()));
                     }
                 }
-                "import" | "include" => (),
+                "import" | "include" | "redefine" => (),
                 "notation" => {
                     let q = c.declared_name(e, true, false)?;
                     let notation = Notation {
@@ -291,6 +309,7 @@ pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) ->
         .registry
         .groups
         .values()
+        .chain(c.registry.original_groups.values())
         .map(|(s, _)| s.doc.tree_order)
         .collect();
     c.registry.group_types.extend(
@@ -357,6 +376,9 @@ pub(super) fn compile(sources: &[Arc<Source>], registry: &mut SchemaRegistry) ->
         }
     }
     c.registry.check_derivations(start)?;
+    for (replacement, original, restriction) in plan.groups {
+        c.check_group_redefinition(replacement, original, restriction)?;
+    }
     for (member, head, _) in members {
         if !c.registry.permitted(
             c.registry.elements[&member].type_id,
@@ -388,6 +410,9 @@ impl Compiler<'_> {
         Ok(name(if qualified { &e.0.target } else { "" }, local))
     }
     fn resolve(&self, e: Element, value: &str) -> Result<TypeId> {
+        if let Some(key) = self.original_bases.get(&e.key()) {
+            return Ok(self.ids[key]);
+        }
         let q = e.qname(value)?;
         self.registry
             .names
@@ -650,6 +675,14 @@ impl Compiler<'_> {
             def.base = Some(base);
         }
         let simple_restriction = body.kind()? == "restriction" && !def.restrict_content;
+        self.compile_body(body, simple_restriction, def)
+    }
+    fn compile_body(
+        &self,
+        body: Element,
+        simple_restriction: bool,
+        mut def: TypeDefinition,
+    ) -> Result<TypeDefinition> {
         let mut work: Vec<_> = body.children().map(|c| (c, 0)).collect();
         work.reverse();
         while let Some((child, depth)) = work.pop() {
@@ -701,8 +734,9 @@ impl Compiler<'_> {
         let q = e.qname(e.required("ref")?)?;
         let (source, pre) = self
             .registry
-            .groups
-            .get(&(attr, q))
+            .original_groups
+            .get(&e.key())
+            .or_else(|| self.registry.groups.get(&(attr, q)))
             .ok_or_else(|| Invalid("unknown schema group".into()))?;
         Ok(Element(source, *pre))
     }

@@ -72,6 +72,8 @@ impl SchemaRegistry {
         let mut seen = HashSet::new();
         let mut required = HashSet::new();
         let mut sources = vec![];
+        let mut locations = HashMap::new();
+        let mut edges = HashMap::new();
         while let Some((uri, expected, include)) = queue.pop_front() {
             if !seen.insert((uri.clone(), expected.clone(), include)) {
                 continue;
@@ -120,24 +122,24 @@ impl SchemaRegistry {
                 .xml_base()
                 .map(|s| absolute(&uri, s))
                 .transpose()?
-                .unwrap_or(uri);
+                .unwrap_or_else(|| uri.clone());
             let mut declarations = false;
             for e in root.children() {
                 let include = match e.kind()? {
-                    "include" => true,
+                    "include" | "redefine" => true,
                     "import" => false,
                     _ => {
                         declarations = true;
                         continue;
                     }
                 };
-                if declarations || e.children().next().is_some() {
+                if declarations || (e.kind()? != "redefine" && e.children().next().is_some()) {
                     return Err(Invalid("misplaced or malformed schema directive".into()));
                 }
                 let ns = if include {
                     e.required("schemaLocation")?;
                     if e.attr("namespace").is_some() {
-                        return Err(Invalid("namespace on xs:include".into()));
+                        return Err(Invalid("namespace on include or redefine".into()));
                     }
                     &source.target[..]
                 } else {
@@ -153,6 +155,9 @@ impl SchemaRegistry {
                 if let Some(hint) = e.attr("schemaLocation") {
                     let local = e.xml_base().map(|s| absolute(&base, s)).transpose()?;
                     let location = absolute(local.as_deref().unwrap_or(&base), hint)?;
+                    if include {
+                        edges.insert(e.key(), (location.clone(), ns.to_owned()));
+                    }
                     queue.push_back((location, Some(ns.into()), include));
                 } else if !self.targets.contains(ns) {
                     required.insert(ns.to_owned());
@@ -163,6 +168,7 @@ impl SchemaRegistry {
                     }
                 }
             }
+            locations.insert((uri, source.target.clone()), sources.len());
             sources.push(Arc::new(source));
         }
         for ns in required {
@@ -170,7 +176,11 @@ impl SchemaRegistry {
                 return Err(Unsupported(format!("unresolved schema namespace {ns}")));
             }
         }
-        compile::compile(&sources, &mut staged)?;
+        let dependencies = edges
+            .into_iter()
+            .filter_map(|(key, loc)| locations.get(&loc).map(|&index| (key, index)))
+            .collect();
+        compile::compile(&sources, &dependencies, &mut staged)?;
         *self = staged;
         Ok(())
     }

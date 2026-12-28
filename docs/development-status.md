@@ -87,8 +87,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   initializer retain node identity. Unordered mode keeps stable order.
   Construction preserves typed subtrees by default. Use `strip` for untyped
   copies. Schema imports expose constructors, casts and pure union tests.
-  The [schema compiler](xml-schema.md#schema-composition) links imports and
-  includes through registered sources and the host resolver.
+  The [schema compiler](xml-schema.md#schema-composition) links imports,
+  includes and redefinitions through registered sources and the host resolver.
 - **[String constructors and pragmas](query-engine.md#string-constructors-and-pragmas).**
   Interpolations reuse streamed XML simple content. Unknown pragmas run
   their fallback expression. Extension annotations are syntax-checked.
@@ -306,17 +306,16 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
-1. Extend schema composition to support `xs:redefine`.
-2. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
-3. Add isolated conformance workers and per-case timeouts.
-4. Review the two QT4 namespace expectations and the processing instruction
+1. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
+2. Add isolated conformance workers and per-case timeouts.
+3. Review the two QT4 namespace expectations and the processing instruction
    ambiguity in `Constr-pi-content-9`.
-5. Investigate bounded replay storage and faster comparisons between large
+4. Investigate bounded replay storage and faster comparisons between large
    computed inputs. Retain the benchmark as a regression check.
 
 ## Resume development
 
-The latest serial and parallel workspace runs each passed **475 tests with eight ignored**.
+The latest workspace run passed **479 tests with eight ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

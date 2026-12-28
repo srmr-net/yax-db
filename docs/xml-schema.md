@@ -66,8 +66,38 @@ Each document retains its namespace bindings and form defaults.
 - `xs:import` references a different namespace. Omit `namespace` to import
   declarations with no namespace. Imports without a location use loaded
   namespaces, other roots or XQuery sources registered for that namespace.
-- The graph is limited to 4,096 distinct resolution requests. `xs:redefine`,
-  `xs:override` and XSD 1.1 assertions remain unsupported.
+- `xs:redefine` uses the same location and namespace rules as `xs:include`.
+  Load the original and its replacements together in one graph.
+- The graph is limited to 4,096 distinct resolution requests. XSD 1.1
+  `xs:override` and assertions remain unsupported.
+
+### Component redefinition
+
+A redefined simple type must restrict its original. A complex type can
+extend or restrict its original. In this example, declarations in
+`base.xsd` that use `t:Count` also acquire the upper bound.
+
+```xml
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:t="urn:shop" targetNamespace="urn:shop">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:simpleType name="Count">
+      <xs:restriction base="t:Count">
+        <xs:maxInclusive value="100"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:redefine>
+</xs:schema>
+```
+
+A model group or attribute group can reference its original once.
+A model group self-reference must have both occurrence bounds equal to
+one. Without a self-reference, the replacement must restrict the original.
+The compiler follows includes and earlier redefinitions to locate the
+original. It rejects missing or ambiguous originals, conflicting replacements
+and cycles through a nonempty redefinition. A failed load publishes no
+changes. To change an already compiled schema, build a fresh registry
+from the complete graph.
 
 ### Derivation checks
 
