@@ -418,7 +418,7 @@ fn copy_subtree(
     root: usize,
     mode: CopyNamespaces,
 ) -> Result<(), BuildError> {
-    copy_with_defaults(b, d, root, mode, None)
+    copy_with_defaults(b, d, root, mode, None, None)
 }
 
 pub(super) fn copy_with_defaults(
@@ -427,6 +427,7 @@ pub(super) fn copy_with_defaults(
     root: usize,
     mode: CopyNamespaces,
     defaults: Option<&crate::schema::Validated>,
+    mut retained: Option<&mut Vec<(usize, u64)>>,
 ) -> Result<(), BuildError> {
     let records = d.table().records();
     let mut ends = vec![];
@@ -436,6 +437,7 @@ pub(super) fn copy_with_defaults(
         .skip(root)
         .take(records[root].subtree_size() as usize)
     {
+        let dest = b.next_pre();
         match record.kind() {
             NodeKind::Element(_) => {
                 let pre = b.start_element(d.name(i).unwrap())?;
@@ -522,6 +524,11 @@ pub(super) fn copy_with_defaults(
                 };
             }
             NodeKind::Document => (),
+        }
+        if let Some(ids) = retained.as_deref_mut()
+            && b.next_pre() > dest
+        {
+            ids.push((dest, record.id()));
         }
         if let Some(types) = defaults {
             // Text follows all explicit and schema-supplied attributes.

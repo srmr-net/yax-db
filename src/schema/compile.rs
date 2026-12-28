@@ -72,6 +72,8 @@ struct Compiler<'a> {
     elements_qualified: bool,
     attributes_qualified: bool,
     ids: HashMap<usize, TypeId>,
+    groups: HashMap<(bool, QName), usize>,
+    group_budget: std::cell::Cell<usize>,
 }
 
 pub(super) fn compile(
@@ -102,6 +104,8 @@ pub(super) fn compile(
             root.attr("attributeFormDefault").unwrap_or("unqualified"),
         )?,
         ids: HashMap::new(),
+        groups: HashMap::new(),
+        group_budget: std::cell::Cell::new(65536),
     };
     let start = c.registry.types.len();
     // Reserve named and anonymous components before resolving forward references.
@@ -134,6 +138,12 @@ pub(super) fn compile(
     for e in root.children() {
         match e.kind()? {
             "complexType" | "simpleType" => (),
+            kind @ ("group" | "attributeGroup") => {
+                let key = (kind == "attributeGroup", c.declared_name(e, true, false)?);
+                if c.groups.insert(key, e.1).is_some() {
+                    return Err(Invalid("duplicate schema group".into()));
+                }
+            }
             // xml:id is handled by the validator. Never fetch an import hint.
             "import" if e.attr("namespace") == Some("http://www.w3.org/XML/1998/namespace") => (),
             "notation" => {
@@ -332,6 +342,47 @@ impl Compiler<'_> {
             namespaces: namespaces(e.0, e.1),
         })
     }
+    fn facet(def: &mut TypeDefinition, facet: Element) -> Result<()> {
+        let k = facet.kind()?;
+        if !matches!(
+            k,
+            "minInclusive"
+                | "maxInclusive"
+                | "minExclusive"
+                | "maxExclusive"
+                | "length"
+                | "minLength"
+                | "maxLength"
+                | "pattern"
+                | "enumeration"
+                | "whiteSpace"
+                | "totalDigits"
+                | "fractionDigits"
+        ) {
+            return Err(Unsupported(k.into()));
+        }
+        let v = facet.required("value")?;
+        match k {
+            "pattern" => {
+                regexml::Regex::xsd(v, "").map_err(|_| Invalid(format!("invalid pattern {v}")))?;
+            }
+            "whiteSpace" if !matches!(v, "preserve" | "replace" | "collapse") => {
+                return Err(Invalid("invalid whiteSpace".into()));
+            }
+            "length" | "minLength" | "maxLength" | "totalDigits" | "fractionDigits" => {
+                let n = v
+                    .parse::<usize>()
+                    .map_err(|_| Invalid(format!("invalid {k}")))?;
+                if k == "totalDigits" && n == 0 {
+                    return Err(Invalid("zero totalDigits".into()));
+                }
+            }
+            _ => (),
+        }
+        def.facet_namespaces.push(namespaces(facet.0, facet.1));
+        def.facets.push((k.into(), v.into()));
+        Ok(())
+    }
     fn definition(&self, e: Element, id: TypeId) -> Result<TypeDefinition> {
         let mut def = self.registry.types[id.0].clone();
         let mut children = e.children();
@@ -394,45 +445,7 @@ impl Compiler<'_> {
             };
             def.base = Some(base);
             for facet in facets {
-                let k = facet.kind()?;
-                if !matches!(
-                    k,
-                    "minInclusive"
-                        | "maxInclusive"
-                        | "minExclusive"
-                        | "maxExclusive"
-                        | "length"
-                        | "minLength"
-                        | "maxLength"
-                        | "pattern"
-                        | "enumeration"
-                        | "whiteSpace"
-                        | "totalDigits"
-                        | "fractionDigits"
-                ) {
-                    return Err(Unsupported(k.into()));
-                }
-                let v = facet.required("value")?;
-                match k {
-                    "pattern" => {
-                        regexml::Regex::xsd(v, "")
-                            .map_err(|_| Invalid(format!("invalid pattern {v}")))?;
-                    }
-                    "whiteSpace" if !matches!(v, "preserve" | "replace" | "collapse") => {
-                        return Err(Invalid("invalid whiteSpace".into()));
-                    }
-                    "length" | "minLength" | "maxLength" | "totalDigits" | "fractionDigits" => {
-                        let n = v
-                            .parse::<usize>()
-                            .map_err(|_| Invalid(format!("invalid {k}")))?;
-                        if k == "totalDigits" && n == 0 {
-                            return Err(Invalid("zero totalDigits".into()));
-                        }
-                    }
-                    _ => (),
-                }
-                def.facet_namespaces.push(namespaces(facet.0, facet.1));
-                def.facets.push((k.into(), v.into()));
+                Self::facet(&mut def, facet)?;
             }
             return Ok(def);
         }
@@ -449,8 +462,13 @@ impl Compiler<'_> {
             if children.next().is_some() || derivations.next().is_some() {
                 return Err(Invalid("multiple content definitions".into()));
             }
-            if body.kind()? != "extension" {
-                return Err(Unsupported(body.kind()?.into()));
+            match body.kind()? {
+                "extension" => (),
+                "restriction" => def.restrict_content = wrapper.kind()? == "complexContent",
+                other => return Err(Unsupported(other.into())),
+            }
+            if wrapper.attr("mixed").is_some() {
+                def.mixed = wrapper.boolean("mixed")?;
             }
             let base = self.resolve(body, body.required("base")?)?;
             if wrapper.kind()? == "complexContent" && !self.registry.types[base.0].complex {
@@ -458,7 +476,13 @@ impl Compiler<'_> {
             }
             def.base = Some(base);
         }
-        for child in body.children() {
+        let simple_restriction = body.kind()? == "restriction" && !def.restrict_content;
+        let mut work: Vec<_> = body.children().map(|c| (c, 0)).collect();
+        work.reverse();
+        while let Some((child, depth)) = work.pop() {
+            if depth > 64 {
+                return Err(Invalid("attribute group nesting limit".into()));
+            }
             match child.kind()? {
                 "attribute" => {
                     let a = self.declaration(child, false, true)?;
@@ -467,20 +491,66 @@ impl Compiler<'_> {
                     }
                     def.attributes.push(a);
                 }
-                "anyAttribute"
-                    if child.attr("namespace") == Some("##other")
-                        && child.attr("processContents") == Some("lax")
-                        && def.lax_other_attributes.is_none() =>
-                {
-                    def.lax_other_attributes = Some(self.target.into());
+                "attributeGroup" => {
+                    let group = self.group(child, true)?;
+                    let children: Vec<_> = group.children().map(|c| (c, depth + 1)).collect();
+                    work.extend(children.into_iter().rev());
                 }
-                "sequence" | "choice" | "all" if def.content.is_none() => {
+                "anyAttribute" if def.attribute_wildcard.is_none() => {
+                    def.attribute_wildcard = Some(self.wildcard(child)?)
+                }
+                "sequence" | "choice" | "all" | "group" if def.content.is_none() => {
                     def.content = Some(self.particle(child, 0)?)
                 }
+                _ if simple_restriction && depth == 0 => Self::facet(&mut def, child)?,
                 other => return Err(Unsupported(other.into())),
             }
         }
         Ok(def)
+    }
+    fn group<'d>(&self, e: Element<'d>, attr: bool) -> Result<Element<'d>> {
+        // A shallow DAG can still expand exponentially.
+        let remaining = self
+            .group_budget
+            .get()
+            .checked_sub(1)
+            .ok_or_else(|| Unsupported("schema group expansion limit".into()))?;
+        self.group_budget.set(remaining);
+        let q = e.qname(e.required("ref")?)?;
+        let pre = self
+            .groups
+            .get(&(attr, q))
+            .ok_or_else(|| Invalid("unknown schema group".into()))?;
+        Ok(Element(e.0, *pre))
+    }
+    fn wildcard(&self, e: Element) -> Result<Wildcard> {
+        let process = match e.attr("processContents").unwrap_or("strict") {
+            "strict" => Process::Strict,
+            "lax" => Process::Lax,
+            "skip" => Process::Skip,
+            _ => return Err(Invalid("invalid processContents".into())),
+        };
+        let namespaces = match e.attr("namespace").unwrap_or("##any").trim() {
+            "##any" => NamespaceConstraint::Any,
+            "##other" => NamespaceConstraint::Other(self.target.into()),
+            "" => return Err(Invalid("empty namespace constraint".into())),
+            list => NamespaceConstraint::OneOf(
+                list.split_whitespace()
+                    .map(|s| match s {
+                        "##targetNamespace" => Ok(self.target.to_owned()),
+                        "##local" => Ok(String::new()),
+                        s if s.starts_with("##") => {
+                            Err(Invalid("invalid wildcard namespace".into()))
+                        }
+                        _ => Ok(s.to_owned()),
+                    })
+                    .collect::<Result<_>>()?,
+            ),
+        };
+        Ok(Wildcard {
+            process,
+            namespaces,
+        })
     }
     fn particle(&self, e: Element, depth: usize) -> Result<Particle> {
         if depth >= 64 {
@@ -503,6 +573,20 @@ impl Compiler<'_> {
         }
         let term = match e.kind()? {
             "element" => Term::Element(self.declaration(e, false, false)?),
+            "any" => Term::Any(self.wildcard(e)?),
+            "group" => {
+                let group = self.group(e, false)?;
+                let mut children = group.children();
+                let part = children
+                    .next()
+                    .ok_or_else(|| Invalid("missing model group".into()))?;
+                if children.next().is_some()
+                    || !matches!(part.kind()?, "sequence" | "choice" | "all")
+                {
+                    return Err(Invalid("invalid model group".into()));
+                }
+                Term::Sequence(vec![self.particle(part, depth + 1)?])
+            }
             k @ ("sequence" | "choice" | "all") => {
                 let parts = e
                     .children()

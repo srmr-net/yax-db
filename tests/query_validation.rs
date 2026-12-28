@@ -60,6 +60,7 @@ fn stored_xpath_keeps_types_and_identity() {
             ("/* instance of schema-element(t:order)", "true"),
             ("/*/@t:flag instance of schema-attribute(t:flag)", "true"),
             ("count(//element(t:qty,xs:int))", "1"),
+            ("count(/*/schema-attribute(t:flag))", "1"),
             ("string(//t:qty)", "02"),
         ] {
             assert_eq!(
@@ -450,4 +451,109 @@ fn schema_location_hints_use_only_the_host_resolver() {
         XPST0003
     );
     assert!(Query::xquery("(validate lax {<e/>}) ! string()").is_ok());
+}
+
+#[test]
+fn skip_invalidates_changed_values_but_preserves_sibling_annotations() {
+    let mut registry = SchemaRegistry::default();
+    registry.load_xsd(XSD).unwrap();
+    let base = Document::from_xml(ORDER).unwrap();
+    let mut ctx = DynamicContext::default();
+    ctx.set_focus(
+        Item::Node(registry.validate(&base).unwrap().validated_node(0).unwrap()),
+        1,
+        1,
+    )
+    .unwrap();
+    let result = compile("declare revalidation skip; replace value of node //t:qty with 'bad'")
+        .plan_updates(&base, &ctx)
+        .unwrap()
+        .apply()
+        .unwrap();
+    let mut after = DynamicContext::default();
+    after
+        .set_focus(
+            Item::Node(yax_db::query::Node::stored(&result, 0).unwrap()),
+            1,
+            1,
+        )
+        .unwrap();
+    assert_eq!(compile("(data(//t:qty) instance of xs:untypedAtomic, sum(//t:tags),data(/*/@t:flag) instance of xs:boolean)").evaluate_xml(&after).unwrap(),"true 12 true");
+}
+
+#[test]
+fn revalidate_transform_against_registered_declarations() {
+    assert_eq!(
+        run(
+            "declare revalidation lax; copy $x := <wrapper/> modify insert node <t:qty>3</t:qty> into $x return data($x/t:qty) instance of t:Quantity"
+        ),
+        "true"
+    );
+    for mode in ["strict", "lax"] {
+        let q = compile(&format!(
+            "declare revalidation {mode}; copy $x := <t:qty>1</t:qty> modify replace value of node $x with 0 return $x"
+        ));
+        assert_eq!(
+            q.evaluate_xml(&DynamicContext::default()).unwrap_err().code,
+            XQDY0027
+        );
+    }
+}
+
+#[test]
+fn put_observes_revalidated_roots_and_rejects_invalid_batches() {
+    let mut sc = StaticContext::default();
+    sc.register_schema("urn:status",r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema">
+        <s:element name="r"><s:complexType><s:sequence><s:element name="n" type="s:int"/></s:sequence>
+        <s:attribute name="status" default="ok"/></s:complexType></s:element>
+    </s:schema>"#).unwrap();
+    let query = |value: &str| {
+        sc.compile(Language::XQuery,&format!("declare revalidation strict;
+        import schema '' at 'urn:status';
+        let $x := <r><n>0</n></r> return (put($x,'urn:out'), replace value of node $x/n with '{value}')")).unwrap()
+    };
+    let ctx = DynamicContext::default();
+    let result = query("3").apply_updates_with_puts(&[], &ctx).unwrap();
+    assert_eq!(result.puts[0].bytes, br#"<r status="ok"><n>3</n></r>"#);
+    assert!(matches!(query("bad").apply_updates_with_puts(&[],&ctx),
+        Err(yax_db::query::update::UpdateError::Query(e)) if e.code==XQDY0027));
+}
+
+#[test]
+fn union_map_keys_and_nilled_element_only_content() {
+    let mut sc = StaticContext::default();
+    sc.register_schema("urn:keys",r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:keys" targetNamespace="urn:keys">
+        <s:simpleType name="key"><s:union memberTypes="s:date s:integer"/></s:simpleType>
+        <s:simpleType name="list"><s:list itemType="s:integer"/></s:simpleType>
+        <s:simpleType name="impure"><s:union memberTypes="s:date t:list"/></s:simpleType>
+        <s:element name="r" nillable="true"><s:complexType><s:sequence><s:element name="required"/></s:sequence></s:complexType></s:element>
+    </s:schema>"#).unwrap();
+    let query = |expr: &str| {
+        sc.compile(
+            Language::XQuery,
+            &format!("import schema namespace t='urn:keys'; {expr}"),
+        )
+    };
+    let ctx = DynamicContext::default();
+    assert_eq!(
+        query("map{1:'a', current-date():'b'} instance of map(t:key,xs:string)")
+            .unwrap()
+            .evaluate_xml(&ctx)
+            .unwrap(),
+        "true"
+    );
+    assert_eq!(
+        query("map{} instance of map(t:impure,item()*)")
+            .unwrap_err()
+            .code,
+        XPST0051
+    );
+    assert_eq!(
+        query("data(validate {<t:r xsi:nil='true'/>})")
+            .unwrap()
+            .evaluate_xml(&ctx)
+            .unwrap_err()
+            .code,
+        FOTY0012
+    );
 }

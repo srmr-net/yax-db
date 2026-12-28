@@ -371,3 +371,56 @@ fn invalid_namespace_scope_flags_are_rejected_even_with_valid_digest() {
         );
     }
 }
+
+#[test]
+fn schema_revalidation_precedes_publication_and_preserves_ids() {
+    use yax_db::{
+        query::{DynamicContext, Item, Language, Node, StaticContext},
+        schema::SchemaRegistry,
+    };
+    let dir = Fixture::new();
+    let path = dir.0.join("typed.yax");
+    let base = Document::from_xml("<r><n>1</n></r>").unwrap();
+    base.save_new(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+    let mut registry = SchemaRegistry::default();
+    registry.load_xsd(r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema">
+      <s:element name="r"><s:complexType><s:sequence><s:element name="n" type="s:int"/></s:sequence>
+      <s:attribute name="version" type="s:int" default="5"/></s:complexType></s:element></s:schema>"#).unwrap();
+    let mut sc = StaticContext::default();
+    sc.set_schema_registry(registry);
+    let plan = |mode: &str, v: &str| {
+        sc.compile(
+            Language::XQuery,
+            &format!("declare revalidation {mode}; replace value of node /r/n with '{v}'"),
+        )
+        .unwrap()
+        .plan_updates(&base, &DynamicContext::default())
+        .unwrap()
+    };
+    for mode in ["strict", "lax"] {
+        let error = plan(mode, "bad").commit(&path).unwrap_err();
+        assert!(error.to_string().contains("XQDY0027"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let result = plan("strict", "2").commit(&path).unwrap();
+    assert_eq!(result.metadata().generation, base.metadata().generation + 1);
+    assert_eq!(result.resolve(base.node_ref(2).unwrap()), Some(3));
+    assert_eq!(result.value(2), Some("5"));
+    let mut ctx = DynamicContext::default();
+    ctx.set_focus(Item::Node(Node::stored(&result, 0).unwrap()), 1, 1)
+        .unwrap();
+    assert_eq!(
+        sc.compile(
+            Language::XQuery,
+            "data(/r/n) instance of xs:int and data(/r/@version) instance of xs:int"
+        )
+        .unwrap()
+        .evaluate_xml(&ctx)
+        .unwrap(),
+        "true"
+    );
+    let reopened = Document::open(&path).unwrap();
+    assert_eq!(reopened.metadata(), result.metadata());
+    assert_eq!(reopened.value(2), Some("5"));
+}

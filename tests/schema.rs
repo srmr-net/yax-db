@@ -164,3 +164,20 @@ fn list_and_union_dependencies_are_checked() {
         .is_err()
     );
 }
+
+#[test]
+fn group_and_wildcard_errors_do_not_publish_partial_components() {
+    let mut registry = SchemaRegistry::default();
+    for body in [
+        "<s:complexType name='T'><s:group ref='t:missing'/></s:complexType>",
+        "<s:attributeGroup name='a'><s:attributeGroup ref='t:a'/></s:attributeGroup>
+         <s:complexType name='T'><s:attributeGroup ref='t:a'/></s:complexType>",
+        "<s:group name='g'><s:sequence><s:group ref='t:g'/></s:sequence></s:group>
+         <s:complexType name='T'><s:group ref='t:g'/></s:complexType>",
+        "<s:complexType name='T'><s:anyAttribute namespace='##other ##local'/></s:complexType>",
+        "<s:complexType name='T'><s:sequence><s:any processContents='ignore'/></s:sequence></s:complexType>",
+    ] {
+        assert!(registry.load_xsd(&schema(body)).is_err(), "{body}");
+        assert!(registry.type_id("urn:test", "T").is_none());
+    }
+}

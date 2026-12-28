@@ -19,8 +19,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Validated query nodes](xml-schema.md#query-integration) retain their typed
   values during navigation. XQuery imports host-registered XSD sources and
   validates fresh copies in strict, lax or named-type mode. The [QT runner](qt-conformance.md#schema-aware-environments)
-  validates sources against local fixtures. Automatic update revalidation
-  remains pending.
+  validates sources against local fixtures. Updates support [strict, lax and skip
+  revalidation](xml-schema.md#xquery-update-revalidation). Annotations
+  remain in memory and must be recreated after reopening a snapshot.
 - **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
   node IDs across generations. Rust commits validate a batch and rebuild
   the entire snapshot. CLI edits require an explicit generation. The
@@ -215,7 +216,7 @@ two million. These are medians over three runs.
 
 ### XQuery Update 3.0 on QT4
 
-The [update profile](qt-conformance.md#xquery-update-30) passes 1,409 of
+The [update profile](qt-conformance.md#xquery-update-30) passes 1,472 of
 1,508 in-scope cases. All 31 declaration tests pass with support for
 both `declare updating function` and `declare %updating function`. Dispatching update-enabled steps by expression class
 resolved 55 unexpected `XUST0002` errors and two skipped cases. All 105 `upd-TransformWith` cases pass. The operator
@@ -225,7 +226,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-30,495 of 31,549 QT3 cases and 30,604 of 33,108 QT4 cases. Indexed and
+30,777 of 31,549 QT3 cases and 30,896 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -267,9 +268,9 @@ All 205 ordering and 135 window cases pass. Counts exclude out-of-scope cases.
 | `prod-WhereClause` | 82 | 82 | 0 | 0 |
 | `prod-CountClause` | 13 | 13 | 0 | 0 |
 | `prod-WindowClause` | 135 | 135 | 0 | 0 |
-| `prod-FLWORExpr` | 21 | 18 | 0 | 3 |
+| `prod-FLWORExpr` | 21 | 21 | 0 | 0 |
 | `prod-FLWORExpr.static-typing` | 28 | 0 | 0 | 28 |
-| **Total** | 850 | 819 | 0 | 31 |
+| **Total** | 850 | 822 | 0 | 28 |
 
 The QName permutation in `group-015` and the local function in `group-020` both pass.
 
@@ -280,8 +281,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,868 (97.28%) | 4 | 592 | 15 | 1 |
-| QT4 | 23,232 | 21,864 (94.11%) | 7 | 1,340 | 14 | 7 |
+| QT3 | 22,480 | 21,874 (97.30%) | 4 | 586 | 15 | 1 |
+| QT4 | 23,232 | 21,870 (94.14%) | 7 | 1,334 | 14 | 7 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -302,8 +303,7 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
-1. Expand XSD support for model groups, restrictions and wildcards. Track
-   type propagation and revalidation separately for XQuery Update.
+1. Extend XSD derivation checks and identity constraints.
 2. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
 3. Add isolated conformance workers and per-case timeouts.
 4. Review the two QT4 namespace expectations and the processing instruction

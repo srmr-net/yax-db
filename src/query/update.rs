@@ -92,6 +92,8 @@ pub enum UpdateError {
     PutDestinationRequired,
     #[error("pending updates belong to another snapshot")]
     SnapshotMismatch,
+    #[error("incompatible revalidation modes or schema contexts")]
+    RevalidationMismatch,
 }
 
 type Result<T> = std::result::Result<T, UpdateError>;
@@ -153,11 +155,7 @@ impl<'a> UpdateExpr<'a> {
         }
         let mut context = context.clone();
         context
-            .set_focus(
-                Item::Node(Node::stored(base, 0).expect("document root")),
-                1,
-                1,
-            )
+            .set_focus(Item::Node(update_focus(base, &context)), 1, 1)
             .expect("singleton focus");
         let mut list = PendingUpdateList::new(base);
         self.collect(&context, &mut list)?;
@@ -377,8 +375,18 @@ pub(super) struct Checkpoint {
     conflicts: std::collections::HashSet<(NodeRef, ErrorCode)>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Revalidation {
+    #[default]
+    Skip,
+    Strict,
+    Lax,
+}
+
 #[derive(Debug)]
 pub(super) struct Sink<'a> {
+    pub(super) revalidation: Revalidation,
+    pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
     pub(super) puts: Vec<Put<'a>>,
     put_start: usize,
     pub(super) roots: Vec<Node<'a>>,
@@ -393,6 +401,8 @@ impl<'a> Sink<'a> {
     pub(super) fn new(roots: Vec<Node<'a>>) -> Self {
         Self {
             roots,
+            revalidation: Revalidation::Skip,
+            schemas: default_schemas(),
             constructed: None,
             puts: vec![],
             put_start: 0,
@@ -468,6 +478,14 @@ impl<'a> Sink<'a> {
         node: &Node<'a>,
         target: NodeRef,
     ) -> std::result::Result<(), ErrorCode> {
+        if let Some(types) = &node.types
+            && let Some(root) = self
+                .roots
+                .iter_mut()
+                .find(|r| std::ptr::eq(r.document(), node.document()))
+        {
+            root.types = Some(types.clone());
+        }
         if let Some(index) = &mut self.constructed {
             let i = match index.entry(target.database_uuid) {
                 std::collections::hash_map::Entry::Occupied(e) => *e.get(),
@@ -606,6 +624,19 @@ impl<'a> PendingUpdateList<'a> {
             .any(|p| self.sink.puts.iter().any(|old| old.uri == p.uri))
         {
             return Err(Error::new("", 0, XUDY0031, "duplicate fn:put URI").into());
+        }
+        if self.entries().is_empty() {
+            self.sink.revalidation = other.sink.revalidation;
+            self.sink.schemas = other.sink.schemas.clone();
+        } else if !other.entries().is_empty()
+            && (self.sink.revalidation != other.sink.revalidation
+                || self.sink.revalidation != Revalidation::Skip
+                    && !Arc::ptr_eq(&self.sink.schemas, &other.sink.schemas))
+        {
+            return Err(UpdateError::RevalidationMismatch);
+        }
+        if self.sink.roots[0].types.is_none() {
+            self.sink.roots[0].types = other.sink.roots[0].types.clone();
         }
         self.sink.puts.extend(other.sink.puts);
         self.sink.conflicts.extend(other.sink.conflicts);
@@ -785,11 +816,7 @@ impl Query {
     ) -> Result<PendingUpdateList<'a>> {
         let mut context = context.clone();
         context
-            .set_focus(
-                Item::Node(Node::stored(base, 0).expect("document root")),
-                1,
-                1,
-            )
+            .set_focus(Item::Node(update_focus(base, &context)), 1, 1)
             .expect("singleton focus");
         let sink = self.evaluate_updates(context, PendingUpdateList::new(base).sink)?;
         Ok(PendingUpdateList { base, sink })
@@ -861,6 +888,9 @@ impl Query {
             )
             .into());
         }
+        let mut sink = sink;
+        sink.revalidation = self.declarations.revalidation;
+        sink.schemas = self.schemas.clone();
         let sink = Arc::new(std::sync::Mutex::new(sink));
         context.updates = Some(sink.clone());
         self.evaluate(&context)?;
@@ -994,7 +1024,10 @@ impl Query {
                 }
                 Item::Node(n) => {
                     atomic = false;
-                    let mut append = |node: Node<'a>| -> std::result::Result<(), Error> {
+                    let mut append = |mut node: Node<'a>| -> std::result::Result<(), Error> {
+                        if self.declarations.strip_types {
+                            node.types = None;
+                        }
                         if node.kind() == Value(ValueKind::Text) {
                             text.push_str(&node.string_value());
                         } else {
@@ -1027,4 +1060,13 @@ impl Query {
         flush(&mut text, &mut nodes)?;
         Ok(nodes)
     }
+}
+
+fn update_focus<'a>(doc: &'a Document, context: &DynamicContext<'a>) -> Node<'a> {
+    if let Some((Item::Node(n), ..)) = &context.focus
+        && std::ptr::eq(doc, n.document())
+    {
+        return n.at(0);
+    }
+    Node::stored(doc, 0).expect("document root")
 }

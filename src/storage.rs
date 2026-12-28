@@ -128,6 +128,8 @@ struct Storage {
 pub struct Document {
     // Process-local creation order, independent of persistent IDs and addresses.
     pub(crate) tree_order: u64,
+    // Query annotations belong to this in-memory snapshot only.
+    pub(crate) annotations: Option<Arc<crate::schema::Validated>>,
     identity: snapshot::Identity,
     table: NodeTable,
     storage: Storage,
@@ -148,6 +150,7 @@ impl Document {
         }
         Self {
             tree_order: next_tree_order(),
+            annotations: self.annotations.clone(),
             identity: self.identity.clone(),
             table: NodeTable::owned(self.table.records().to_vec()),
             storage,
@@ -388,6 +391,7 @@ impl DocumentBuilder {
         let table = self.table.finish()?;
         Ok(Document {
             tree_order: next_tree_order(),
+            annotations: None,
             identity: snapshot::Identity::new(&table),
             table,
             storage: self.storage,

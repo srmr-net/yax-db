@@ -27,14 +27,21 @@ Supported components include
 
 - Named and anonymous simple types, restrictions, lists and unions.
 - Complex types with sequences, choices, all groups, occurrence bounds,
-  attributes and simple or complex content extensions.
+  named model and attribute groups, and simple or complex content extensions.
+- Complex content restrictions replace the base particle and inherit
+  attribute declarations. Simple content restrictions apply facets to the
+  underlying simple value while retaining inherited attributes.
+- `xs:any` and `xs:anyAttribute` support namespace lists, `##any`,
+  `##other`, `##local` and `##targetNamespace`. Strict wildcards require a
+  declaration, lax wildcards validate known names, and skip wildcards
+  bypass validation of matching content.
 - Global and local declarations, references, form defaults, explicit
   qualification, required attributes, nillability and value constraints.
 
 Facet values and constraints are retained as metadata. The compiler does
-not check every XSD grammar or component constraint. The compiler accepts imports of the built-in XML namespace and
-`xs:anyAttribute` with `namespace="##other"` and `processContents="lax"`.
-Other imports and wildcards, includes, identity constraints and XSD 1.1
+not check every XSD grammar or component constraint. It accepts imports of
+the built-in XML namespace. Other imports, includes, full derivation
+checks, key and uniqueness constraints and XSD 1.1
 assertions remain unsupported. Loading a schema never retrieves a URL or opens a referenced file.
 
 ## Instance validation
@@ -93,8 +100,8 @@ retains the annotations and stored identity. The attribute value index uses
 lexical strings, so typed equality predicates use the evaluator instead.
 
 `data()` returns the checked atomic value, each list member in order, or
-the empty sequence for a nilled element. Element-only complex content raises
-`FOTY0012`. `string()` still sees the XML text. In Rust use
+the empty sequence for a nilled simple value. Element-only complex content
+raises `FOTY0012` even when nilled. `string()` still sees the XML text. In Rust use
 `Item::atomized_values()` for variable cardinality and `Item::atomize()`
 for exactly one atomic value. Typed IDs and references participate in
 `id()`, `element-with-id()` and `idref()`.
@@ -143,6 +150,8 @@ A failed lexical or facet check raises `FORG0001`. Constructors accept the
 empty sequence. A list constructor returns its atomic members. A union
 constructor chooses a matching member. Pure atomic unions also work as
 sequence types in function signatures, `instance of` and `typeswitch`.
+Map key tests accept pure atomic unions. A union containing a list type
+raises `XPST0051` in a map key declaration.
 Function conversion expands list-valued nodes before checking cardinality.
 Implicit conversion of untyped values to namespace-sensitive types raises
 `XPTY0117`.
@@ -167,8 +176,30 @@ The [embedded schema](../src/schema/functions.xsd) covers XML results of
 namespace without a location hint to use these declarations in XQuery.
 XPath hosts can call `SchemaRegistry::load_function_schema()`.
 
-The XSD subset above still applies. Update rebuilds and storage snapshots
-do not retain these annotations. Validate the resulting tree when needed.
+## XQuery Update revalidation
+
+Set the policy in the query prolog. For example, with the shop schema
+registered in the static context, use
+
+```xquery
+declare revalidation strict;
+import schema namespace t = "urn:shop";
+replace value of node /t:order/t:qty with 3
+```
+
+Strict mode requires a declaration for each changed tree's document
+element or standalone element. Lax mode also accepts unknown roots and
+validates known descendants. Both modes validate the final candidate
+before publication or staging `fn:put()` output. A schema violation raises
+`XQDY0027`. For a document, ID references must resolve within the document.
+An independently validated element can refer to IDs outside its subtree.
+
+The default mode, `skip`, removes affected type annotations along the
+ancestor path and preserves annotations on unaffected stored subtrees.
+Transform copies start untyped. Strict and lax validation materialize
+defaults, preserve surviving node IDs and advance the snapshot generation
+once. Annotations live in memory. After reopening a snapshot, validate
+it against the host's registry to restore the typed view.
 
 ## Verification and next steps
 
@@ -182,5 +213,5 @@ arguments after `validation` when the submodule is absent.
 
 Run `cargo test --test query_validation` for query integration. Run
 `cargo test -p qt-runner schema_bindings` for [QT environment
-bindings](qt-conformance.md#schema-aware-environments). Automatic update
-revalidation remains pending.
+bindings](qt-conformance.md#schema-aware-environments). Run `cargo test --test snapshot schema_revalidation`
+to verify rollback, stable IDs and schema defaults.

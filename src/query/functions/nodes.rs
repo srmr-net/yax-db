@@ -318,9 +318,9 @@ pub(super) fn call<'a>(
                     if name != "idref" && values.len() != 1 {
                         continue;
                     }
-                    if !values
-                        .iter()
-                        .any(|v| v.type_name() == target && ids.contains(&v.string_value()))
+                    // is-idrefs belongs to the whole node, including mixed lists.
+                    if !values.iter().any(|v| v.type_name() == target)
+                        || !values.iter().any(|v| ids.contains(&v.string_value()))
                     {
                         continue;
                     }

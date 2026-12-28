@@ -265,3 +265,55 @@ fn lax_foreign_attributes_validate_known_names_without_fetching_imports() {
     assert!(r.load_xsd_for_namespace(&xml, "urn:wrong").is_err());
     assert!(r.element("", "x").is_none());
 }
+
+#[test]
+fn restricted_groups_and_wildcard_processing() {
+    let r = registry(
+        r###"
+    <s:complexType name="base"><s:sequence><s:any maxOccurs="unbounded" processContents="skip"/></s:sequence>
+        <s:attribute name="required" use="required"/></s:complexType>
+    <s:complexType name="derived"><s:complexContent><s:restriction base="base">
+        <s:group ref="items" maxOccurs="2"/><s:attributeGroup ref="attributes"/>
+    </s:restriction></s:complexContent></s:complexType>
+    <s:group name="items"><s:sequence><s:any namespace="##local"/></s:sequence></s:group>
+    <s:attributeGroup name="attributes"><s:attributeGroup ref="extras"/></s:attributeGroup>
+    <s:attributeGroup name="extras"><s:anyAttribute namespace="##local" processContents="lax"/></s:attributeGroup>
+    <s:attribute name="n" type="s:int"/><s:element name="i" type="s:int"/>
+    <s:element name="r" type="derived"/><s:element name="b" type="base"/>
+    <s:element name="lax"><s:complexType><s:sequence><s:any processContents="lax"/></s:sequence>
+    <s:anyAttribute/></s:complexType></s:element>"###,
+    );
+    check(
+        &r,
+        &[
+            "<r required='' n='2' other=''><i>3</i><i>4</i></r>",
+            "<b required=''><i>bad</i></b>",
+            "<lax n='3'><unknown/></lax>",
+        ],
+        &[
+            "<r><i>1</i></r>",
+            "<r required=''><unknown/></r>",
+            "<r required='' n='bad'><i>1</i></r>",
+            "<r required=''><i>1</i><i>2</i><i>3</i></r>",
+            "<lax><i>bad</i></lax>",
+            "<lax unknown=''><i>1</i></lax>",
+        ],
+    );
+}
+
+#[test]
+fn simple_content_restrictions_apply_facets_and_inherit_attributes() {
+    let r=registry("<s:complexType name='label'><s:simpleContent><s:extension base='s:string'>
+        <s:attribute name='lang' use='required'/></s:extension></s:simpleContent></s:complexType>
+        <s:element name='t'><s:complexType><s:simpleContent><s:restriction base='label'>
+        <s:minLength value='2'/><s:maxLength value='4'/></s:restriction></s:simpleContent></s:complexType></s:element>");
+    check(
+        &r,
+        &["<t lang='de'>Buch</t>"],
+        &[
+            "<t lang='de'>B</t>",
+            "<t lang='en'>books</t>",
+            "<t>book</t>",
+        ],
+    );
+}

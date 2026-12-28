@@ -244,6 +244,7 @@ pub(super) struct PendingFunction {
 #[derive(Debug, Default)]
 pub(super) struct Declarations {
     pub strip_types: bool,
+    pub revalidation: update::Revalidation,
     pub updating: bool,
     pub has_updating_functions: bool,
     pub imports: Vec<modules::Import>,
@@ -441,13 +442,13 @@ pub(super) fn parse(
             }
             seen_revalidation = true;
             p.pos += 2;
-            match p.peek() {
-                "skip" => p.pos += 1,
-                "strict" | "lax" => {
-                    return Err(p.coded(XUST0026, "schema revalidation is unavailable"));
-                }
+            declarations.revalidation = match p.peek() {
+                "skip" => update::Revalidation::Skip,
+                "strict" => update::Revalidation::Strict,
+                "lax" => update::Revalidation::Lax,
                 _ => return Err(p.coded(XPST0003, "expected revalidation mode")),
-            }
+            };
+            p.pos += 1;
             p.expect(";")?;
             continue;
         }
@@ -2820,7 +2821,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                     };
                     self.pos += 2;
                     axis
-                } else if self.peek() == "attribute" && self.next_is("(") {
+                } else if matches!(self.peek(), "attribute" | "schema-attribute")
+                    && self.next_is("(")
+                {
                     Attribute
                 } else if self.language == Language::XQuery
                     && self.peek() == "namespace-node"
@@ -2925,6 +2928,19 @@ impl<'a, 'c> Parser<'a, 'c> {
         })
     }
 
+    fn atomic_item_type(&mut self) -> Result<types::ItemType, Error> {
+        use types::ItemType;
+        let key = self.schema_name(TypeUse::Item)?;
+        Ok(if let Some(id) = self.context.schemas.by_key(&key) {
+            let mut members = vec![];
+            if !self.context.schemas.atomic_members(id, &mut members) {
+                return Err(self.coded(XPST0051, "expected an atomic or pure union type"));
+            }
+            ItemType::Schema(key, members, self.context.schemas.clone())
+        } else {
+            ItemType::Atomic(key)
+        })
+    }
     fn sequence_type(&mut self) -> Result<types::SequenceType, Error> {
         use types::{Occurrence, SequenceType};
         let target = if self.peek() == "empty-sequence" && self.next_is("(") {
@@ -3009,16 +3025,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         }
         let item = if !self.next_is("(") {
-            let key = self.schema_name(TypeUse::Item)?;
-            if let Some(id) = self.context.schemas.by_key(&key) {
-                let mut members = vec![];
-                if !self.context.schemas.atomic_members(id, &mut members) {
-                    return Err(self.coded(XPST0051, "expected an atomic or pure union type"));
-                }
-                ItemType::Schema(key, members, self.context.schemas.clone())
-            } else {
-                ItemType::Atomic(key)
-            }
+            self.atomic_item_type()?
         } else {
             match self.peek() {
                 "item" => {
@@ -3041,13 +3048,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                         }
                         self.depth += 1;
                         let t = if kind == "map" {
-                            let key = self.schema_name(TypeUse::Item)?;
+                            let key = self.atomic_item_type()?;
                             if !self.take(",") {
                                 return Err(
                                     self.coded(XPST0003, "expected , after atomic map key type")
                                 );
                             }
-                            ItemType::MapOf(key, Box::new(self.sequence_type()?))
+                            ItemType::MapOf(Box::new(key), Box::new(self.sequence_type()?))
                         } else {
                             ItemType::ArrayOf(Box::new(self.sequence_type()?))
                         };
@@ -3069,7 +3076,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 | "namespace-node"
                 | "schema-element"
                 | "schema-attribute"
-                | "processing-instruction" => ItemType::Node(Box::new(self.test(false)?)),
+                | "processing-instruction" => {
+                    ItemType::Node(Box::new(self.test(false)?), self.context.schemas.clone())
+                }
                 _ => return Err(self.coded(XPST0003, "invalid item type")),
             }
         };

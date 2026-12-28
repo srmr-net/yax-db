@@ -174,7 +174,7 @@ impl<'a> Node<'a> {
     pub fn stored(doc: &'a Document, pre: usize) -> Option<Self> {
         doc.table().records().get(pre)?;
         Some(Self {
-            types: None,
+            types: doc.annotations.clone(),
             tree: Tree::Borrowed(doc),
             pre,
             stored: true,

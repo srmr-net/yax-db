@@ -32,7 +32,8 @@ fn children(doc: &Document, pre: usize) -> impl Iterator<Item = usize> + '_ {
 struct Model<'a> {
     registry: &'a SchemaRegistry,
     input: Vec<(usize, QName)>,
-    matched: Vec<&'a Declaration>,
+    wildcard: &'a Declaration,
+    matched: Vec<Option<&'a Declaration>>,
 }
 impl<'a> Model<'a> {
     fn particle(&mut self, p: &'a Particle) -> bool {
@@ -65,14 +66,30 @@ impl<'a> Model<'a> {
                     return false;
                 };
                 if *q == d.name {
-                    self.matched.push(d);
+                    self.matched.push(Some(d));
                     return true;
                 }
                 if d.reference && self.registry.substitutes(q, &d.name) {
-                    self.matched.push(&self.registry.elements[q]);
+                    self.matched.push(Some(&self.registry.elements[q]));
                     return true;
                 }
                 false
+            }
+            Term::Any(w) => {
+                let Some((_, q)) = self.input.get(self.matched.len()) else {
+                    return false;
+                };
+                if !w.accepts(&q.uri) {
+                    return false;
+                }
+                let declaration = match (w.process, self.registry.elements.get(q)) {
+                    (Process::Skip, _) => None,
+                    (_, Some(d)) => Some(d),
+                    (Process::Strict, None) => return false,
+                    (Process::Lax, None) => Some(self.wildcard),
+                };
+                self.matched.push(declaration);
+                true
             }
             Term::Sequence(parts) => parts.iter().all(|p| self.particle(p)),
             Term::Choice(parts) => {
@@ -137,17 +154,18 @@ impl SchemaRegistry {
     /// Strictly check a document against a registered global root declaration.
     /// Returns snapshot-local annotations only if every check succeeds.
     pub fn validate<'a>(&'a self, doc: &'a Document) -> Result<Annotations<'a>> {
-        self.validate_as(doc, None, false)
+        self.validate_as(doc, None, false, true)
     }
     /// Validate known declarations and xsi:type, leaving unknown elements untyped.
     pub fn validate_lax<'a>(&'a self, doc: &'a Document) -> Result<Annotations<'a>> {
-        self.validate_as(doc, None, true)
+        self.validate_as(doc, None, true, true)
     }
     pub(crate) fn validate_as<'a>(
         &'a self,
         doc: &'a Document,
         explicit: Option<TypeId>,
         lax: bool,
+        document_scope: bool,
     ) -> Result<Annotations<'a>> {
         let mut data = Validated::default();
         let mut result = Annotations {
@@ -240,8 +258,12 @@ impl SchemaRegistry {
                 chain.push(t);
                 current = t.base.unwrap();
             }
+            let mut seen_attrs = std::collections::HashSet::new();
             for t in &chain {
                 for attr in &t.attributes {
+                    if !seen_attrs.insert(&attr.name) {
+                        continue;
+                    }
                     if let Some(a) = attrs.remove(&attr.name) {
                         let value = self
                             .check_value(attr, attr.type_id, doc.value(a).unwrap(), &ns, false)
@@ -283,13 +305,17 @@ impl SchemaRegistry {
                     result.types.insert(a, id);
                     continue;
                 }
-                let wildcard = !q.uri.is_empty()
-                    && chain.iter().any(|t| {
-                        t.lax_other_attributes
-                            .as_ref()
-                            .is_some_and(|ns| *ns != q.uri)
-                    });
-                if id != any && !wildcard {
+                let mode = chain
+                    .iter()
+                    .filter_map(|t| t.attribute_wildcard.as_ref())
+                    .find(|w| w.accepts(&q.uri))
+                    .map(|w| w.process);
+                if mode == Some(Process::Skip) {
+                    continue;
+                }
+                if (id != any && mode.is_none())
+                    || (mode == Some(Process::Strict) && !self.attributes.contains_key(&q))
+                {
                     return Err(error(a, format!("undeclared attribute {q:?}")));
                 }
                 if let Some(ad) = self.attributes.get(&q) {
@@ -301,9 +327,13 @@ impl SchemaRegistry {
                     result.types.insert(a, ad.type_id);
                 }
             }
+            if let Some(i) = chain.iter().position(|t| t.restrict_content) {
+                chain.truncate(i + 1);
+            }
             let mut text = String::new();
             let mut model = Model {
                 registry: self,
+                wildcard: &wildcard,
                 input: Vec::new(),
                 matched: Vec::new(),
             };
@@ -316,7 +346,15 @@ impl SchemaRegistry {
             }
             if nil {
                 data.nil.insert(pre);
-                data.values.insert(pre, vec![]);
+                // Element-only complex content has no typed value even when nilled.
+                if current == any
+                    && chain.iter().any(|t| t.content.is_some())
+                    && !chain.iter().any(|t| t.mixed)
+                {
+                    data.unavailable.insert(pre);
+                } else {
+                    data.values.insert(pre, vec![]);
+                }
                 if d.fixed.is_some() || !text.is_empty() || !model.input.is_empty() {
                     return Err(error(
                         pre,
@@ -338,7 +376,7 @@ impl SchemaRegistry {
                     return Err(error(pre, "element inside simple content"));
                 }
                 let value = self
-                    .check_value(d, current, &text, &ns, true)
+                    .check_value(d, id, &text, &ns, true)
                     .map_err(|m| error(pre, m))?;
                 identities.record(pre, &value)?;
                 if text.is_empty()
@@ -374,11 +412,14 @@ impl SchemaRegistry {
                         .into_iter()
                         .zip(model.matched)
                         .rev()
-                        .map(|((i, _), decl)| (i, decl)),
+                        .filter_map(|((i, _), decl)| decl.map(|d| (i, d))),
                 );
             }
         }
-        identities.finish()?;
+        // Standalone elements may reference IDs outside the validation subtree.
+        if document_scope {
+            identities.finish()?;
+        }
         let mut ancestry = HashMap::new();
         for (&pre, &id) in &result.types {
             let names = ancestry.entry(id).or_insert_with(|| {

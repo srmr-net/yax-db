@@ -1005,8 +1005,7 @@ fn updating_return_stages_private_and_bound_targets_together() {
 fn revalidation_modes_are_checked_statically() {
     for (mode, expected) in [
         ("skip; declare revalidation skip", XUST0003),
-        ("strict", XUST0026),
-        ("lax", XUST0026),
+        ("strict; declare revalidation lax", XUST0003),
         ("unknown", XPST0003),
     ] {
         let err = Query::xquery(&format!("declare revalidation {mode}; ()"))

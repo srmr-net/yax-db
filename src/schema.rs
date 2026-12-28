@@ -55,6 +55,7 @@ pub struct Particle {
 
 #[derive(Debug, Clone)]
 pub enum Term {
+    Any(Wildcard),
     Element(Declaration),
     Sequence(Vec<Particle>),
     Choice(Vec<Particle>),
@@ -73,7 +74,8 @@ pub struct TypeDefinition {
     pub(crate) facet_namespaces: Vec<HashMap<String, String>>,
     pub content: Option<Particle>,
     pub attributes: Vec<Declaration>,
-    pub(crate) lax_other_attributes: Option<String>,
+    pub(crate) attribute_wildcard: Option<Wildcard>,
+    pub(crate) restrict_content: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -234,10 +236,13 @@ impl SchemaRegistry {
                             }
                             found = Some(d.type_id);
                         }
-                        Term::Element(_) => (),
+                        Term::Element(_) | Term::Any(_) => (),
                         Term::Sequence(v) | Term::Choice(v) | Term::All(v) => stack.extend(v),
                     }
                 }
+            }
+            if !attr && t.restrict_content {
+                return found;
             }
             let Some(base) = t.base else { return found };
             id = base;
@@ -335,5 +340,32 @@ impl SchemaRegistry {
             next = self.substitutions.get(q)
         }
         false
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Process {
+    Strict,
+    Lax,
+    Skip,
+}
+#[derive(Clone, Debug)]
+pub struct Wildcard {
+    namespaces: NamespaceConstraint,
+    process: Process,
+}
+#[derive(Clone, Debug)]
+enum NamespaceConstraint {
+    Any,
+    Other(String),
+    OneOf(Vec<String>),
+}
+impl Wildcard {
+    fn accepts(&self, uri: &str) -> bool {
+        match &self.namespaces {
+            NamespaceConstraint::Any => true,
+            NamespaceConstraint::Other(target) => !uri.is_empty() && target != uri,
+            NamespaceConstraint::OneOf(uris) => uris.iter().any(|u| u == uri),
+        }
     }
 }

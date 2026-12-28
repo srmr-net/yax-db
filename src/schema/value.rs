@@ -136,6 +136,7 @@ impl SchemaRegistry {
         if !value.list && ty.union_members.is_empty() {
             let mut names: Vec<_> = restrictions
                 .iter()
+                .filter(|t| !t.complex)
                 .filter_map(|t| t.name.as_ref().map(type_key))
                 .collect();
             if local == Some("NOTATION") {

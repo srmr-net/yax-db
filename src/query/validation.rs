@@ -114,7 +114,12 @@ impl Mode {
         }
         let validate = |doc: &Document| {
             registry
-                .validate_as(doc, explicit, self == Mode::Lax)
+                .validate_as(
+                    doc,
+                    explicit,
+                    self == Mode::Lax,
+                    n.kind() == NodeKind::Document,
+                )
                 .map(|a| a.validated.unwrap())
                 .map_err(|e| (XQDY0027, e.to_string()))
         };
@@ -122,8 +127,15 @@ impl Mode {
         if !types.defaults.is_empty() || !types.unavailable.is_empty() {
             let mut b = crate::DocumentBuilder::fragment();
             let fail = |_| (XQDY0027, "cannot apply schema defaults".into());
-            construct::copy_with_defaults(&mut b, doc, 0, CopyNamespaces::default(), Some(&types))
-                .map_err(fail)?;
+            construct::copy_with_defaults(
+                &mut b,
+                doc,
+                0,
+                CopyNamespaces::default(),
+                Some(&types),
+                None,
+            )
+            .map_err(fail)?;
             let updated = b.finish().map_err(fail)?;
             let types = validate(&updated)?;
             return Ok(Node::generated(updated, node.pre())
@@ -194,10 +206,19 @@ impl SchemaRegistry {
         use types::{ItemType, Occurrence::*, SequenceType};
         let id = self.type_id(&q.uri, &q.local).unwrap();
         let mut members = vec![];
-        let result = if self.atomic_members(id, &mut members) {
+        let base = self.base_kind(id);
+        let kind = self.definition(base).unwrap();
+        let (item, occurs) = if let Some(item) = kind.list_item {
+            (item, Many)
+        } else if !kind.union_members.is_empty() {
+            (base, Optional)
+        } else {
+            (id, Optional)
+        };
+        let result = if self.atomic_members(item, &mut members) {
             SequenceType::Items(
-                ItemType::Schema(crate::schema::type_key(q), members, self.clone()),
-                Optional,
+                ItemType::Schema(self.annotation_key(item), members, self.clone()),
+                occurs,
             )
         } else {
             SequenceType::Items(ItemType::Atomic("anyAtomicType".into()), Many)
@@ -314,7 +335,14 @@ impl crate::schema::Annotations<'_> {
             return Ok(None);
         }
         let mut b = crate::DocumentBuilder::default();
-        construct::copy_with_defaults(&mut b, doc, 0, CopyNamespaces::default(), Some(types))?;
+        construct::copy_with_defaults(
+            &mut b,
+            doc,
+            0,
+            CopyNamespaces::default(),
+            Some(types),
+            None,
+        )?;
         b.finish().map(Some)
     }
 }

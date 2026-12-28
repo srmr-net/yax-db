@@ -31,12 +31,12 @@ pub(super) enum ItemType {
     Any,
     Atomic(String),
     Schema(String, Vec<String>, Arc<crate::schema::SchemaRegistry>),
-    Node(Box<Test>),
+    Node(Box<Test>, Arc<crate::schema::SchemaRegistry>),
     Function(Category),
     Typed(Arc<Signature>),
     Map,
     Array,
-    MapOf(String, Box<SequenceType>),
+    MapOf(Box<ItemType>, Box<SequenceType>),
     ArrayOf(Box<SequenceType>),
 }
 
@@ -91,11 +91,11 @@ impl Occurrence {
     }
 }
 
-fn node_subtype(actual: &Test, expected: &Test) -> bool {
+fn node_subtype(actual: &Test, expected: &Test, registry: &crate::schema::SchemaRegistry) -> bool {
     use Test::*;
     match (actual, expected) {
         (_, Any) | (Pi(_), Pi(None)) | (Document(_), Document(None)) => true,
-        (Document(Some(a)), Document(Some(b))) => node_subtype(a, b),
+        (Document(Some(a)), Document(Some(b))) => node_subtype(a, b, registry),
         (Element(_, _, true), Element(_, _, false)) => false,
         (Element(a, at, _), Element(b, bt, _)) | (Attribute(a, at), Attribute(b, bt)) => {
             (b.is_none() || a == b)
@@ -104,6 +104,10 @@ fn node_subtype(actual: &Test, expected: &Test) -> bool {
                     (Some(t), Some("anySimpleType")) => t != "anyType" && t != "untyped",
                     (Some(t), Some(w)) => {
                         t == w
+                            || registry
+                                .by_key(t)
+                                .zip(registry.by_key(w))
+                                .is_some_and(|(a, b)| registry.derives_from(a, b))
                             || !matches!(t, "anyType" | "anySimpleType" | "untyped")
                                 && subtype(t, w)
                     }
@@ -115,6 +119,13 @@ fn node_subtype(actual: &Test, expected: &Test) -> bool {
 }
 
 impl ItemType {
+    fn matches_atomic(&self, value: &xdm::Atomic) -> bool {
+        match self {
+            Self::Schema(_, members, _) => members.iter().any(|n| value.matches_type(n)),
+            Self::Atomic(name) => value.matches_type(name),
+            _ => false,
+        }
+    }
     pub(super) fn subtype_of(&self, target: &Self) -> bool {
         use ItemType::*;
         match (self, target) {
@@ -122,7 +133,7 @@ impl ItemType {
             (Function(a), Function(b)) => a.subset(*b),
             (Typed(a), Function(b)) => a.category.subset(*b),
             (Map | MapOf(..) | Array | ArrayOf(_), Function(b)) => b.accepts(false),
-            (MapOf(k, v), MapOf(l, w)) => subtype(k, l) && v.subtype_of(w),
+            (MapOf(k, v), MapOf(l, w)) => k.subtype_of(l) && v.subtype_of(w),
             (ArrayOf(a), ArrayOf(b)) => a.subtype_of(b),
             (Schema(_, members, registry), _) => members.iter().all(|key| {
                 let mut name = key.clone();
@@ -141,7 +152,7 @@ impl ItemType {
             }),
             (Atomic(a), Schema(_, members, _)) => members.iter().any(|b| subtype(a, b)),
             (Atomic(a), Atomic(b)) => subtype(a, b),
-            (Node(a), Node(b)) => node_subtype(a, b),
+            (Node(a, registry), Node(b, _)) => node_subtype(a, b, registry),
             (Typed(a), Typed(b)) => a.conforms_to(b),
             (Map | MapOf(..) | Array | ArrayOf(_), Typed(b)) => {
                 // Any atomic key is a valid map argument, including absent keys.
@@ -211,7 +222,7 @@ impl SequenceType {
             (ItemType::Function(category), Item::Function(f)) => category.accepts(f.is_updating()),
             (ItemType::MapOf(k, v), Item::Function(f)) => f.as_map().is_some_and(|m| {
                 m.iter()
-                    .all(|(key, value)| key.matches_type(k) && v.matches(value))
+                    .all(|(key, value)| k.matches_atomic(key) && v.matches(value))
             }),
             (ItemType::ArrayOf(t), Item::Function(f)) => {
                 f.as_array().is_some_and(|a| a.iter().all(|v| t.matches(v)))
@@ -219,11 +230,8 @@ impl SequenceType {
             (ItemType::Map, Item::Function(f)) => f.map_data().is_some(),
             (ItemType::Array, Item::Function(f)) => f.as_array().is_some(),
             (ItemType::Typed(signature), Item::Function(f)) => f.matches(signature),
-            (ItemType::Node(test), Item::Node(n)) => axes::matches_kind(n, n.pre(), test, false),
-            (ItemType::Schema(_, members, _), Item::Atomic(value)) => {
-                members.iter().any(|n| value.matches_type(n))
-            }
-            (ItemType::Atomic(name), Item::Atomic(value)) => value.matches_type(name),
+            (ItemType::Node(test, _), Item::Node(n)) => axes::matches_kind(n, n.pre(), test, false),
+            (_, Item::Atomic(value)) => target.matches_atomic(value),
             _ => false,
         })
     }

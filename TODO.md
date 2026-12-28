@@ -71,7 +71,8 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Support schema-dependent QT environments for the implemented XSD subset.
 - [ ] Implement update type propagation for validated sources.
 - [x] Preserve types during schema-aware construction and support user-defined casts and constructors.
-- [ ] Expand XSD coverage for model groups, complex restrictions, wildcards and identity constraints.
+- [x] Support XSD model and attribute groups, complex and simple content restrictions and namespace wildcards.
+- [ ] Complete XSD derivation checks and key, keyref and unique constraints.
 - [ ] Add isolated workers and per-case timeouts to the QT runner.
 
 ### Native XPath
@@ -143,7 +144,7 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 - [x] Stage `fn:put()` outputs with URI conflict checks, serialization parameters and host-controlled publication.
 - [x] Support skip revalidation, updating transform returns and mixed private and stored targets in memory.
 - [ ] Resolve the six whitespace differences in the QT4 namespace propagation fixtures with the catalog maintainers.
-- [ ] Implement strict and lax update revalidation.
+- [x] Implement strict and lax update revalidation.
 - [ ] Evaluate optional static typing support for XQuery Update.
 
 ### Native XSLT 3.0 and future 4.0 support

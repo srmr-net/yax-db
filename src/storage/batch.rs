@@ -458,6 +458,7 @@ impl<'a> Output<'a> {
         }
         Ok(Document {
             tree_order: super::next_tree_order(),
+            annotations: None,
             table,
             storage: self.builder.storage,
             identity: Identity {

@@ -60,14 +60,14 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
                     node(One),
                     string(),
                     SequenceType::Items(
-                        ItemType::Node(Box::new(parser::Test::Element(
+                        node_type(parser::Test::Element(
                             Some(QName {
                                 uri: "http://www.w3.org/2010/xslt-xquery-serialization".into(),
                                 local: "serialization-parameters".into(),
                             }),
                             None,
                             true,
-                        ))),
+                        )),
                         Optional,
                     ),
                 ],
@@ -154,14 +154,14 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
             (
                 vec![opt_str(), string(), string()],
                 SequenceType::Items(
-                    ItemType::Node(Box::new(parser::Test::Element(
+                    node_type(parser::Test::Element(
                         Some(QName {
                             uri: FN.into(),
                             local: "analyze-string-result".into(),
                         }),
                         None,
                         true,
-                    ))),
+                    )),
                     One,
                 ),
             )
@@ -255,17 +255,17 @@ pub(in crate::query) fn builtin(name: &str, n: usize) -> Signature {
 fn opt_double() -> SequenceType {
     atomic("double", Optional)
 }
+fn node_type(test: parser::Test) -> ItemType {
+    ItemType::Node(Box::new(test), crate::query::default_schemas())
+}
 fn node(size: types::Occurrence) -> SequenceType {
-    SequenceType::Items(ItemType::Node(Box::new(parser::Test::Any)), size)
+    SequenceType::Items(node_type(parser::Test::Any), size)
 }
 fn element(size: types::Occurrence) -> SequenceType {
-    SequenceType::Items(
-        ItemType::Node(Box::new(parser::Test::Element(None, None, true))),
-        size,
-    )
+    SequenceType::Items(node_type(parser::Test::Element(None, None, true)), size)
 }
 fn doc(size: types::Occurrence) -> SequenceType {
-    SequenceType::Items(ItemType::Node(Box::new(parser::Test::Document(None))), size)
+    SequenceType::Items(node_type(parser::Test::Document(None)), size)
 }
 fn strings() -> SequenceType {
     atomic("string", Many)
@@ -280,7 +280,13 @@ fn map() -> SequenceType {
     SequenceType::Items(ItemType::Map, One)
 }
 fn generator() -> SequenceType {
-    SequenceType::Items(ItemType::MapOf("string".into(), Box::new(item(One))), One)
+    SequenceType::Items(
+        ItemType::MapOf(
+            Box::new(ItemType::Atomic("string".into())),
+            Box::new(item(One)),
+        ),
+        One,
+    )
 }
 fn array() -> SequenceType {
     SequenceType::Items(ItemType::Array, One)
