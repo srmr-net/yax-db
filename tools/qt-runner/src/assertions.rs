@@ -189,7 +189,7 @@ pub fn check<'a>(
     output: Option<std::result::Result<&str, &str>>,
     a: &Element,
     items: &[Item<'_>],
-    load: &impl Fn(&str) -> Check<String>,
+    load: &impl Fn(&str) -> Check<Vec<u8>>,
     evaluate: &mut impl FnMut(&str) -> Check<Vec<Item<'a>>>,
 ) -> Check<bool> {
     let kind = a.name.as_str();
@@ -227,7 +227,13 @@ pub fn check<'a>(
             let Some(Ok(value)) = output else {
                 return Err(("FAIL", format!("unexpected serialization error {output:?}")));
             };
-            let file = a.attr("file").map(load).transpose()?;
+            let file = a
+                .attr("file")
+                .map(|path| {
+                    String::from_utf8(load(path)?)
+                        .map_err(|_| ("SKIP", format!("unreadable resource {path}")))
+                })
+                .transpose()?;
             let expected = file.as_deref().unwrap_or(text);
             if kind == "serialization-matches" {
                 regexml::Regex::xpath(expected, a.get("flags"))
@@ -242,7 +248,13 @@ pub fn check<'a>(
         "assert" => yax_db::query::effective_boolean(&evaluate(text)?)
             .ok_or_else(|| ("SKIP", "undefined effective boolean value in assert".into()))?,
         "assert-xml" if a.children.is_empty() => {
-            let file = a.attr("file").map(load).transpose()?;
+            let file = a
+                .attr("file")
+                .map(|path| {
+                    yax_db::decode_xml(&load(path)?)
+                        .map_err(|_| ("SKIP", format!("invalid XML encoding {path}")))
+                })
+                .transpose()?;
             xml::matches(
                 items,
                 file.as_deref().unwrap_or(text),

@@ -10,7 +10,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - **Storage.** Each [snapshot](snapshot-format.md) contains one XML document
   in preorder, with 32-byte little-endian records. Names are interned.
   Values up to 15 UTF-8 bytes fit inline. Longer values use the blob store.
-  Import uses `quick-xml` and accepts UTF-8 and US-ASCII XML 1.0.
+  The [XML importer](../README.md#import-xml) streams UTF-8, UTF-16LE,
+  UTF-16BE, US-ASCII and ISO-8859-1 through `quick-xml`.
   Readers can load owned data or map an immutable file.
 - **XML Schema.** The [registry](xml-schema.md) compiles a subset of XSD
   and checks instance values, facets, content models, attributes and ID
@@ -317,7 +318,7 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Resume development
 
-Serial and parallel workspace reruns each passed **484 tests with eight ignored**.
+Serial and parallel workspace reruns each passed **489 tests with eight ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

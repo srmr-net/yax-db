@@ -25,24 +25,6 @@ fn read(base: &Path, file: &str, root: &Path) -> Check<String> {
         .map_err(|_| skip(format!("unreadable resource {file}")))
 }
 
-// Catalog and converted XQUTS fixtures include genuine Latin-1 text. Decode the
-// declared encoding without treating arbitrary invalid UTF-8 as Latin-1.
-fn xml_fixture(bytes: Vec<u8>) -> Check<String> {
-    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
-    if let Ok(quick_xml::events::Event::Decl(decl)) = reader.read_event()
-        && let Some(Ok(encoding)) = decl.encoding()
-        && encoding.eq_ignore_ascii_case("ISO-8859-1")
-    {
-        let end = reader.buffer_position() as usize;
-        let header =
-            std::str::from_utf8(&bytes[..end]).map_err(|_| skip("invalid XML declaration"))?;
-        let mut xml = header.replacen(encoding.as_ref(), "UTF-8", 1);
-        xml.extend(bytes[end..].iter().copied().map(char::from));
-        return Ok(xml);
-    }
-    String::from_utf8(bytes).map_err(|_| skip("invalid UTF-8 fixture"))
-}
-
 fn bind_source<'a>(
     ctx: &mut DynamicContext<'a>,
     sc: &StaticContext,
@@ -166,19 +148,22 @@ impl Set<'_> {
             }
             fs::read(file).map_err(|_| FOUT1170)
         };
+        let schema_bytes = local_bytes.clone();
+        let local_schema = move |uri: &str| {
+            yax_db::decode_xml(&schema_bytes(uri)?).map_err(|_| yax_db::query::ErrorCode::FOUT1200)
+        };
         let document_bytes = local_bytes.clone();
         let local_text = move |uri: &str| {
             String::from_utf8(local_bytes(uri)?).map_err(|_| yax_db::query::ErrorCode::FOUT1200)
         };
         ctx.set_document_resolver(move |uri| {
             use yax_db::query::ErrorCode::FODC0002;
-            let xml =
-                xml_fixture(document_bytes(uri).map_err(|_| FODC0002)?).map_err(|_| FODC0002)?;
-            Document::from_xml(&xml).map_err(|_| FODC0002)
+            let bytes = document_bytes(uri).map_err(|_| FODC0002)?;
+            Document::from_reader(bytes.as_slice()).map_err(|_| FODC0002)
         });
-        sc.set_schema_resolver(local_text.clone());
+        sc.set_schema_resolver(local_schema.clone());
         ctx.set_text_resolver(local_text.clone());
-        ctx.set_xml_entity_resolver(local_text.clone());
+        ctx.set_xml_entity_resolver(local_text);
         let mut context_select = None;
         let mut params = vec![];
         let mut computed_collections = vec![];
@@ -230,7 +215,8 @@ impl Set<'_> {
                     let file = schema
                         .attr("file")
                         .ok_or_else(|| skip("schema without local fixture"))?;
-                    let text = read(dir, file, self.root)?;
+                    let text = yax_db::decode_xml(&read_bytes(dir, file, self.root)?)
+                        .map_err(|_| skip(format!("invalid schema encoding {file}")))?;
                     let path = dir
                         .join(file)
                         .canonicalize()
@@ -246,7 +232,7 @@ impl Set<'_> {
                 }
                 if !roots.is_empty() {
                     registry
-                        .load_xsd_sources(roots, |uri| local_text(uri).ok())
+                        .load_xsd_sources(roots, |uri| local_schema(uri).ok())
                         .map_err(|e| {
                             skip(format!(
                                 "schema {}: {e}",
@@ -316,11 +302,11 @@ impl Set<'_> {
                         let mut uris = vec![];
                         for source in entry.named("source") {
                             let uri = resolve(source.attr("uri").unwrap_or(source.get("file")));
-                            let xml = xml_fixture(read_bytes(dir, source.get("file"), self.root)?)?;
+                            let xml = read_bytes(dir, source.get("file"), self.root)?;
                             docs.push((
                                 "",
                                 uri.clone(),
-                                Document::from_xml(&xml)
+                                Document::from_reader(xml.as_slice())
                                     .map_err(|_| skip("unsupported collection document"))?,
                                 source.get("validation"),
                             ));
@@ -339,8 +325,8 @@ impl Set<'_> {
                             return Err(skip("source role"));
                         }
                         let file = entry.get("file");
-                        let xml = xml_fixture(read_bytes(dir, file, self.root)?)?;
-                        let doc = Document::from_xml(&xml)
+                        let xml = read_bytes(dir, file, self.root)?;
+                        let doc = Document::from_reader(xml.as_slice())
                             .map_err(|_| skip("unsupported source document"))?;
                         docs.push((
                             role,
@@ -502,9 +488,8 @@ impl Set<'_> {
             };
             let mut outputs = Vec::new();
             for put in batch.puts {
-                let text =
-                    std::str::from_utf8(&put.bytes).map_err(|_| skip("non-UTF-8 put output"))?;
-                let doc = Document::from_xml(text).map_err(|_| skip("non-XML put output"))?;
+                let doc = Document::from_reader(put.bytes.as_slice())
+                    .map_err(|_| skip("non-XML put output"))?;
                 outputs.push((put.uri, doc));
             }
             let stage = slot.get_or_init(|| Stage {
@@ -569,7 +554,7 @@ impl Set<'_> {
                 .map(|r| r.as_ref().map(String::as_str).map_err(String::as_str)),
             result,
             &items,
-            &|file| read(self.dir, file, self.root),
+            &|file| read_bytes(self.dir, file, self.root),
             &mut evaluate,
         )? {
             if let Some(output) = output {
@@ -686,6 +671,12 @@ mod tests {
         )
         .unwrap();
         outcome_in(&root,"<test>string(doc('latin.xml')/r)</test><result><assert-string-value>café</assert-string-value></result>").unwrap();
+        let wide: Vec<_> = "\u{feff}<r>café</r>"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        fs::write(root.join("wide.xml"), wide).unwrap();
+        outcome_in(&root,r#"<environment><source role="." file="wide.xml"/></environment><test>/r</test><result><assert-xml file="latin.xml"/></result>"#).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

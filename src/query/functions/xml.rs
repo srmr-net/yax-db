@@ -1,5 +1,5 @@
 //! XML supplied as Unicode to the XPath parsing functions. Persistent
-//! imports retain the byte reader's UTF-8-only, DTD-free policy.
+//! imports detect byte encodings separately and disable DTDs.
 use super::*;
 use std::collections::HashMap;
 use xmlparser::{EntityDefinition, ExternalId, Token, Tokenizer};

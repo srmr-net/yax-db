@@ -18,9 +18,9 @@ return `Rust` for `/books/book/text()` in an integration test.
 
 ### Improve XML character encoding support
 
-- [ ] Detect byte order marks and XML encoding declarations. Stream UTF-16LE, UTF-16BE and ISO-8859-1 input into UTF-8 storage.
-- [ ] Reject malformed input and conflicting encoding declarations. Test non-ASCII round trips with the existing serializer and distinguish ISO-8859-1 from Windows-1252.
-- [ ] Route QT fixtures through the encoding-aware importer and remove the runner’s separate Latin-1 decoder.
+- [x] Detect byte order marks and XML encoding declarations. Stream UTF-16LE, UTF-16BE and ISO-8859-1 input into UTF-8 storage.
+- [x] Reject malformed input and conflicting encoding declarations. Test non-ASCII round trips with the existing serializer and distinguish ISO-8859-1 from Windows-1252.
+- [x] Route QT fixtures through the encoding-aware importer and remove the runner’s separate Latin-1 decoder.
 
 ## 2. Save and reopen a database
 

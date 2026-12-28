@@ -36,9 +36,9 @@ the same names and namespace values in all six cases. The baseline retains
 the strict results.
 
 All 13 `upd-fn-put` cases and both updating function references pass.
-The runner binds UTF-8 XML outputs to case-local document URIs after the
+The runner binds decoded XML outputs to case-local document URIs after the
 step completes. Subsequent queries and assertions can read them with
-`doc()`. Other output encodings and methods are tested in Rust.
+`doc()`. Rust tests also cover non-XML output methods.
 
 Each case starts from fresh fixtures. Within the update profile the
 compiled expression class determines execution, including when a converted
@@ -55,7 +55,7 @@ runner uses that document as the context item. With several sources, use
 `role="."` to select the focus. All 12 multi-document cases pass.
 
 The runner checks query errors during compilation, planning and application.
-It decodes declared ISO-8859-1 XML fixtures before import. Storage publication
+It imports XML fixtures through the shared byte reader. Storage publication
 and crash recovery have separate Rust tests.
 
 ```sh
@@ -100,9 +100,10 @@ and type assertions use the environment's registry.
 Missing fixtures, unsupported schemas and invalid sources are setup skips.
 They cannot satisfy expected query errors. The [XSD subset](xml-schema.md)
 limits coverage. Updated trees carry snapshot-local annotations into subsequent steps.
-The runner decodes declared ISO-8859-1 in XML sources, collections and
-documents loaded by `doc()`. Text and JSON resources retain their own
-encoding rules.
+XML sources, collections, `doc()` and staged `fn:put()` documents use the
+[streaming XML importer](../README.md#import-xml). Local schemas and
+external XML expectations use the same decoder. Text and JSON resources
+retain their own encoding rules.
 
 The schema-aware validation sets pass all 85 in-scope QT3 cases and all 90
 in-scope QT4 cases. The runner also validates the catalog itself. The pinned

@@ -221,7 +221,7 @@ mod tests {
             .unwrap();
         let load = |path: &str| {
             assert_eq!(path, "expected.xml");
-            Ok("<a></a>".to_owned())
+            Ok(b"<a></a>".to_vec())
         };
         assert!(
             check(

@@ -254,9 +254,19 @@ assert_eq!(doc.value(table.first_child(book).unwrap()), Some("Rust"));
 # Ok::<(), yax_db::ImportError>(())
 ```
 
-For files, pass a buffered reader to `Document::from_reader`. The importer
-streams UTF-8 or US-ASCII XML 1.0 through `quick-xml` and keeps the resulting document
-in memory. It preserves whitespace inside elements and merges adjacent
+For files, pass a buffered byte stream to `Document::from_reader`. The CLI
+uses the same importer for files and stdin. It detects UTF-8 and UTF-16
+byte order marks and reads XML 1.0 encoding declarations. UTF-16LE and
+UTF-16BE can also be recognized from their opening markup. A generic
+`UTF-16` declaration requires a byte order mark. Declare `ISO-8859-1` for
+Latin-1 input or `US-ASCII` to reject non-ASCII bytes. The default is UTF-8.
+Conflicting declarations and malformed byte sequences fail the import.
+
+The importer decodes incrementally and stores names and values as UTF-8.
+Use `Document::from_xml` for UTF-8 strings. Use `yax_db::decode_xml` when
+an API such as schema registration needs the entire XML source as a string.
+
+The importer preserves whitespace inside elements and merges adjacent
 text, CDATA, and references. Namespace declarations resolve names and
 do not appear as attributes. DTDs are disabled. Only predefined entities
 and character references are accepted. Maximum element depth is 1,024.

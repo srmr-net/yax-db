@@ -514,3 +514,28 @@ fn update_requires_current_generation_and_explicit_write_command() {
     );
     assert_eq!(w.run(&["query", "db.yax", "count(/r/a)"]), b"1\n");
 }
+
+#[test]
+fn import_encoded_xml_and_reject_conflicts_before_publication() {
+    let w = Workspace::new("encodings");
+    let input: Vec<_> = "\u{feff}<r>café 😀</r>"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(w.0.join("wide.xml"), input).unwrap();
+    w.run(&["import", "wide.xml", "wide.yax"]);
+    assert_eq!(w.run(&["export", "wide.yax"]), "<r>café 😀</r>".as_bytes());
+    fs::write(
+        w.0.join("bad.xml"),
+        b"\xef\xbb\xbf<?xml version='1.0' encoding='ISO-8859-1'?><r/>",
+    )
+    .unwrap();
+    assert!(
+        !w.cmd(&["import", "bad.xml", "bad.yax"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!w.0.join("bad.yax").exists());
+}

@@ -8,7 +8,7 @@ pub use table::{BuildError, NodeTable, TableBuilder};
 mod storage;
 pub use storage::{BlobStore, Document, DocumentBuilder, Name, NameDictionary};
 mod import;
-pub use import::ImportError;
+pub use import::{ImportError, decode_xml};
 mod xpath;
 pub use xpath::{QueryError, XPath};
 mod export;

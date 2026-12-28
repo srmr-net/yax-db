@@ -111,3 +111,132 @@ fn imported_xml_ids_use_collapsed_xml_whitespace() {
     assert_eq!(doc.value(2), Some("a b"));
     assert!(doc.query("id('a')").unwrap().is_empty());
 }
+
+fn utf16(xml: &str, little: bool, bom: bool) -> Vec<u8> {
+    let unit = if little {
+        u16::to_le_bytes
+    } else {
+        u16::to_be_bytes
+    };
+    bom.then_some(0xfeff)
+        .into_iter()
+        .chain(xml.encode_utf16())
+        .flat_map(unit)
+        .collect()
+}
+
+#[test]
+fn byte_encodings_round_trip_through_query_serialization() {
+    use yax_db::query::{DynamicContext, Query};
+    for enc in [
+        "UTF-8",
+        "UTF-16",
+        "UTF-16LE",
+        "UTF-16BE",
+        "ISO-8859-1",
+        "US-ASCII",
+    ] {
+        let query=Query::xquery(&format!("declare option output:encoding '{enc}'; declare option output:omit-xml-declaration 'no'; <r a='é'>café 😀 &amp; 東京</r>")).unwrap();
+        let bytes = query.evaluate_bytes(&DynamicContext::default()).unwrap();
+        for capacity in [1, 2, 3, 7, 8192] {
+            let doc = Document::from_reader(BufReader::with_capacity(capacity, bytes.as_slice()))
+                .unwrap_or_else(|e| panic!("{enc}: {e}"));
+            assert_eq!(doc.value(2), Some("é"));
+            assert_eq!(doc.value(3), Some("café 😀 & 東京"));
+            let mut out = vec![];
+            doc.write_xml(&mut out).unwrap();
+            assert_eq!(
+                Document::from_xml(std::str::from_utf8(&out).unwrap())
+                    .unwrap()
+                    .value(3),
+                doc.value(3)
+            );
+        }
+    }
+}
+
+#[test]
+fn detect_bom_and_split_utf16_code_units() {
+    for little in [true, false] {
+        let unmarked = utf16(" \n<r>東京</r>", little, false);
+        assert_eq!(
+            Document::from_reader(unmarked.as_slice()).unwrap().value(2),
+            Some("東京")
+        );
+        for text in [
+            "<é xmlns='urn:東京'>😀</é>".to_owned(),
+            format!("<é xmlns='urn:東京'>{}😀</é>", "x".repeat(8171)),
+        ] {
+            let bytes = utf16(&text, little, true);
+            for window in [1, 3, 8192] {
+                let doc =
+                    Document::from_reader(BufReader::new(ShortReads(bytes.as_slice(), window)))
+                        .unwrap();
+                assert_eq!(doc.name(1).unwrap().uri, "urn:東京");
+                assert_eq!(doc.name(1).unwrap().local, "é");
+                assert!(doc.value(2).unwrap().ends_with('😀'));
+            }
+        }
+    }
+    let doc = Document::from_reader(&b"\xef\xbb\xbf<r>\xc3\xa9</r>"[..]).unwrap();
+    assert_eq!(doc.value(2), Some("é"));
+}
+
+struct ShortReads<'a>(&'a [u8], usize);
+impl std::io::Read for ShortReads<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = out.len().min(self.1);
+        self.0.read(&mut out[..n])
+    }
+}
+
+#[test]
+fn latin1_is_not_windows_1252_and_does_not_guess_utf8() {
+    let bytes=b"<?xml\nversion='1.0' encoding = 'iSo-8859-1' standalone='yes'?><\xe9 a='\x80'>\x91\xc3\xa9&#x1f600;</\xe9>";
+    let doc = Document::from_reader(bytes.as_slice()).unwrap();
+    assert_eq!(doc.name(1).unwrap().local, "é");
+    assert_eq!(doc.value(2), Some("\u{80}"));
+    assert_eq!(doc.value(3), Some("\u{91}Ã©😀"));
+    let xml = yax_db::decode_xml(bytes).unwrap();
+    assert!(xml.contains("encoding = 'UTF-8' standalone='yes'"));
+    assert_eq!(Document::from_xml(&xml).unwrap().value(3), doc.value(3));
+}
+
+#[test]
+fn reject_conflicting_and_malformed_byte_encodings() {
+    let mut odd = utf16("<r/>", true, true);
+    odd.push(1);
+    for input in [
+        odd,
+        b"<r>\xe9</r>".to_vec(),
+        b"<r>\xed\xa0\x80</r>".to_vec(),
+        b"\xef\xbb\xbf<?xml version='1.0' encoding='ISO-8859-1'?><r/>".to_vec(),
+        b"\xef\xbb\xbf\xef\xbb\xbf<r/>".to_vec(),
+        b"<?xml version='1.0' encoding='UTF-16LE'?><r/>".to_vec(),
+        b"<?xml version='1.0' encoding='US-ASCII'?><r>\x80</r>".to_vec(),
+        b"<?xml version='1.0' encoding='Windows-1252'?><r/>".to_vec(),
+        b"<?xml version='1.0' encoding='UTF-8' encoding='ISO-8859-1'?><r/>".to_vec(),
+        utf16("<?xml version='1.0' encoding='UTF-8'?><r/>", true, true),
+        utf16("<?xml version='1.0' encoding='UTF-16LE'?><r/>", false, true),
+        utf16("<?xml version='1.0' encoding='UTF-16'?><r/>", false, false),
+        utf16("<!DOCTYPE r><r/>", true, true),
+        [
+            utf16("<r>", false, true),
+            vec![0xd8, 0],
+            utf16("</r>", false, false),
+        ]
+        .concat(),
+        [
+            utf16("<r>", true, true),
+            vec![0, 0xdc],
+            utf16("</r>", true, false),
+        ]
+        .concat(),
+        [utf16("<r/>", true, true), vec![0, 0xd8]].concat(),
+    ] {
+        assert!(
+            Document::from_reader(input.as_slice()).is_err(),
+            "accepted {input:?}"
+        );
+    }
+}

@@ -534,7 +534,8 @@ No resource function performs implicit network or filesystem access.
 `parse-xml` and `parse-xml-fragment` consume Unicode strings. They check
 XML 1.0 declarations and ignore the encoding hint because the input has
 already been decoded. Fragments accept a text declaration and reject DTDs.
-Persistent imports still require a single root, UTF-8 or US-ASCII encoding, and no DTD.
+[Persistent imports](../README.md#import-xml) detect the byte encoding and
+require a single root with no DTD.
 
 `parse-xml` is non-validating. It skips external DTD subsets and accepts
 a limited internal subset with single-level general entities. Parameter
