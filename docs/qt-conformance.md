@@ -120,11 +120,11 @@ no registered correction to the expected result.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,876 | 21,872 |
+| Passed | 21,876 | 21,873 |
 | Compilation rejected | 4 | 7 |
 | Unverified or skipped | 584 | 1,332 |
 | Unsupported during evaluation | 15 | 14 |
-| Explicit mismatches | 1 | 7 |
+| Explicit mismatches | 1 | 6 |
 | Passes / in scope | 97.31% | 94.15% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
@@ -147,7 +147,11 @@ timed out or panicked.
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | QT3 | 31,549 | 30,831 (97.72%) | 0 | 695 | 22 | 1 |
-| QT4 | 33,108 | 30,952 (93.49%) | 0 | 2,125 | 21 | 10 |
+| QT4 | 33,108 | 30,953 (93.49%) | 0 | 2,125 | 21 | 9 |
+
+The QT4 `prod-Predicate` set passes all 186 in-scope XPath cases and all
+226 in-scope XQuery cases. In `predicate-530`, the positional filter now
+stops after the first item, leaving the later division by zero unevaluated.
 
 Schema composition and multipart location hints added seven XQuery passes
 per catalog in `prod-SchemaImport`, with no regressions in any profile.
@@ -411,7 +415,7 @@ the suite revision, language, ordered case digest and per-case outcomes.
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
 | QT3 | [21,876 passes](../tests/baselines/xpath-31.json) | [30,831 passes](../tests/baselines/xquery-31.json) |
-| QT4 | [21,872 passes](../tests/baselines/qt4-xpath-31.json) | [30,952 passes](../tests/baselines/qt4-xquery-31.json) |
+| QT4 | [21,873 passes](../tests/baselines/qt4-xpath-31.json) | [30,953 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
 root after initializing both submodules. The larger stack accommodates

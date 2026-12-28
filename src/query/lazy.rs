@@ -254,6 +254,34 @@ impl<'a> Stream<'a> {
     }
 }
 
+// A comparison with one integer literal selects a contiguous interval.
+// Keep dynamic operands on the general path for cardinality and type checks.
+fn positional_slice(pred: &Expr) -> Option<(BigInt, Option<BigInt>)> {
+    let position =
+        |e: &Expr| matches!(&e.kind, Kind::Call(name,args) if name=="position" && args.is_empty());
+    let (op, literal, reversed) = match &pred.kind {
+        Kind::Literal(n) => ("=", n, false),
+        Kind::Binary(op, left, right) => match (&left.kind, &right.kind) {
+            (_, Kind::Literal(n)) if position(left) => (op.as_str(), n, false),
+            (Kind::Literal(n), _) if position(right) => (op.as_str(), n, true),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let n = literal.as_integer()?;
+    // Positions are one-based, while slice offsets are zero-based.
+    let before = || (&n - 1u8).max(BigInt::ZERO);
+    Some(match (op, reversed) {
+        ("=" | "eq", _) if n <= BigInt::ZERO => (BigInt::ZERO, Some(BigInt::ZERO)),
+        ("=" | "eq", _) => (before(), Some(1.into())),
+        ("<" | "lt", false) | (">" | "gt", true) => (BigInt::ZERO, Some(before())),
+        ("<=" | "le", false) | (">=" | "ge", true) => (BigInt::ZERO, Some(n.max(BigInt::ZERO))),
+        (">" | "gt", false) | ("<" | "lt", true) => (n.max(BigInt::ZERO), None),
+        (">=" | "ge", false) | ("<=" | "le", true) => (before(), None),
+        _ => return None,
+    })
+}
+
 // Be conservative for indirect calls and expressions with nested scopes.
 fn needs_size(e: &Expr) -> bool {
     match &e.kind {
@@ -501,14 +529,8 @@ impl Query {
                         items = items.slice((len - 1u8).max(BigInt::ZERO), Some(1.into()));
                         continue;
                     }
-                    if let Kind::Literal(n) = &pred.kind
-                        && let Some(pos) = n.as_integer()
-                    {
-                        items = if pos <= BigInt::ZERO {
-                            Stream::items(vec![])
-                        } else {
-                            items.slice(pos - 1, Some(1.into()))
-                        };
+                    if let Some((offset, limit)) = positional_slice(pred) {
+                        items = items.slice(offset, limit);
                         continue;
                     }
                     let (source, size) = items.with_focus_size(self, input, pred)?;

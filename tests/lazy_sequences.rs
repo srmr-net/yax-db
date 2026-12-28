@@ -353,3 +353,68 @@ fn single_syntactic_read_in_a_loop_still_replays() {
         &["9", "2", "true"],
     );
 }
+
+#[test]
+fn positional_comparisons_stop_at_the_last_possible_match() {
+    // QT4 predicate-530. Consuming the entire result must not pull item four.
+    check(
+        r#"let $zero := year-from-date(current-date()) idiv 10000
+           return ("a", "b", "c", 1 idiv $zero)[position() = 1]"#,
+        &["a"],
+    );
+    for predicate in ["position() eq 2", "2 = position()", "2 eq fn:position()"] {
+        check(&format!("(1,2,error())[{predicate}]"), &["2"]);
+    }
+    for predicate in [
+        "position() < 3",
+        "position() le 2",
+        "3 gt position()",
+        "2 >= position()",
+    ] {
+        check(&format!("(1,2,error())[{predicate}]"), &["1", "2"]);
+    }
+    for predicate in [
+        "position() > 1",
+        "position() ge 2",
+        "1 lt position()",
+        "2 <= position()",
+    ] {
+        check(&format!("(1 to 3)[{predicate}]"), &["2", "3"]);
+    }
+    check(
+        "(1, error())[position() = 0], (1,error())[position() lt 1]",
+        &[],
+    );
+    check(
+        "(1 to 3)[position() ge 0][position() > 0]",
+        &["1", "2", "3"],
+    );
+    check(
+        "(1 to 100000000000000000001)[position() gt 99999999999999999999][position() eq 2]",
+        &["100000000000000000001"],
+    );
+}
+
+#[test]
+fn positional_comparisons_preserve_required_errors_and_dynamic_operands() {
+    for expr in [
+        "(1,error(),3)[position() = 2]",
+        "(1,error(),3)[3 eq position()]",
+        "(1,error(),3)[position() gt 2]",
+    ] {
+        for q in [Query::xpath(expr), Query::xquery(expr)] {
+            assert_eq!(
+                q.unwrap()
+                    .evaluate(&DynamicContext::default())
+                    .unwrap_err()
+                    .code,
+                ErrorCode::FOER0000,
+                "{expr}"
+            );
+        }
+    }
+    check("(1 to 4)[position() = (1,3)]", &["1", "3"]);
+    check("(1 to 4)[position() != 2]", &["1", "3", "4"]);
+    check("(1 to 4)[position() = last()]", &["4"]);
+    check("(1 to 4)[position() < 2.5]", &["1", "2"]);
+}

@@ -232,7 +232,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-30,831 of 31,549 QT3 cases and 30,952 of 33,108 QT4 cases. Indexed and
+30,831 of 31,549 QT3 cases and 30,953 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -288,7 +288,7 @@ reports matched case by case. The catalogs overlap, so report them separately.
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | QT3 | 22,480 | 21,876 (97.31%) | 4 | 584 | 15 | 1 |
-| QT4 | 23,232 | 21,872 (94.15%) | 7 | 1,332 | 14 | 7 |
+| QT4 | 23,232 | 21,873 (94.15%) | 7 | 1,332 | 14 | 6 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -309,7 +309,7 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
-1. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
+1. Review the whitespace expectation in QT4 `analyzeString-041` for both languages.
 2. Add isolated conformance workers and per-case timeouts.
 3. Review the two QT4 namespace expectations and the processing instruction
    ambiguity in `Constr-pi-content-9`.
@@ -318,7 +318,7 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Resume development
 
-Serial and parallel workspace reruns each passed **489 tests with eight ignored**.
+The latest workspace run passed **491 tests with eight ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

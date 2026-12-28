@@ -1070,6 +1070,12 @@ requesting the error. `Query::evaluate` still returns a vector.
 - Comma expressions, `for`, simple maps, filters and direct higher-order
   calls can produce results incrementally. Quantifiers, `exists` and
   `empty` stop as soon as the answer is known.
+- Sequence filters that compare `position()` with a single integer literal
+  use a slice for equality and ordered comparisons in either operand order.
+  For example, `(1, 2, error())[position() le 2]` returns `1, 2` without
+  requesting the third item. An error encountered while advancing to a
+  requested position still propagates. Dynamic operands and comparisons
+  such as `position() != 2` use the general filter.
 - A `let` binding captures its defining focus and variables. Evaluation
   starts on first use. Independent readers share the same producer, so
   repeated reads preserve node identity, trace effects and terminal errors.
