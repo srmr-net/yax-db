@@ -128,7 +128,7 @@ struct Storage {
 pub struct Document {
     // Process-local creation order, independent of persistent IDs and addresses.
     pub(crate) tree_order: u64,
-    // Query annotations belong to this in-memory snapshot only.
+    // Snapshot-local validated types, stored independently of the node records.
     pub(crate) annotations: Option<Arc<crate::schema::Validated>>,
     identity: snapshot::Identity,
     table: NodeTable,

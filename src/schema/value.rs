@@ -80,7 +80,7 @@ impl SchemaRegistry {
                     .map(|(_, v)| v.as_str());
             }
             restrictions.push(ty);
-            id = ty.base.ok_or("missing simple base")?;
+            id = ty.inline_value.or(ty.base).ok_or("missing simple base")?;
         };
         let mode = whitespace.unwrap_or(match local {
             Some("string" | "anySimpleType") => "preserve",

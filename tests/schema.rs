@@ -181,3 +181,64 @@ fn group_and_wildcard_errors_do_not_publish_partial_components() {
         assert!(registry.type_id("urn:test", "T").is_none());
     }
 }
+
+#[test]
+fn derivation_errors_are_rejected_before_publication() {
+    for invalid in [
+        "<s:simpleType name='A' final='restriction'><s:restriction base='s:string'/></s:simpleType><s:simpleType name='B'><s:restriction base='t:A'/></s:simpleType>",
+        "<s:complexType name='A' final='#all'/><s:complexType name='B'><s:complexContent><s:extension base='t:A'/></s:complexContent></s:complexType>",
+        "<s:simpleType name='A'><s:list itemType='s:IDREFS'/></s:simpleType>",
+        "<s:simpleType name='A' final='union'><s:restriction base='s:int'/></s:simpleType><s:simpleType name='B'><s:union memberTypes='t:A s:boolean'/></s:simpleType>",
+        "<s:simpleType name='A'><s:restriction base='s:int'><s:minInclusive value='10'/></s:restriction></s:simpleType><s:simpleType name='B'><s:restriction base='t:A'><s:minInclusive value='9'/></s:restriction></s:simpleType>",
+        "<s:simpleType name='A'><s:restriction base='s:decimal'><s:totalDigits value='3'/><s:fractionDigits value='4'/></s:restriction></s:simpleType>",
+        "<s:simpleType name='A'><s:restriction base='s:int'><s:length value='1'/></s:restriction></s:simpleType>",
+        "<s:complexType name='A'><s:sequence><s:element name='x'/></s:sequence></s:complexType><s:complexType name='B'><s:simpleContent><s:extension base='t:A'/></s:simpleContent></s:complexType>",
+        "<s:complexType name='A'/><s:complexType name='B'><s:complexContent><s:restriction base='t:A'><s:anyAttribute/></s:restriction></s:complexContent></s:complexType>",
+        "<s:element name='a'><s:keyref name='link' refer='t:missing'><s:selector xpath='.'/><s:field xpath='@id'/></s:keyref></s:element>",
+        "<s:element name='a'><s:unique name='u'><s:selector xpath='x[1]'/><s:field xpath='.'/></s:unique></s:element>",
+    ] {
+        let mut r = SchemaRegistry::default();
+        assert!(r.load_xsd(&schema(invalid)).is_err(), "accepted {invalid}");
+        assert!(r.type_id("urn:test", "A").is_none());
+    }
+}
+#[test]
+fn particle_and_attribute_restrictions_must_narrow_the_base() {
+    for (child, attrs) in [
+        ("<s:element name='x' type='s:string'/>", ""),
+        ("<s:element name='x' type='s:int' minOccurs='0'/>", ""),
+        ("<s:element name='x' type='s:int' maxOccurs='4'/>", ""),
+        ("<s:element name='x' type='s:int' nillable='true'/>", ""),
+        (
+            "<s:element name='x' type='s:int'/>",
+            "<s:attribute name='id' use='prohibited'/>",
+        ),
+        (
+            "<s:element name='x' type='s:int'/>",
+            "<s:attribute name='id' use='required' type='s:string' fixed='wrong'/>",
+        ),
+    ] {
+        let body=format!("<s:complexType name='Base'><s:sequence><s:element name='x' type='s:integer' maxOccurs='3'/><s:element name='optional' minOccurs='0'/></s:sequence><s:attribute name='id' use='required' type='s:string' fixed='ok'/></s:complexType>
+   <s:complexType name='Derived'><s:complexContent><s:restriction base='t:Base'><s:sequence>{child}</s:sequence>{attrs}</s:restriction></s:complexContent></s:complexType>");
+        assert!(
+            SchemaRegistry::default().load_xsd(&schema(&body)).is_err(),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn attribution_checks_cover_extensions_repetition_and_substitution_groups() {
+    for body in [
+        "<s:complexType name='A'><s:choice><s:element name='x'/><s:any/></s:choice></s:complexType>",
+        "<s:complexType name='A'><s:sequence><s:element name='x' minOccurs='0'/></s:sequence></s:complexType>
+        <s:complexType name='B'><s:complexContent><s:extension base='t:A'><s:sequence><s:element name='x'/></s:sequence></s:extension></s:complexContent></s:complexType>",
+        "<s:element name='head'/><s:element name='member' substitutionGroup='t:head'/>
+        <s:complexType name='A'><s:choice><s:element ref='t:head'/><s:element ref='t:member'/></s:choice></s:complexType>",
+        "<s:complexType name='A'><s:sequence><s:element name='x' maxOccurs='unbounded'/><s:element name='x'/></s:sequence></s:complexType>",
+    ]{
+        let error=SchemaRegistry::default().load_xsd(&schema(body)).unwrap_err();
+        assert!(error.to_string().contains("ambiguous content model"),"{error}");
+    }
+    SchemaRegistry::default().load_xsd(&schema("<s:complexType name='A'><s:sequence><s:element name='x' minOccurs='2' maxOccurs='2'/><s:element name='x'/></s:sequence></s:complexType>")).unwrap();
+}

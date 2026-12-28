@@ -620,7 +620,53 @@ pub(crate) fn rebuild(
             });
         }
     }
-    out.finish()
+    let mut candidate = out.finish()?;
+    if let Some(types) = &base.annotations {
+        // Raw edits have no registry. Only carry forward unaffected annotations,
+        // using stable IDs rather than the old snapshot's PRE coordinates.
+        let mut changed = HashSet::new();
+        let mut invalidate = |target| {
+            let mut next = base.resolve(target);
+            while let Some(p) = next {
+                if !changed.insert(p) {
+                    break;
+                }
+                next = base.table().parent(p);
+            }
+        };
+        for &edit in edits {
+            match edit {
+                Edit::Delete(r) | Edit::Replace(r, _) | Edit::Value(r, _) | Edit::Rename(r, _) => {
+                    invalidate(r)
+                }
+                Edit::Insert { parent, .. } => invalidate(parent),
+                Edit::Move { target, parent, .. } => {
+                    invalidate(target);
+                    invalidate(parent);
+                }
+            }
+        }
+        // Moving or renaming an element can change namespace bindings below it.
+        for &edit in edits {
+            if let Edit::Move { target, .. } | Edit::Rename(target, _) = edit
+                && let Some(p) = base.resolve(target)
+            {
+                changed.extend(p..p + base.table().records()[p].subtree_size() as usize);
+            }
+        }
+        let mut retained = crate::schema::Validated::default();
+        for &p in types.types.keys() {
+            if !changed.contains(&p)
+                && let Some(dest) = candidate.pre_by_id(base.table().records()[p].id())
+            {
+                retained.copy_range(types, p, dest, 1);
+            }
+        }
+        if !retained.types.is_empty() {
+            candidate.annotations = Some(retained.into());
+        }
+    }
+    Ok(candidate)
 }
 
 #[cfg(test)]

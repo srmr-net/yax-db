@@ -38,11 +38,25 @@ Supported components include
 - Global and local declarations, references, form defaults, explicit
   qualification, required attributes, nillability and value constraints.
 
-Facet values and constraints are retained as metadata. The compiler does
-not check every XSD grammar or component constraint. It accepts imports of
-the built-in XML namespace. Other imports, includes, full derivation
-checks, key and uniqueness constraints and XSD 1.1
-assertions remain unsupported. Loading a schema never retrieves a URL or opens a referenced file.
+The compiler accepts imports of the built-in XML namespace. Other imports,
+includes and XSD 1.1 assertions remain unsupported. Loading a schema never
+retrieves a URL or opens a referenced file.
+
+### Derivation checks
+
+After resolving forward references, the compiler rejects cyclic derivations,
+prohibited derivation methods, nested lists, inconsistent facets and
+incompatible content models. Restrictions must preserve required attributes
+and fixed values. They may narrow occurrence bounds and wildcard namespaces
+or prohibit optional attributes. An extension cannot redefine an inherited
+attribute. Abstract types require a concrete instance type. Element and
+type blocking rules apply to substitution and `xsi:type`.
+
+The compiler checks unique particle attribution in supported models.
+It compares the names that can begin competing branches, including
+substitution members and wildcards, and checks repetition boundaries
+and optional particles across base and extension content. These checks
+cover the supported XSD subset.
 
 ## Instance validation
 
@@ -62,8 +76,8 @@ are returned.
   Unicode code points, decoded binary octets or list items. Patterns at
   one restriction level are alternatives. Inherited restrictions still apply.
 - Complex content checks sequences, choices, unordered all groups, occurrence
-  bounds, text and inherited content. The matcher assumes deterministic XSD
-  models. The compiler does not establish unique particle attribution.
+  bounds, text and inherited content. Ambiguous particle choices are
+  rejected during compilation.
 - Attributes are checked by expanded name, including inherited required
   uses. Defaults and fixed values are checked without inserting nodes.
   ID values must be unique. ID references can point forward.
@@ -72,9 +86,23 @@ are returned.
 
 Validation covers the compiler subset above. It shares query-engine limits
 on decimal precision and temporal comparisons. List and union nesting is
-limited to 64 levels. XSD identity constraints such as `xs:key`, DTD entity
-resolution and full schema component consistency checks remain outside
-this implementation.
+limited to 64 levels. DTD entity resolution remains unsupported.
+
+### Identity constraints
+
+Declare `xs:key`, `xs:unique` and `xs:keyref` under global or local element
+declarations. Each occurrence of the declaring element starts a scope.
+Selectors and fields support child paths, `.`, a leading `.//`, wildcards,
+namespace prefixes and union branches. A field can end in an attribute step.
+Use the restricted XSD XPath grammar. Predicates and function calls are
+rejected when the schema loads.
+
+Keys require every field. Unique constraints and references ignore incomplete
+tuples. A field selecting multiple nodes is invalid. Tuples compare typed
+values, including schema defaults, so integer keys `01` and `1` collide.
+References resolve after collecting the keys, regardless of document order.
+Unknown targets and mismatched field counts fail schema compilation.
+Strict and lax updates check the completed candidate before publication.
 
 ## Snapshot annotations
 
@@ -86,9 +114,18 @@ or occurrence counts, apply defaults, or process `xsi:type` and `xsi:nil`.
 
 The result borrows its document and registry. A sparse table maps PRE
 positions to type IDs. `node_type` resolves a stable `NodeRef` against the
-borrowed snapshot before consulting the table. Annotations require no
-changes to 32-byte records, mapped data or snapshot checksums. Rebuild
-them when the snapshot changes.
+borrowed snapshot before consulting the table.
+
+Use `registry.validated_document(&doc)?` to create an owned, typed document
+and `save_new` to persist it. Materializing defaults or removing ignorable
+whitespace creates a fresh tree. Otherwise the copy retains its node IDs.
+Both `Document::open` and `Document::open_mapped` restore typed values,
+ancestry, QName bindings and nilled state from the
+[annotation section](snapshot-format.md#typed-snapshots). The 32-byte node
+layout is unchanged. The annotations are covered by the file checksum.
+Supply the original schema to compile queries that reference its declarations
+or to revalidate future edits. Anonymous type names depend on the exact
+schema source bytes.
 
 ## Query integration
 
@@ -198,8 +235,9 @@ The default mode, `skip`, removes affected type annotations along the
 ancestor path and preserves annotations on unaffected stored subtrees.
 Transform copies start untyped. Strict and lax validation materialize
 defaults, preserve surviving node IDs and advance the snapshot generation
-once. Annotations live in memory. After reopening a snapshot, validate
-it against the host's registry to restore the typed view.
+once. Typed candidates persist their annotations on commit. Raw storage
+edits have no registry. They drop affected annotations and preserve
+unaffected entries by stable ID.
 
 ## Verification and next steps
 

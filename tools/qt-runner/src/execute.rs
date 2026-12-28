@@ -25,9 +25,9 @@ fn read(base: &Path, file: &str, root: &Path) -> Check<String> {
         .map_err(|_| skip(format!("unreadable resource {file}")))
 }
 
-// Converted XQUTS fixtures include genuine Latin-1 text. Decode the
+// Catalog and converted XQUTS fixtures include genuine Latin-1 text. Decode the
 // declared encoding without treating arbitrary invalid UTF-8 as Latin-1.
-fn update_fixture(bytes: Vec<u8>) -> Check<String> {
+fn xml_fixture(bytes: Vec<u8>) -> Check<String> {
     let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
     if let Ok(quick_xml::events::Event::Decl(decl)) = reader.read_event()
         && let Some(Ok(encoding)) = decl.encoding()
@@ -151,8 +151,8 @@ impl Set<'_> {
         let mut docs = Vec::new();
         let mut ctx = DynamicContext::default();
         let root = self.root.to_owned();
-        let local_text = move |uri: &str| {
-            use yax_db::query::ErrorCode::{FOUT1170, FOUT1200};
+        let local_bytes = move |uri: &str| {
+            use yax_db::query::ErrorCode::FOUT1170;
             let relative = uri.strip_prefix("https://suite.invalid/").ok_or(FOUT1170)?;
             let relative = percent_encoding::percent_decode_str(relative)
                 .decode_utf8()
@@ -164,13 +164,16 @@ impl Set<'_> {
             if !file.starts_with(&root) || !file.is_file() {
                 return Err(FOUT1170);
             }
-            let bytes = fs::read(file).map_err(|_| FOUT1170)?;
-            String::from_utf8(bytes).map_err(|_| FOUT1200)
+            fs::read(file).map_err(|_| FOUT1170)
         };
-        let document_text = local_text.clone();
+        let document_bytes = local_bytes.clone();
+        let local_text = move |uri: &str| {
+            String::from_utf8(local_bytes(uri)?).map_err(|_| yax_db::query::ErrorCode::FOUT1200)
+        };
         ctx.set_document_resolver(move |uri| {
             use yax_db::query::ErrorCode::FODC0002;
-            let xml = document_text(uri).map_err(|_| FODC0002)?;
+            let xml =
+                xml_fixture(document_bytes(uri).map_err(|_| FODC0002)?).map_err(|_| FODC0002)?;
             Document::from_xml(&xml).map_err(|_| FODC0002)
         });
         sc.set_schema_resolver(local_text.clone());
@@ -295,7 +298,7 @@ impl Set<'_> {
                         let mut uris = vec![];
                         for source in entry.named("source") {
                             let uri = resolve(source.attr("uri").unwrap_or(source.get("file")));
-                            let xml = read(dir, source.get("file"), self.root)?;
+                            let xml = xml_fixture(read_bytes(dir, source.get("file"), self.root)?)?;
                             docs.push((
                                 "",
                                 uri.clone(),
@@ -318,11 +321,7 @@ impl Set<'_> {
                             return Err(skip("source role"));
                         }
                         let file = entry.get("file");
-                        let xml = if self.updates {
-                            update_fixture(read_bytes(dir, file, self.root)?)?
-                        } else {
-                            read(dir, file, self.root)?
-                        };
+                        let xml = xml_fixture(read_bytes(dir, file, self.root)?)?;
                         let doc = Document::from_xml(&xml)
                             .map_err(|_| skip("unsupported source document"))?;
                         docs.push((
@@ -657,6 +656,19 @@ mod tests {
             updates,
         }
         .run(&case, None)
+    }
+    #[test]
+    fn xml_document_resolver_decodes_declared_latin1() {
+        let dir = std::env::temp_dir().join(format!("yax-qt-latin1-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        fs::write(
+            root.join("latin.xml"),
+            b"<?xml version='1.0' encoding='iso-8859-1'?><r>caf\xe9</r>",
+        )
+        .unwrap();
+        outcome_in(&root,"<test>string(doc('latin.xml')/r)</test><result><assert-string-value>café</assert-string-value></result>").unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn json_resources_decode_paths_once_and_report_bad_utf8() {

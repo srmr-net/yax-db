@@ -7,11 +7,13 @@ use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod annotations;
 mod managed;
 pub(crate) use managed::write_atomic;
 pub use managed::{CommitError, OutcomeUnknown};
 
 const MAGIC: &[u8; 8] = b"YAXDB\0\x02\0";
+const TYPED_MAGIC: &[u8; 8] = b"YAXDB\0\x02\x01";
 const HEADER_LEN: usize = 64;
 const DIGEST_LEN: usize = 32;
 // A zero declaration count escapes to an extended namespace group.
@@ -147,7 +149,11 @@ impl Document {
         let meta = self.metadata();
         let records = self.table.records();
         let storage = &self.storage;
-        out.write_all(MAGIC)?;
+        out.write_all(if self.annotations.is_some() {
+            TYPED_MAGIC
+        } else {
+            MAGIC
+        })?;
         put_count(out, records.len())?;
         put_count(out, storage.names.names.len())?;
         put_count(out, storage.prefixes.len())?;
@@ -183,6 +189,9 @@ impl Document {
                 put_string(out, uri)?;
             }
         }
+        if let Some(types) = &self.annotations {
+            annotations::write(out, types)?;
+        }
         out.write_all(self.blob_bytes())
     }
 
@@ -196,13 +205,19 @@ impl Document {
 
     fn decode(data: &[u8]) -> io::Result<Self> {
         let Parsed {
+            annotations,
             identity,
             mut storage,
             records,
             blobs,
         } = Parsed::read(data)?;
         storage.blobs = BlobStore(blobs.to_owned());
-        Self::checked(NodeTable::owned(records.to_vec()), storage, identity)
+        Self::checked(
+            NodeTable::owned(records.to_vec()),
+            storage,
+            identity,
+            annotations,
+        )
     }
 
     /// Map a snapshot read-only. Records and blob bytes stay file-backed.
@@ -218,6 +233,7 @@ impl Document {
         // SAFETY: the caller guarantees immutable file contents for the map's lifetime.
         let map = unsafe { memmap2::Mmap::map(&pinned.file)? };
         let Parsed {
+            annotations,
             identity,
             storage,
             records,
@@ -235,13 +251,19 @@ impl Document {
             }),
             storage,
             identity,
+            annotations,
         )?)
     }
 
-    fn checked(table: NodeTable, storage: Storage, identity: Identity) -> io::Result<Self> {
+    fn checked(
+        table: NodeTable,
+        storage: Storage,
+        identity: Identity,
+        annotations: Option<Arc<crate::schema::Validated>>,
+    ) -> io::Result<Self> {
         let doc = Self {
             tree_order: super::next_tree_order(),
-            annotations: None,
+            annotations,
             table,
             storage,
             identity,
@@ -290,6 +312,7 @@ impl Mapping {
 }
 
 struct Parsed<'a> {
+    annotations: Option<Arc<crate::schema::Validated>>,
     identity: Identity,
     storage: Storage,
     records: &'a [Node32],
@@ -298,7 +321,8 @@ struct Parsed<'a> {
 
 impl<'a> Parsed<'a> {
     fn read(data: &'a [u8]) -> io::Result<Self> {
-        if !data.starts_with(MAGIC) {
+        let typed = data.starts_with(TYPED_MAGIC);
+        if !typed && !data.starts_with(MAGIC) {
             return Err(invalid("unknown snapshot format or version"));
         }
         if data.len() < HEADER_LEN + DIGEST_LEN {
@@ -389,6 +413,12 @@ impl<'a> Parsed<'a> {
                 }
             }
         }
+        let extra = input
+            .0
+            .len()
+            .checked_sub(blob_len)
+            .ok_or_else(|| invalid("invalid blob length"))?;
+        let section = input.take(extra)?;
         let blobs = input.take(blob_len)?;
         if !input.0.is_empty() {
             return Err(invalid("trailing snapshot data"));
@@ -396,10 +426,19 @@ impl<'a> Parsed<'a> {
         let blobs = utf8(blobs)?;
         let records = raw.as_chunks::<32>().0;
         validate(records, &storage.names, blobs, &mut identity)?;
+        let records = Node32::validated_records(records);
+        let mut extra = Input(section);
+        let annotations = typed
+            .then(|| annotations::read(&mut extra, records))
+            .transpose()?;
+        if !extra.0.is_empty() {
+            return Err(invalid("trailing snapshot data"));
+        }
         Ok(Self {
+            annotations,
             identity,
             storage,
-            records: Node32::validated_records(records),
+            records,
             blobs,
         })
     }

@@ -14,14 +14,15 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Readers can load owned data or map an immutable file.
 - **XML Schema.** The [registry](xml-schema.md) compiles a subset of XSD
   and checks instance values, facets, content models, attributes and ID
-  references. Use `SchemaRegistry::validate` for checked annotations or
-  `annotate` for declaration lookup alone. Revalidate after edits or reopen.
+  references, keys, uniqueness and key references. Use `SchemaRegistry::validate` for checked annotations or
+  `annotate` for declaration lookup alone.
   [Validated query nodes](xml-schema.md#query-integration) retain their typed
   values during navigation. XQuery imports host-registered XSD sources and
   validates fresh copies in strict, lax or named-type mode. The [QT runner](qt-conformance.md#schema-aware-environments)
   validates sources against local fixtures. Updates support [strict, lax and skip
-  revalidation](xml-schema.md#xquery-update-revalidation). Annotations
-  remain in memory and must be recreated after reopening a snapshot.
+  revalidation](xml-schema.md#xquery-update-revalidation). Use
+  `SchemaRegistry::validated_document` for a typed snapshot. Owned and
+  mapped reads restore the annotations without loading the schema.
 - **Identity and edits.** Use PRE positions within a snapshot and UUID-scoped
   node IDs across generations. Rust commits validate a batch and rebuild
   the entire snapshot. CLI edits require an explicit generation. The
@@ -226,7 +227,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-30,777 of 31,549 QT3 cases and 30,896 of 33,108 QT4 cases. Indexed and
+30,824 of 31,549 QT3 cases and 30,945 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -281,8 +282,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,874 (97.30%) | 4 | 586 | 15 | 1 |
-| QT4 | 23,232 | 21,870 (94.14%) | 7 | 1,334 | 14 | 7 |
+| QT3 | 22,480 | 21,876 (97.31%) | 4 | 584 | 15 | 1 |
+| QT4 | 23,232 | 21,872 (94.15%) | 7 | 1,332 | 14 | 7 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges
@@ -303,7 +304,7 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
-1. Extend XSD derivation checks and identity constraints.
+1. Expand XSD schema imports and includes with explicit host resolution.
 2. Investigate QT4 `analyzeString-041` and `predicate-530` in both languages.
 3. Add isolated conformance workers and per-case timeouts.
 4. Review the two QT4 namespace expectations and the processing instruction

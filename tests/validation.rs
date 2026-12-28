@@ -271,7 +271,7 @@ fn restricted_groups_and_wildcard_processing() {
     let r = registry(
         r###"
     <s:complexType name="base"><s:sequence><s:any maxOccurs="unbounded" processContents="skip"/></s:sequence>
-        <s:attribute name="required" use="required"/></s:complexType>
+        <s:attribute name="required" use="required"/><s:anyAttribute processContents="skip"/></s:complexType>
     <s:complexType name="derived"><s:complexContent><s:restriction base="base">
         <s:group ref="items" maxOccurs="2"/><s:attributeGroup ref="attributes"/>
     </s:restriction></s:complexContent></s:complexType>
@@ -316,4 +316,85 @@ fn simple_content_restrictions_apply_facets_and_inherit_attributes() {
             "<t>book</t>",
         ],
     );
+}
+
+#[test]
+fn composite_keys_unique_and_forward_keyrefs_use_typed_values_and_defaults() {
+    let r = registry(
+        r#"
+ <s:complexType name="row">
+   <s:attribute name="tenant" type="s:token" default="main"/>
+   <s:attribute name="code" type="s:int"/>
+   <s:attribute name="alias" type="s:token"/>
+ </s:complexType>
+ <s:element name="r"><s:complexType><s:choice maxOccurs="unbounded">
+   <s:element name="item" type="row"/><s:element name="ref" type="row"/>
+ </s:choice></s:complexType>
+ <s:keyref name="link" refer="id"><s:selector xpath=".//ref"/><s:field xpath="@tenant"/><s:field xpath="@code"/></s:keyref>
+ <s:key name="id"><s:selector xpath="item"/><s:field xpath="@tenant"/><s:field xpath="@code"/></s:key>
+ <s:unique name="alias"><s:selector xpath="item | ref"/><s:field xpath="@alias"/></s:unique>
+ </s:element>"#,
+    );
+    check(
+        &r,
+        &[
+            "<r><ref code='2'/><item code='02'/><item tenant='other' code='2'/></r>",
+            "<r><ref/><item code='1'/></r>",
+        ],
+        &[
+            "<r><item code='2'/><item code='02' tenant='main'/></r>",
+            "<r><item/></r>",
+            "<r><ref code='2'/><item code='3'/></r>",
+            "<r><item code='2' alias='same'/><ref code='2' alias=' same '/></r>",
+        ],
+    );
+}
+
+#[test]
+fn local_identity_constraints_are_scoped_and_namespaced() {
+    let r = registry(
+        r#"<s:element name="r"><s:complexType><s:sequence>
+ <s:element name="group" maxOccurs="unbounded"><s:complexType><s:sequence>
+ <s:element name="n" type="s:int" maxOccurs="unbounded"/></s:sequence></s:complexType>
+ <s:key name="numbers"><s:selector xpath="./n"/><s:field xpath="."/></s:key>
+ </s:element></s:sequence></s:complexType></s:element>"#,
+    );
+    check(
+        &r,
+        &["<r><group><n>1</n></group><group><n>1</n></group></r>"],
+        &["<r><group><n>1</n><n>01</n></group></r>"],
+    );
+}
+
+#[test]
+fn block_abstract_and_prohibited_attributes_are_enforced() {
+    let r=registry("<s:complexType name='Base' abstract='true'><s:attribute name='a' type='s:string'/></s:complexType>
+ <s:complexType name='Ext'><s:complexContent><s:extension base='Base'/></s:complexContent></s:complexType>
+ <s:complexType name='Sub'><s:complexContent><s:restriction base='Base'><s:attribute name='a' use='prohibited'/></s:restriction></s:complexContent></s:complexType>
+ <s:element name='r' type='Base' block='extension'/><s:element name='abs' type='Ext' abstract='true'/>");
+    check(
+        &r,
+        &["<r xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:type='Sub'/>"],
+        &[
+            "<r/>",
+            "<abs/>",
+            "<r xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:type='Ext'/>",
+            "<r xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:type='Sub' a='x'/>",
+        ],
+    );
+}
+
+#[test]
+fn inline_simple_content_and_fixed_facets_follow_the_base_chain() {
+    let r=registry("<s:complexType name='Base'><s:simpleContent><s:extension base='s:integer'/></s:simpleContent></s:complexType>
+        <s:complexType name='Small'><s:simpleContent><s:restriction base='Base'>
+        <s:simpleType><s:restriction base='s:positiveInteger'><s:maxInclusive value='5'/></s:restriction></s:simpleType>
+        <s:minInclusive value='2'/></s:restriction></s:simpleContent></s:complexType>
+        <s:element name='n' type='Small'/>");
+    check(&r, &["<n>2</n>", "<n>5</n>"], &["<n>1</n>", "<n>6</n>"]);
+    let mut registry = SchemaRegistry::default();
+    assert!(registry.load_xsd(&format!("<s:schema xmlns:s='{XSD}'>
+        <s:simpleType name='A'><s:restriction base='s:string'><s:maxLength value='4' fixed='true'/></s:restriction></s:simpleType>
+        <s:simpleType name='B'><s:restriction base='A'><s:maxLength value='2'/></s:restriction></s:simpleType>
+        </s:schema>")).is_err());
 }

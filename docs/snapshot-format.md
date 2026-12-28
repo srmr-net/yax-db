@@ -8,7 +8,8 @@ All ranges are half-open. Sections follow each other without padding.
 | Bytes | Field |
 | --- | --- |
 | 0..6 | ASCII YAXDB followed by NUL |
-| 6..8 | Format marker (u16, must equal 2) |
+| 6..7 | Format version (u8, must equal 2) |
+| 7..8 | Feature flags (u8, bit 0 enables stored annotations) |
 | 8..12 | Record count including the document (u32) |
 | 12..16 | Expanded name count (u32) |
 | 16..20 | Prefix occurrence count (u32) |
@@ -35,7 +36,7 @@ than 15 bytes use a u64 blob offset and u32 byte length in the payload.
 
 ## Names, prefixes, and blobs
 
-Strings in the first three sections use a u32 byte length followed by UTF-8.
+Strings in the metadata sections use a u32 byte length followed by UTF-8.
 
 1. Each name stores URI and local name strings in ID order starting at 1.
    Nonempty URIs receive consecutive namespace IDs in first-seen order.
@@ -52,13 +53,39 @@ Strings in the first three sections use a u32 byte length followed by UTF-8.
    group. The empty prefix denotes the default namespace and an empty URI
    clears it. Readers reject duplicate prefixes and conflicts with names on
    the same tag. Declarations have no node IDs or attribute slots.
-4. External values are concatenated in preorder, without length prefixes,
+4. Typed snapshots include the annotation section described below.
+5. External values are concatenated in preorder, without length prefixes,
    gaps, or trailing bytes.
 
 Earlier snapshots used zero for bytes 60..64 and remain readable. Their
 expanded names still supply bindings for used prefixes. Reimport the XML
 to recover discarded declarations. Older readers reject snapshots with
 nonzero declaration counts.
+
+## Typed snapshots
+
+The untyped header and body remain byte-compatible. Earlier readers reject
+the typed marker. Reject unknown flag bits. The annotation section follows
+namespace groups and precedes blobs, so the record table still starts at
+byte 64. The blob byte count excludes annotations. Both readers decode the
+annotations into memory and include them in the snapshot digest.
+
+The section begins with a u32 entry count. Each entry contains
+
+1. A u32 PRE for an element or attribute, in strictly increasing order.
+2. A nonempty vector of type names from the most specific type to its
+   ancestors. Each vector starts with a u32 item count. Built-ins use local
+   names, named user types use expanded names and anonymous types use
+   the schema source digest and component position.
+3. A flags byte. Bits 0, 1, 2 and 3 indicate nilled, empty content,
+   unavailable typed value and present value sequence. Other bits are zero.
+4. When bit 3 is set, a u32 count followed by the atomic values. Each
+   value stores the built-in type name, its lexical representation and a
+   vector of restriction names. For QNames the namespace URI precedes the
+   lexical representation. Empty lists and unavailable values are distinct.
+
+No registry, external resource locator or schema code is loaded on open.
+Revalidation requires a host-supplied schema.
 
 ## Validation
 

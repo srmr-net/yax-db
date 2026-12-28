@@ -1,5 +1,5 @@
 {
-  "base_commit": "28803162560a506e4a23e87860dca1a7fd49220d",
+  "base_commit": "adcfb14d0e47d690f67eb9567a7568e4b0527b94",
   "config": {
     "catalog_order_sha256": "701cf91bcd984b3cde0b2928e194bd7af739fe300f2b2851ff0d8e310ed8b3d1",
     "format": 1,
@@ -11,9 +11,9 @@
   "counts": {
     "FAIL": 1,
     "NA": 9341,
-    "PASS": 21874,
+    "PASS": 21876,
     "REJECTED": 4,
-    "SKIP": 586,
+    "SKIP": 584,
     "UNSUPPORTED": 15
   },
   "reasons": {
@@ -51,9 +51,9 @@
     "SKIP: dependency xsd-version 1.0": 19,
     "SKIP: dependency xsd-version 1.1": 63,
     "SKIP: environment resource": 57,
+    "SKIP: invalid UTF-8 fixture": 1,
     "SKIP: invalid static base URI": 11,
-    "SKIP: unreadable resource id/HighUnicode2.xml": 1,
-    "SKIP: unsupported source document": 16,
+    "SKIP: unsupported source document": 14,
     "SKIP: unverified error code": 18,
     "UNSUPPORTED: JSON parsing option": 14,
     "UNSUPPORTED: materialized sequence exceeds one million items": 1
@@ -73,7 +73,7 @@
     "app-UseCaseR31": "NNNNNNNNNNNNNNNNNNNNNNNNN",
     "app-UseCaseSEQ": "PNNNN",
     "app-UseCaseSGML": "NNNNNNNNNNN",
-    "app-UseCaseSTRING": "SNNN",
+    "app-UseCaseSTRING": "PNNN",
     "app-UseCaseTREE": "NNNNNN",
     "app-UseCaseXMP": "NNNNNNNNNNNN",
     "app-Walmsley": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
@@ -130,7 +130,7 @@
     "fn-default-collation": "PPPPPPP",
     "fn-default-language": "PPPPPS",
     "fn-distinct-values": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPNPPPPPPPPPPNPPNNPNNNNNNNNNNNP",
-    "fn-doc": "PPPPPPPPPPPPPPPPSSSSSPPPSNPPPPNNPNPSPPPPPPPNN",
+    "fn-doc": "PPPPPPPPPPPPPPPPSSSSSPPPPNPPPPNNPNPSPPPPPPPNN",
     "fn-doc-available": "PPPPPPPPPPPNPPPPP",
     "fn-document-uri": "NNNNNNNNNNNPPPPPPPPPPNNNNNNPPPPPPPPPPPNPNPNNNNNNNNNNNN",
     "fn-element-with-id": "PPPPP",
@@ -488,5 +488,5 @@
     "xs-numeric": "PPPPPPPPPPPPPPPPPPPNPP",
     "xs-token": "PNPPPPP"
   },
-  "source_sha256": "fffb9d76f3303181e941e55694d6b674e15fb28b0ca62ce40d8e0716c62047d3"
+  "source_sha256": "11f23bba1cb3434cdd0ddc7dd258993b8e40a7f16f453145fee839b86d84e439"
 }

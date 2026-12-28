@@ -1,5 +1,7 @@
 //! XML Schema component registry and declaration-based type annotations.
 //! Compile and validate a subset of XML Schema.
+mod derivation;
+mod identity;
 mod validate;
 mod value;
 pub use validate::ValidationError;
@@ -36,6 +38,11 @@ pub struct TypeId(usize);
 #[derive(Debug, Clone)]
 pub struct Declaration {
     pub(crate) reference: bool,
+    constraints: Vec<QName>,
+    prohibited: bool,
+    abstract_decl: bool,
+    block: u8,
+    exclusions: u8,
     pub name: QName,
     pub type_id: TypeId,
     pub required: bool,
@@ -66,6 +73,7 @@ pub enum Term {
 pub struct TypeDefinition {
     pub name: Option<QName>,
     pub base: Option<TypeId>,
+    anonymous_key: Option<String>,
     pub complex: bool,
     pub mixed: bool,
     pub list_item: Option<TypeId>,
@@ -76,6 +84,13 @@ pub struct TypeDefinition {
     pub attributes: Vec<Declaration>,
     pub(crate) attribute_wildcard: Option<Wildcard>,
     pub(crate) restrict_content: bool,
+    method: u8,
+    exclusions: u8,
+    block: u8,
+    abstract_type: bool,
+    simple_content: bool,
+    inline_value: Option<TypeId>,
+    fixed_facets: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +103,7 @@ pub struct Notation {
 pub struct SchemaRegistry {
     pub(crate) targets: std::collections::HashSet<String>,
     notations: HashMap<QName, Notation>,
+    constraints: HashMap<QName, identity::Constraint>,
     types: Vec<TypeDefinition>,
     names: HashMap<QName, TypeId>,
     elements: HashMap<QName, Declaration>,
@@ -100,6 +116,7 @@ impl Default for SchemaRegistry {
         let mut r = Self {
             targets: Default::default(),
             notations: HashMap::new(),
+            constraints: HashMap::new(),
             types: vec![],
             names: HashMap::new(),
             elements: HashMap::new(),
@@ -153,7 +170,13 @@ impl SchemaRegistry {
     fn load_schema(&mut self, xml: &str, expected: Option<&str>) -> Result<(), SchemaError> {
         let doc = Document::from_xml(xml)?;
         let mut staged = self.clone();
-        compile::compile(&doc, &mut staged, expected)?;
+        use sha2::{Digest, Sha256};
+        compile::compile(
+            &doc,
+            &mut staged,
+            expected,
+            &format!("{:x}", Sha256::digest(xml.as_bytes())),
+        )?;
         *self = staged;
         Ok(())
     }
@@ -224,7 +247,7 @@ impl SchemaRegistry {
             let t = self.definition(id)?;
             if attr {
                 if let Some(a) = t.attributes.iter().find(|a| a.name == *q) {
-                    return Some(a.type_id);
+                    return (!a.prohibited).then_some(a.type_id);
                 }
             } else {
                 let mut stack: Vec<_> = t.content.iter().collect();
@@ -305,7 +328,12 @@ impl SchemaRegistry {
             .name
             .as_ref()
             .map(type_key)
-            .unwrap_or_else(|| format!("#anonymous{}", id.0))
+            .unwrap_or_else(|| {
+                self.types[id.0]
+                    .anonymous_key
+                    .clone()
+                    .expect("anonymous component key")
+            })
     }
 }
 
@@ -335,7 +363,9 @@ impl SchemaRegistry {
         let mut next = self.substitutions.get(member);
         while let Some(q) = next {
             if q == head {
-                return true;
+                let decl = &self.elements[head];
+                return decl.block & derivation::SUBSTITUTION == 0
+                    && self.permitted(self.elements[member].type_id, decl.type_id, decl.block);
             }
             next = self.substitutions.get(q)
         }

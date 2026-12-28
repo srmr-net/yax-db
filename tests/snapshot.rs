@@ -424,3 +424,159 @@ fn schema_revalidation_precedes_publication_and_preserves_ids() {
     assert_eq!(reopened.metadata(), result.metadata());
     assert_eq!(reopened.value(2), Some("5"));
 }
+
+#[test]
+fn typed_snapshots_round_trip_without_a_registry() {
+    use yax_db::{
+        query::{DynamicContext, Item, Node, Query},
+        schema::SchemaRegistry,
+    };
+    let dir = Fixture::new();
+    let path = dir.0.join("typed.yax");
+    let mut r = SchemaRegistry::default();
+    r.load_xsd(r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema">
+        <s:simpleType name="Qty"><s:restriction base="s:int"><s:minInclusive value="0"/></s:restriction></s:simpleType>
+        <s:element name="r"><s:complexType><s:sequence>
+        <s:element name="n" type="Qty"/><s:element name="absent" type="s:date" nillable="true"/>
+        <s:element name="nums"><s:simpleType><s:list itemType="s:integer"/></s:simpleType></s:element>
+        <s:element name="q" type="s:QName"/>
+        </s:sequence><s:attribute name="enabled" type="s:boolean" default="true"/></s:complexType></s:element>
+    </s:schema>"#).unwrap();
+    let doc=Document::from_xml("<r xmlns:p='urn:test' xmlns:i='http://www.w3.org/2001/XMLSchema-instance'><n>00042</n><absent i:nil='true'/><nums>12 34</nums><q>p:part</q></r>").unwrap();
+    let typed = r.validated_document(&doc).unwrap();
+    typed.save_new(&path).unwrap();
+    drop(r);
+    let bytes = fs::read(&path).unwrap();
+    let query=Query::xquery("(data(/r/n) instance of xs:int, data(/r/n), nilled(/r/absent),empty(data(/r/absent)),sum(/r/nums),string(data(/r/q)),namespace-uri-from-QName(data(/r/q)),data(/r/@enabled) instance of xs:boolean)").unwrap();
+    for d in [Document::open(&path).unwrap(), unsafe {
+        Document::open_mapped(&path).unwrap()
+    }] {
+        let mut ctx = DynamicContext::default();
+        ctx.set_focus(Item::Node(Node::stored(&d, 0).unwrap()), 1, 1)
+            .unwrap();
+        assert_eq!(
+            query.evaluate_xml(&ctx).unwrap(),
+            "true 42 true true 46 p:part urn:test true"
+        );
+        assert_eq!(d.metadata(), typed.metadata());
+        let copy = dir.0.join(uuid::Uuid::new_v4().to_string());
+        d.save_new(&copy).unwrap();
+        assert_eq!(fs::read(copy).unwrap(), bytes);
+    }
+    let mut corrupt = bytes;
+    let len = corrupt.len() - 32;
+    let at = corrupt.windows(4).position(|s| s == b"Q{}Q").unwrap();
+    corrupt[at - 4..at].copy_from_slice(&u32::MAX.to_le_bytes());
+    let hash = Sha256::digest(&corrupt[..len]);
+    corrupt[len..].copy_from_slice(&hash);
+    fs::write(&path, corrupt).unwrap();
+    assert!(Document::open(&path).is_err());
+    assert!(unsafe { Document::open_mapped(&path) }.is_err());
+}
+
+#[test]
+fn keyrefs_are_checked_before_publication_and_survive_replanning() {
+    use yax_db::{
+        Edit,
+        query::{DynamicContext, Language, Query, StaticContext},
+        schema::SchemaRegistry,
+    };
+    let dir = Fixture::new();
+    let path = dir.0.join("links.yax");
+    let mut registry = SchemaRegistry::default();
+    registry
+        .load_xsd(
+            r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema">
+        <s:element name="r"><s:complexType><s:sequence>
+        <s:element name="n" type="s:integer"/><s:element name="link" type="s:int"/>
+        </s:sequence></s:complexType>
+        <s:key name="id"><s:selector xpath="n"/><s:field xpath="."/></s:key>
+        <s:keyref name="ref" refer="id"><s:selector xpath="link"/><s:field xpath="."/></s:keyref>
+        </s:element>
+    </s:schema>"#,
+        )
+        .unwrap();
+    let typed = registry
+        .validated_document(&Document::from_xml("<r><n>1</n><link>1</link></r>").unwrap())
+        .unwrap();
+    typed.save_new(&path).unwrap();
+    let base = Document::open(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+    let mut sc = StaticContext::default();
+    sc.set_schema_registry(registry);
+    let plan = |body: &str| {
+        sc.compile(
+            Language::XQuery,
+            &format!("declare revalidation strict; {body}"),
+        )
+        .unwrap()
+        .plan_updates(&base, &DynamicContext::default())
+        .unwrap()
+    };
+    let update = "replace value of node /r/n with 2";
+    let error = plan(update).commit(&path).unwrap_err();
+    assert!(error.to_string().contains("XQDY0027"), "{error}");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    plan(&format!("{update},replace value of node /r/link with 2"))
+        .commit(&path)
+        .unwrap();
+    let reopened = Document::open(&path).unwrap();
+    assert_eq!(
+        Query::xpath("data(/r/n) + data(/r/link)")
+            .unwrap()
+            .evaluate_xml(&DynamicContext::document(&reopened))
+            .unwrap(),
+        "4"
+    );
+    let text = reopened.node_ref(3).unwrap();
+    reopened.commit(&path, &[Edit::Value(text, "bad")]).unwrap();
+    let raw = Document::open(&path).unwrap();
+    assert_eq!(
+        Query::xpath(
+            "data(/r/n) instance of xs:untypedAtomic and data(/r/link) instance of xs:int"
+        )
+        .unwrap()
+        .evaluate_xml(&DynamicContext::document(&raw))
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
+fn persisted_anonymous_types_do_not_depend_on_registry_allocation_order() {
+    use yax_db::{
+        query::{DynamicContext, Language, StaticContext},
+        schema::SchemaRegistry,
+    };
+    let dir = Fixture::new();
+    let path = dir.0.join("anonymous.yax");
+    let source = r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:store">
+        <s:element name="label"><s:simpleType><s:restriction base="s:token"><s:minLength value="2"/></s:restriction></s:simpleType></s:element>
+    </s:schema>"#;
+    let mut first = SchemaRegistry::default();
+    first.load_xsd(source).unwrap();
+    let input = Document::from_xml("<label xmlns='urn:store'> an   item </label>").unwrap();
+    first
+        .validated_document(&input)
+        .unwrap()
+        .save_new(&path)
+        .unwrap();
+    drop(first);
+    let mut second = SchemaRegistry::default();
+    second
+        .load_xsd(
+            r#"<s:schema xmlns:s="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:other">
+        <s:simpleType name="Other"><s:restriction base="s:string"/></s:simpleType>
+    </s:schema>"#,
+        )
+        .unwrap();
+    second.load_xsd(source).unwrap();
+    let mut sc = StaticContext::default();
+    sc.set_schema_registry(second);
+    let query=sc.compile(Language::XQuery,"import schema namespace t='urn:store'; (/* instance of schema-element(t:label), data(/*))").unwrap();
+    let doc = Document::open(&path).unwrap();
+    assert_eq!(
+        query.evaluate_xml(&DynamicContext::document(&doc)).unwrap(),
+        "true an item"
+    );
+}

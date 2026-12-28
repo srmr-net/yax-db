@@ -183,7 +183,7 @@ impl<'a> Node<'a> {
     }
     pub(super) fn resolved(doc: Document, uri: &str) -> Self {
         Self {
-            types: None,
+            types: doc.annotations.clone(),
             tree: Tree::Resolved(doc.into(), uri.into()),
             pre: 0,
             root: 0,

@@ -10,7 +10,7 @@ pub struct ValidationError {
     pub pre: usize,
     pub message: String,
 }
-fn error(pre: usize, message: impl Into<String>) -> ValidationError {
+pub(super) fn error(pre: usize, message: impl Into<String>) -> ValidationError {
     ValidationError {
         pre,
         message: message.into(),
@@ -179,6 +179,11 @@ impl SchemaRegistry {
             .ok_or_else(|| error(0, "missing root element"))?;
         let q = expanded(doc, root);
         let fallback = Declaration {
+            constraints: vec![],
+            abstract_decl: false,
+            block: 0,
+            exclusions: 0,
+            prohibited: false,
             reference: false,
             name: q.clone(),
             type_id: explicit.unwrap_or(self.names[&name(XSD, "anyType")]),
@@ -202,9 +207,17 @@ impl SchemaRegistry {
             return Err(error(root, format!("undeclared root {q:?}")));
         };
         let mut identities = Identities::default();
+        let mut scopes = vec![];
+        let mut virtual_attributes = HashMap::new();
         let mut pending = vec![(root, decl)];
         while let Some((pre, d)) = pending.pop() {
+            if !d.constraints.is_empty() {
+                scopes.push((pre, d.constraints.as_slice()));
+            }
             let ns = namespaces(doc, pre);
+            if d.abstract_decl {
+                return Err(error(pre, "abstract element declaration"));
+            }
             let mut id = d.type_id;
             let mut nil = false;
             let mut attrs = HashMap::new();
@@ -237,7 +250,12 @@ impl SchemaRegistry {
                             .names
                             .get(q)
                             .ok_or_else(|| error(a, "unknown xsi:type"))?;
-                        if !self.derives_from(id, d.type_id) {
+                        let blocked = d.block | self.types[d.type_id.0].block;
+                        if !(self.permitted(id, d.type_id, blocked)
+                            || (blocked & derivation::RESTRICTION == 0
+                                && !self.types[d.type_id.0].union_members.is_empty()
+                                && self.simple_subtype(id, d.type_id)))
+                        {
                             return Err(error(a, "unrelated xsi:type"));
                         }
                         data.values.insert(a, vec![value]);
@@ -246,6 +264,9 @@ impl SchemaRegistry {
                     "schemaLocation" | "noNamespaceSchemaLocation" => (),
                     _ => return Err(error(a, "unexpected xsi attribute")),
                 }
+            }
+            if self.types[id.0].abstract_type {
+                return Err(error(pre, "abstract type requires a concrete xsi:type"));
             }
             let any = self.names[&name(XSD, "anyType")];
             if !((lax && std::ptr::eq(d, &fallback) || std::ptr::eq(d, &wildcard)) && id == any) {
@@ -262,6 +283,12 @@ impl SchemaRegistry {
             for t in &chain {
                 for attr in &t.attributes {
                     if !seen_attrs.insert(&attr.name) {
+                        continue;
+                    }
+                    if attr.prohibited {
+                        if let Some(&a) = attrs.get(&attr.name) {
+                            return Err(error(a, "prohibited attribute"));
+                        }
                         continue;
                     }
                     if let Some(a) = attrs.remove(&attr.name) {
@@ -281,6 +308,12 @@ impl SchemaRegistry {
                             .value(attr.type_id, s, &attr.namespaces)
                             .map_err(|m| error(pre, m))?;
                         identities.record(pre, &value)?;
+                        if !self.constraints.is_empty() {
+                            virtual_attributes
+                                .entry(pre)
+                                .or_insert_with(Vec::new)
+                                .push((attr.name.clone(), value.items));
+                        }
                         data.defaults
                             .entry(pre)
                             .or_default()
@@ -289,6 +322,10 @@ impl SchemaRegistry {
                     }
                 }
             }
+            let wildcard_depth = chain
+                .iter()
+                .position(|t| t.method == derivation::RESTRICTION)
+                .map_or(chain.len(), |i| i + 1);
             // Report undeclared attributes in document order.
             for a in doc.table().attributes(pre).unwrap() {
                 let q = expanded(doc, a);
@@ -307,6 +344,7 @@ impl SchemaRegistry {
                 }
                 let mode = chain
                     .iter()
+                    .take(wildcard_depth)
                     .filter_map(|t| t.attribute_wildcard.as_ref())
                     .find(|w| w.accepts(&q.uri))
                     .map(|w| w.process);
@@ -434,6 +472,7 @@ impl SchemaRegistry {
             });
             data.types.insert(pre, names.clone());
         }
+        identity::validate(doc, &data, &self.constraints, &scopes, &virtual_attributes)?;
         result.validated = Some(data.into());
         Ok(result)
     }

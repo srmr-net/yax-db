@@ -294,6 +294,9 @@ assert_eq!(ty.name.as_ref().unwrap().local, "positiveInteger");
 `validate` rejects `<quantity>-1</quantity>` and reports the failing
 node’s preorder position and constraint. Use `annotate` to inspect declared
 types without checking the values. Neither call changes the document.
+To save the typed view, call `schemas.validated_document(&doc)?` and
+`save_new` on the returned document. Owned and mapped reads restore its
+annotations. Keep the schema available for future revalidation.
 See [XML Schema support](docs/xml-schema.md) for scope and limits.
 
 ## Query validated XML

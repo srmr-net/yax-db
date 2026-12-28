@@ -98,6 +98,16 @@ and type assertions use the environment's registry.
 Missing fixtures, unsupported schemas and invalid sources are setup skips.
 They cannot satisfy expected query errors. The [XSD subset](xml-schema.md)
 limits coverage. Updated trees carry snapshot-local annotations into subsequent steps.
+The runner decodes declared ISO-8859-1 in XML sources, collections and
+documents loaded by `doc()`. Text and JSON resources retain their own
+encoding rules.
+
+The schema-aware validation sets pass all 85 in-scope QT3 cases and all 90
+in-scope QT4 cases. The runner also validates the catalog itself. The pinned
+QT4 `app-CatalogCheck/Catalog014` reports one missing coverage declaration.
+In `fn/json-to-xml.xml`, `json-to-xml-045a` requires `XQ40+` but neither
+the case nor its set supplies `covers-40`. This is a raw failure. It has
+no registered correction to the expected result.
 
 ## Current state
 
@@ -107,12 +117,12 @@ limits coverage. Updated trees carry snapshot-local annotations into subsequent 
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,874 | 21,870 |
+| Passed | 21,876 | 21,872 |
 | Compilation rejected | 4 | 7 |
-| Unverified or skipped | 586 | 1,334 |
+| Unverified or skipped | 584 | 1,332 |
 | Unsupported during evaluation | 15 | 14 |
 | Explicit mismatches | 1 | 7 |
-| Passes / in scope | 97.30% | 94.14% |
+| Passes / in scope | 97.31% | 94.15% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -133,8 +143,12 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 30,777 (97.55%) | 0 | 749 | 22 | 1 |
-| QT4 | 33,108 | 30,896 (93.32%) | 0 | 2,182 | 21 | 9 |
+| QT3 | 31,549 | 30,824 (97.70%) | 0 | 702 | 22 | 1 |
+| QT4 | 33,108 | 30,945 (93.47%) | 0 | 2,132 | 21 | 10 |
+
+Identity constraints, derivation checks and XML fixture decoding added
+47 QT3 and 49 QT4 XQuery passes, plus two XPath passes per catalog.
+The Update profile retained all 1,472 passes.
 
 Broader XSD support added 282 QT3 and 292 QT4 XQuery passes, plus six
 XPath passes per catalog. The additional cases cover groups, wildcards,
@@ -390,8 +404,8 @@ the suite revision, language, ordered case digest and per-case outcomes.
 
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
-| QT3 | [21,874 passes](../tests/baselines/xpath-31.json) | [30,777 passes](../tests/baselines/xquery-31.json) |
-| QT4 | [21,870 passes](../tests/baselines/qt4-xpath-31.json) | [30,896 passes](../tests/baselines/qt4-xquery-31.json) |
+| QT3 | [21,876 passes](../tests/baselines/xpath-31.json) | [30,824 passes](../tests/baselines/xquery-31.json) |
+| QT4 | [21,872 passes](../tests/baselines/qt4-xpath-31.json) | [30,945 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
 root after initializing both submodules. The larger stack accommodates

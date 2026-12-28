@@ -346,3 +346,30 @@ impl crate::schema::Annotations<'_> {
         b.finish().map(Some)
     }
 }
+
+impl SchemaRegistry {
+    /// Validate an instance and return an owned, persistently typed snapshot.
+    /// A materialized tree (defaults or whitespace changes) gets a fresh identity.
+    /// The input document is never changed.
+    pub fn validated_document(
+        &self,
+        input: &Document,
+    ) -> Result<Document, crate::schema::ValidationError> {
+        let annotations = self.validate(input)?;
+        let materialized =
+            annotations
+                .materialized_document()
+                .map_err(|e| crate::schema::ValidationError {
+                    pre: 0,
+                    message: format!("cannot materialize schema values: {e:?}"),
+                })?;
+        let (mut doc, types) = if let Some(doc) = materialized {
+            let types = self.validate(&doc)?.validated;
+            (doc, types)
+        } else {
+            (input.detached_snapshot(), annotations.validated)
+        };
+        doc.annotations = types;
+        Ok(doc)
+    }
+}

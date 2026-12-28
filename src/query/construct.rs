@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 impl Validated {
     // Construction copies a complete subtree in preorder, without inserting defaults.
-    fn copy_range(&mut self, from: &Self, root: usize, dest: usize, count: usize) {
+    pub(crate) fn copy_range(&mut self, from: &Self, root: usize, dest: usize, count: usize) {
         for i in 0..count {
             let src = root + i;
             let target = dest + i;
