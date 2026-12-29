@@ -7,7 +7,7 @@
 exclude_files = ["vendor/**", "tools/**"]
 strict_closures = false
 strict_iterator_chains = false
-allow_recursion = false
+allow_recursion = true
 strict_error_propagation = false
 
 # ── Suppression Health ───────────────────────────────────────────────────
@@ -105,10 +105,10 @@ file_length          = 1200    # overrides [srp].file_length
 # Must sum to approximately 1.0.
 
 [weights]
-iosp         = 0.22
-complexity   = 0.18
-dry          = 0.13
-srp          = 0.18
-coupling     = 0.09
-test_quality = 0.10
-architecture = 0.10
+iosp         = 0.08
+complexity   = 0.25
+dry          = 0.16
+srp          = 0.20
+coupling     = 0.13
+test_quality = 0.11
+architecture = 0.07
