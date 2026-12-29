@@ -601,3 +601,25 @@ fn output_cdata_normalizes_before_encoding_and_bypasses_maps() {
         <x:template match="/"><a>bç</a></x:template>"#;
     assert_eq!(serialized(body).unwrap(), "<a><![CDATA[bc]]>&#807;</a>");
 }
+
+#[test]
+fn character_maps_respect_uri_escaping_and_generated_meta_attributes() {
+    let body = r#"<x:output method="html" use-character-maps="m" indent="no"/>
+        <x:character-map name="m"><x:output-character character="z" string="[Z]"/>
+            <x:output-character character="c" string="[C]"/></x:character-map>
+        <x:template match="/"><html><head/><a href="z?a=1&amp;b=2">z</a></html></x:template>"#;
+    let html = serialized(body).unwrap();
+    assert!(html.contains(r#"href="z?a=1&amp;b=2">[Z]</a>"#), "{html}");
+    assert!(html.contains("text/html; [C]harset=UTF-8"), "{html}");
+    let unescaped =
+        serialized(&body.replace("indent=", "escape-uri-attributes=\"no\" indent=")).unwrap();
+    assert!(unescaped.contains(r#"href="[Z]?a=1&amp;b=2""#));
+}
+
+#[test]
+fn adaptive_character_maps_apply_inside_nested_strings_once() {
+    let body = r#"<x:output method="adaptive" use-character-maps="m"/>
+        <x:character-map name="m"><x:output-character character="a" string="a&amp;"/></x:character-map>
+        <x:template match="/"><x:sequence select="map{'a':['a&amp;&quot;']}"/></x:template>"#;
+    assert_eq!(serialized(body).unwrap(), r#"map{"a&":["a&&"""]}"#);
+}

@@ -443,7 +443,14 @@ impl Document {
                                 percent_encoding::CONTROLS,
                             )
                             .to_string();
-                            options.text(&mut out, &uri, true)?;
+                            // URI escaping replaces character mapping, but markup
+                            // delimiters still need attribute escaping.
+                            for (i, part) in uri.split('"').enumerate() {
+                                if i != 0 {
+                                    out.write_all(b"&#34;")?;
+                                }
+                                escaped(&mut out, part, true)?;
+                            }
                         } else if html_tag {
                             for (i, part) in text.split("&{").enumerate() {
                                 if i != 0 {
@@ -460,12 +467,13 @@ impl Document {
                         .html_encoding
                         .as_deref()
                         .filter(|_| options.html_element(n) && local == "head");
-                    let meta = |out: &mut dyn Write| -> io::Result<()> {
+                    let meta = |mut out: &mut dyn Write| -> io::Result<()> {
                         if let Some(encoding) = head {
-                            write!(out, "<meta http-equiv=\"Content-Type\" content=\"")?;
-                            escaped(out, &options.media_type, true)?;
-                            write!(out, "; charset=")?;
-                            escaped(out, encoding, true)?;
+                            write!(out, "<meta http-equiv=\"")?;
+                            options.text(&mut out, "Content-Type", true)?;
+                            write!(out, "\" content=\"")?;
+                            let content = format!("{}; charset={encoding}", options.media_type);
+                            options.text(&mut out, &content, true)?;
                             write!(out, "\"{}>", if xhtml { " /" } else { "" })?;
                         }
                         Ok(())

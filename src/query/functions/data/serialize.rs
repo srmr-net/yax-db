@@ -240,7 +240,18 @@ impl Params {
                 | Atomic::Decimal(_) => v.string_value(),
                 Atomic::QName(q) if adaptive => format!("Q{{{}}}{}", q.uri, q.local),
                 _ if adaptive => {
-                    let s = format!("\"{}\"", v.string_value().replace('"', "\"\""));
+                    let value = v.string_value();
+                    let mut s = String::from("\"");
+                    for c in value.chars() {
+                        if let Some(replacement) = self.xml.replacements.get(&c) {
+                            s.push_str(replacement);
+                        } else if c == '"' {
+                            s.push_str("\"\"");
+                        } else {
+                            s.push(c);
+                        }
+                    }
+                    s.push('"');
                     if matches!(v.primitive(), Atomic::String(_) | Atomic::UntypedAtomic(_))
                         || v.type_name() == "anyURI"
                     {

@@ -1,5 +1,5 @@
 {
-  "base_commit": "7fc33992f10e2ab15919f52ee6a9e46e25392858",
+  "base_commit": "10ad10b06abf3641aa7a8441d80a962160ad479c",
   "config": {
     "backend": "native",
     "catalog_order_sha256": "c8e75eedc7aca671b7812914adac80e3179bfcff4ca3814a2825870cc51dd2e8",
@@ -15,9 +15,9 @@
     "suite": "xslt30"
   },
   "counts": {
-    "FAIL": 324,
+    "FAIL": 321,
     "NA": 1120,
-    "PASS": 1869,
+    "PASS": 1872,
     "SKIP": 6039,
     "UNSUPPORTED": 5249
   },
@@ -242,7 +242,7 @@
     "call-template": "UUUUPPFPUUUUUNUPPPPPPPPUUUUPPUUUUPPUUUUPPP",
     "castable": "PPPPSSFFF",
     "catalog": "SUUSSSSUUUSSS",
-    "character-map": "UUUUUUPUFPPPPPUUFUUUUPUPPFUPU",
+    "character-map": "UUUUUUPUPPPPPPUUPUUUUPUPPPUPU",
     "choose": "UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUPPPPP",
     "collations": "UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUPPUPUU",
     "collection": "UUUUUU",
@@ -454,5 +454,5 @@
     "xsl-document": "UUUUUUUUUUUUUUUUUUUUUUUUU",
     "xslt-compat": "SSSSSSSSSSSSS"
   },
-  "source_sha256": "d4265718096fe86d4987d7c01ed2b0e2ad87122e96c68bc97c2c5751dc9bb1c5"
+  "source_sha256": "0e0d4b9a8e3197c1b6cb92a4e75e05b4db157ba40200c7bc65e5f15b0c0a1145"
 }
