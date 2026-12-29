@@ -17,6 +17,7 @@ pub(super) fn lex<'a>(
 ) -> Result<Vec<Token<'a>>, Error> {
     let mut out: Vec<Token> = Vec::new();
     let mut braces = 0usize;
+    let mut no_pi_end = false;
     let bytes = source.as_bytes();
     while i < bytes.len() {
         let start = i;
@@ -110,7 +111,7 @@ pub(super) fn lex<'a>(
             braces = braces.saturating_sub(1);
         }
         match bytes[i] {
-            b'<' if xquery && direct::starts(rest, &out) => {
+            b'<' if xquery && direct::starts(rest, &out, &mut no_pi_end) => {
                 let (node, end) = direct::scan(source, i, depth + 1, constructors)?;
                 constructors.insert(i, node);
                 i = end;

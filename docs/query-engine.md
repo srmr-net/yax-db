@@ -785,6 +785,11 @@ CDATA and character references preserve whitespace. The default boundary
 policy strips whitespace between markup and expressions. Use
 `declare boundary-space preserve;` to keep it.
 
+In XQuery, a complete `<?target content?>` takes precedence over a less-than
+comparison followed by a map lookup. Write `?a < ?b` with a space after
+`<` to make the comparison unambiguous. Without a closing `?>`, `?a <?b`
+still compares the two values. XPath always reads these as separate operators.
+
 Each constructor builds a detached tree. Enclosed sequences stream into
 the builder, but the finished tree occupies memory. Within one expression,
 adjacent atomic values are separated by spaces. Adjacent text nodes merge.

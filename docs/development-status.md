@@ -232,7 +232,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-30,831 of 31,549 QT3 cases and 30,953 of 33,108 QT4 cases. Indexed and
+30,831 of 31,549 QT3 cases and 30,954 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -311,14 +311,13 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 1. Review the whitespace expectation in QT4 `analyzeString-041` for both languages.
 2. Add isolated conformance workers and per-case timeouts.
-3. Review the two QT4 namespace expectations and the processing instruction
-   ambiguity in `Constr-pi-content-9`.
+3. Review the two QT4 namespace expectations.
 4. Investigate bounded replay storage and faster comparisons between large
    computed inputs. Retain the benchmark as a regression check.
 
 ## Resume development
 
-The latest workspace run passed **491 tests with eight ignored**.
+The latest workspace run passed **492 tests with eight ignored**.
 Formatting and Clippy passed. Earlier parallel runs exposed intermittent
 recovery test failures.
 

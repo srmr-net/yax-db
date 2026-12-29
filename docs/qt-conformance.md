@@ -147,7 +147,12 @@ timed out or panicked.
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | QT3 | 31,549 | 30,831 (97.72%) | 0 | 695 | 22 | 1 |
-| QT4 | 33,108 | 30,953 (93.49%) | 0 | 2,125 | 21 | 9 |
+| QT4 | 33,108 | 30,954 (93.49%) | 0 | 2,125 | 21 | 8 |
+
+The `prod-DirectConstructor` set passes all 91 QT3 and 93 QT4 cases.
+For `Constr-pi-content-9`, the XQuery lexer recognizes the complete
+processing instruction, so the adjacent lookup and constructor raise
+`XPST0003`. See [direct XML constructors](query-engine.md#direct-xml-constructors).
 
 The QT4 `prod-Predicate` set passes all 186 in-scope XPath cases and all
 226 in-scope XQuery cases. In `predicate-530`, the positional filter now
@@ -415,7 +420,7 @@ the suite revision, language, ordered case digest and per-case outcomes.
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
 | QT3 | [21,876 passes](../tests/baselines/xpath-31.json) | [30,831 passes](../tests/baselines/xquery-31.json) |
-| QT4 | [21,873 passes](../tests/baselines/qt4-xpath-31.json) | [30,953 passes](../tests/baselines/qt4-xquery-31.json) |
+| QT4 | [21,873 passes](../tests/baselines/qt4-xpath-31.json) | [30,954 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
 root after initializing both submodules. The larger stack accommodates

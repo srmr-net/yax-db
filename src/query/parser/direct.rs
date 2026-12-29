@@ -28,11 +28,30 @@ pub(in crate::query) enum Part<E> {
     },
 }
 
-pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>]) -> bool {
+// A complete processing instruction takes precedence over '<' followed
+// by a unary lookup, even where the parser expects an operator.
+fn pi_target(body: &str) -> Option<&str> {
+    let end = body.find([' ', '\t', '\r', '\n', '?'])?;
+    let (target, tail) = body.split_at(end);
+    (ncname(target)
+        && !target.eq_ignore_ascii_case("xml")
+        && (!tail.starts_with('?') || tail.starts_with("?>")))
+    .then_some(target)
+}
+
+pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>], no_pi_end: &mut bool) -> bool {
+    if let Some(body) = rest.strip_prefix("<?") {
+        if *no_pi_end || pi_target(body).is_none() {
+            return false;
+        }
+        // A failed search rules out every later PI in this lexer pass.
+        *no_pi_end = !body.contains("?>");
+        return !*no_pi_end;
+    }
     if !rest[1..]
         .chars()
         .next()
-        .is_some_and(|c| matches!(c, '!' | '?') || ncname(c.encode_utf8(&mut [0; 4])))
+        .is_some_and(|c| c == '!' || ncname(c.encode_utf8(&mut [0; 4])))
     {
         return false;
     }
@@ -166,13 +185,10 @@ impl<'a> Reader<'a, '_> {
             return Ok(Part::Comment(text));
         }
         if self.take("<?") {
-            let name = self.name()?;
-            if !ncname(name) || name.eq_ignore_ascii_case("xml") {
-                return Err(self.err("invalid processing instruction target"));
-            }
-            if !self.space() && !self.rest().starts_with("?>") {
-                return Err(self.err("expected whitespace after target"));
-            }
+            let name = pi_target(self.rest())
+                .ok_or_else(|| self.err("invalid processing instruction target"))?;
+            self.pos += name.len();
+            self.space();
             return Ok(Part::Pi(name.into(), self.until("?>")?));
         }
         if !self.take("<") {

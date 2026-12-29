@@ -567,3 +567,33 @@ fn copies_keep_explicit_bindings_distinct_from_name_fixup() {
         assert_eq!(Query::xquery(source).unwrap_err().code, code, "{source}");
     }
 }
+
+#[test]
+fn processing_instruction_takes_precedence_over_comparison_and_lookup() {
+    // QT4 Constr-pi-content-9 and -10. The first ?> closes the constructor,
+    // leaving a single > in the second expression.
+    let ambiguous = "map{'a':<z>4</z>, 'b':<z>6</z>} ! (?a <?b and ?a treat as node()?>>?a)";
+    assert_eq!(Query::xquery(ambiguous).unwrap_err().code, XPST0003);
+    check(
+        "map{'a':<z>a</z>, 'b':<z>b</z>} ! (<?b treat as node()?>>?a)",
+        &["true"],
+    );
+    check(&ambiguous.replace("<?b", "< ?b"), &["false"]);
+    check(&ambiguous.replace("?>>", "? >>"), &["false"]);
+    check("map{'a':4,'b':6} ! (?a <?b)", &["true"]);
+    check(
+        "map{'a':4,'b':6} ! (?a <?('b') and ?a treat as xs:integer?>0)",
+        &["true"],
+    );
+    check("string(<?π?>), string(<?π\tcontent?>)", &["", "content"]);
+    // XPath has no direct constructors, even when the same bytes match one.
+    let expression = "map{'a':4,'b':6} ! (?a <?b and ?a treat as xs:integer?>0)";
+    assert_eq!(Query::xquery(expression).unwrap_err().code, XPST0003);
+    assert_eq!(
+        Query::xpath(expression)
+            .unwrap()
+            .evaluate_xml(&DynamicContext::default())
+            .unwrap(),
+        "true"
+    );
+}
