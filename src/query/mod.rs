@@ -572,6 +572,31 @@ struct Collection<'a> {
     items: Option<Sequence<'a>>,
 }
 
+#[derive(Clone)]
+enum TextResource {
+    Text(String),
+    Bytes(Arc<[u8]>, Option<String>),
+}
+
+impl TextResource {
+    fn decode(&self, requested: Option<&str>) -> Result<std::borrow::Cow<'_, str>, ErrorCode> {
+        match self {
+            Self::Text(text) => Ok(text.as_str().into()),
+            Self::Bytes(bytes, encoding) => {
+                crate::import::decode_text(bytes, requested.or(encoding.as_deref()))
+                    .map(Into::into)
+                    .map_err(|_| {
+                        if requested.is_some() {
+                            ErrorCode::FOUT1190
+                        } else {
+                            ErrorCode::FOUT1200
+                        }
+                    })
+            }
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 struct Resources<'a> {
     environment: std::collections::BTreeMap<String, String>,
@@ -579,7 +604,7 @@ struct Resources<'a> {
     modules: HashMap<String, FunctionItem<'a>>,
     stylesheets: HashMap<String, Stylesheet>,
     documents: HashMap<String, Node<'a>>,
-    texts: HashMap<String, String>,
+    texts: HashMap<String, TextResource>,
     document_resolver: Option<Arc<DocumentResolver>>,
     text_resolver: Option<Arc<TextResolver>>,
     parameter_resolver: Option<Arc<TextResolver>>,
@@ -686,7 +711,20 @@ impl<'a> DynamicContext<'a> {
     pub fn bind_text(&mut self, uri: impl Into<String>, text: impl Into<String>) {
         Arc::make_mut(&mut self.resources)
             .texts
-            .insert(uri.into(), text.into());
+            .insert(uri.into(), TextResource::Text(text.into()));
+    }
+    /// Bind raw resource bytes for decoding on access. An explicit unparsed-text
+    /// encoding overrides the supplied default. Otherwise use a BOM or UTF-8.
+    pub fn bind_text_bytes(
+        &mut self,
+        uri: impl Into<String>,
+        bytes: Vec<u8>,
+        encoding: Option<&str>,
+    ) {
+        Arc::make_mut(&mut self.resources).texts.insert(
+            uri.into(),
+            TextResource::Bytes(bytes.into(), encoding.map(str::to_owned)),
+        );
     }
     /// Resolve unbound text resources after URI resolution. Explicit bindings
     /// take precedence. The host must enforce its own access policy.

@@ -115,6 +115,29 @@ fn transcode<'a>(input: impl BufRead + 'a, encoding: Encoding) -> Box<dyn BufRea
     })
 }
 
+/// Decode text without interpreting XML markup or rewriting its declaration.
+/// The caller strips a single leading U+FEFF after decoding.
+pub(crate) fn decode_text(bytes: &[u8], label: Option<&str>) -> io::Result<String> {
+    let bom = match bytes {
+        [0xff, 0xfe, ..] => Some(Little),
+        [0xfe, 0xff, ..] => Some(Big),
+        _ => None,
+    };
+    let encoding = match label.map(str::to_ascii_lowercase).as_deref() {
+        None => bom.unwrap_or(Utf8),
+        Some("utf-8") => Utf8,
+        Some("utf-16") => bom.ok_or_else(|| invalid("missing UTF-16 byte order mark"))?,
+        Some("utf-16le") => Little,
+        Some("utf-16be") => Big,
+        Some("iso-8859-1") => Latin1,
+        Some("us-ascii" | "ascii") => Ascii,
+        _ => return Err(invalid("unsupported text encoding")),
+    };
+    let mut text = String::new();
+    transcode(bytes, encoding).read_to_string(&mut text)?;
+    Ok(text)
+}
+
 fn prefix(input: &mut impl BufRead, n: u64) -> Result<Vec<u8>, ImportError> {
     let mut bytes = Vec::with_capacity(n as usize);
     input.take(n).read_to_end(&mut bytes).map_err(io_error)?;

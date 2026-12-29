@@ -64,12 +64,27 @@ pub(super) fn call<'a>(
         }
     }
     let r = &ctx.resources;
+    let encoding = if name.starts_with("unparsed-text") {
+        args.first().map(|arg| strings::string(arg)).transpose()?
+    } else {
+        None
+    };
     let read_text = || -> Result<std::borrow::Cow<'_, str>> {
         if uri.contains('#') {
             return Err((FOUT1170, "text URI contains a fragment"));
         }
-        if let Some(text) = r.texts.get(&uri) {
-            return Ok(text.as_str().into());
+        let binding = r.texts.get(&uri);
+        if !matches!(binding, Some(TextResource::Bytes(..)))
+            && encoding
+                .as_ref()
+                .is_some_and(|s| !s.eq_ignore_ascii_case("utf-8"))
+        {
+            return Err((FOUT1190, "expected UTF-8"));
+        }
+        if let Some(text) = binding {
+            return text
+                .decode(encoding.as_deref())
+                .map_err(|code| (code, "cannot decode text resource"));
         }
         let resolve = r
             .text_resolver
@@ -84,6 +99,20 @@ pub(super) fn call<'a>(
             };
             (code, "cannot resolve text resource")
         })
+    };
+    let unparsed = || {
+        let text = read_text()?;
+        if text.contains(crate::import::invalid_xml_char) {
+            return Err((
+                if encoding.is_some() {
+                    FOUT1190
+                } else {
+                    FOUT1200
+                },
+                "invalid XML character in text resource",
+            ));
+        }
+        Ok(text)
     };
     let doc = |u: &str| {
         if let Some(node) = r.documents.get(u).cloned() {
@@ -144,12 +173,7 @@ pub(super) fn call<'a>(
                 .collect();
         }
         "unparsed-text-available" => {
-            return scalar(Atomic::Boolean(
-                !input.is_empty()
-                    && read_text().is_ok()
-                    && (args.is_empty()
-                        || strings::string(&args[0])?.eq_ignore_ascii_case("utf-8")),
-            ));
+            return scalar(Atomic::Boolean(!input.is_empty() && unparsed().is_ok()));
         }
         _ if input.is_empty() => return Ok(vec![]),
         "doc" => return Ok(vec![doc(&uri)?]),
@@ -157,14 +181,13 @@ pub(super) fn call<'a>(
     }
     let text = if matches!(name, "parse-json" | "json-to-xml") {
         std::borrow::Cow::Borrowed(uri.as_str())
+    } else if name.starts_with("unparsed-text") {
+        unparsed()?
     } else {
         read_text()?
     };
     let s = text.strip_prefix('\u{feff}').unwrap_or(&text);
     if name.starts_with("unparsed-text") {
-        if !args.is_empty() && !strings::string(&args[0])?.eq_ignore_ascii_case("utf-8") {
-            return Err((FOUT1190, "expected UTF-8"));
-        }
         if name == "unparsed-text-lines" {
             return Ok(s
                 .replace("\r\n", "\n")

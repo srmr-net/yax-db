@@ -789,7 +789,7 @@ fn query_params(query: &Query, ctx: &DynamicContext<'_>, legacy: bool) -> Result
             d.document()
         } else {
             let text = if let Some(text) = resources.texts.get(&uri) {
-                text.clone()
+                text.decode(None).map_err(|_| missing)?.into_owned()
             } else {
                 resources
                     .parameter_resolver

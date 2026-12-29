@@ -1109,3 +1109,41 @@ fn document_resolution_is_opt_in_and_stable_within_an_evaluation() {
     // check_in evaluates once per language, with fresh success and failure caches.
     assert_eq!(calls.load(Ordering::Relaxed), 4);
 }
+
+#[test]
+fn text_bytes_are_decoded_per_request_in_both_languages() {
+    let mut ctx = DynamicContext::default();
+    ctx.bind_text_bytes("urn:latin", vec![0xe9], Some("iso-8859-1"));
+    ctx.bind_text_bytes("urn:bad", vec![0xff, 0xfe, 0x00, 0xd8], None);
+    ctx.bind_text_bytes("urn:nul", vec![0], None);
+    ctx.bind_text_bytes(
+        "urn:wide",
+        "\u{feff}🍐\r\nok"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect(),
+        None,
+    );
+    check_in(
+        "unparsed-text('urn:latin'), unparsed-text-lines('urn:wide'),
+         unparsed-text-available('urn:latin','utf-8'), unparsed-text-available('urn:bad'),
+         unparsed-text-available('urn:nul'), unparsed-text('urn:latin','ISO-8859-1')",
+        &ctx,
+        &["é", "🍐", "ok", "false", "false", "false", "é"],
+    );
+    for (source, expected) in [
+        ("unparsed-text('urn:bad')", FOUT1200),
+        ("unparsed-text-lines('urn:bad','utf-16')", FOUT1190),
+        ("unparsed-text('urn:latin','unknown')", FOUT1190),
+        ("unparsed-text('urn:nul')", FOUT1200),
+    ] {
+        assert_eq!(
+            Query::xpath(source)
+                .unwrap()
+                .evaluate(&ctx)
+                .unwrap_err()
+                .code,
+            expected
+        );
+    }
+}

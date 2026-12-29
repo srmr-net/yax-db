@@ -184,7 +184,10 @@ impl Set<'_> {
                 (env, self.dir)
             };
             if let Some(entry) = env.child("static-base-uri") {
-                base = Some(entry.get("uri")).filter(|u| *u != "UNDEFINED");
+                base = match entry.get("uri") {
+                    "#UNDEFINED" | "UNDEFINED" => None,
+                    uri => Some(uri),
+                };
             }
             let resolve = |uri: &str| -> String {
                 use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
@@ -269,16 +272,12 @@ impl Set<'_> {
                     "context-item" => context_select = Some(entry.get("select")),
                     "static-base-uri" => (),
                     "param" => params.push(entry),
-                    "resource"
-                        if matches!(
-                            entry.get("encoding").to_ascii_lowercase().as_str(),
-                            "" | "utf-8"
-                        ) =>
-                    {
-                        let text = read(dir, entry.get("file"), self.root)?;
-                        ctx.bind_text(
-                            resolve(entry.attr("uri").unwrap_or(entry.get("file"))),
-                            text,
+                    "resource" => {
+                        let file = entry.get("file");
+                        ctx.bind_text_bytes(
+                            resolve(entry.attr("uri").unwrap_or(file)),
+                            read_bytes(dir, file, self.root)?,
+                            entry.attr("encoding").filter(|label| !label.is_empty()),
                         );
                     }
                     "collection" => {
@@ -680,6 +679,25 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn unused_malformed_resources_do_not_block_text_queries() {
+        let dir = std::env::temp_dir().join(format!("yax-qt-text-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        fs::write(root.join("bad.txt"), [0xff]).unwrap();
+        fs::write(root.join("latin.txt"), [0xe9]).unwrap();
+        outcome_in(
+            &root,
+            r#"<environment>
+                <resource file="bad.txt" uri="urn:bad" encoding="utf-8"/>
+                <resource file="latin.txt" uri="urn:latin" encoding="iso-8859-1"/>
+            </environment>
+            <test>unparsed-text('urn:latin')</test>
+            <result><assert-string-value>é</assert-string-value></result>"#,
+        )
+        .unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn json_resources_decode_paths_once_and_report_bad_utf8() {
         let dir = std::env::temp_dir().join(format!("yax-qt-json-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -722,6 +740,16 @@ mod tests {
     #[test]
     fn inline_query_base_includes_the_catalog_filename() {
         outcome("<test>static-base-uri()</test><result><assert-string-value>https://suite.invalid/test-set.xml</assert-string-value></result>").unwrap();
+    }
+    #[test]
+    fn undefined_static_base_uri_clears_the_catalog_default() {
+        for uri in ["#UNDEFINED", "UNDEFINED"] {
+            outcome(&format!(
+                r#"<environment><static-base-uri uri="{uri}"/></environment>
+                <test>static-base-uri()</test><result><assert-empty/></result>"#
+            ))
+            .unwrap();
+        }
     }
     #[test]
     fn decimal_formats_use_catalog_and_query_namespaces_independently() {

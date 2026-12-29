@@ -1,5 +1,6 @@
 mod encoding;
 use crate::{BuildError, Document, DocumentBuilder, Name};
+pub(crate) use encoding::decode_text;
 pub use encoding::decode_xml;
 use quick_xml::{
     NsReader, XmlVersion,
