@@ -164,6 +164,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Add [variables and parameters](docs/xslt-design.md#variables-and-parameters), including template arguments, tunnel parameters and atomic static values.
 - [ ] Extend static bindings to non-atomic values, `use-when` and shadow attributes.
 - [x] Compile [`xsl:output`](docs/xslt-design.md#principal-output), character maps and named definitions. Deliver principal sequences, strings and encoded bytes.
+- [x] Implement [control flow and iteration](docs/xslt-design.md#control-flow-and-iteration) with `xsl:if`, `xsl:choose` and `xsl:for-each`.
 - [ ] Add grouping, sorting, keys and secondary result documents.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`. Add streaming and measure peak memory on large inputs.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.

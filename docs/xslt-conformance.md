@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **1,872 passed (13.89%)**. Indexed and scan-only runs produced identical
+in scope, **3,378 passed (25.06%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 1,872 | 1,603 result assertions and expected errors during compilation (117), transformation (138) and serialization (14) |
-| FAIL | 321 | 266 unexpected compiler errors, 13 unexpected dynamic errors and 42 result mismatches |
-| UNSUPPORTED | 5,249 | Missing language features or unsupported catalog setup |
-| SKIP | 6,039 | Dependency or resource gates |
+| PASS | 3,378 | 2,832 result assertions and expected errors during compilation (131), transformation (401) and serialization (14) |
+| FAIL | 376 | 296 unexpected compiler errors, 17 unexpected dynamic errors and 63 result mismatches |
+| UNSUPPORTED | 3,686 | Missing language features or unsupported catalog setup |
+| SKIP | 6,041 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1` and `serialization`. It loads file or inline XML, resolves
@@ -36,12 +36,15 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Principal output support](xslt-design.md#principal-output) added 378 passes,
-retained every previous pass and exposed 52 failures in previously gated
-cases. One previous failure now passes. The `output` set has 172 passes,
-47 unsupported cases, six skips and seven out of scope. The `character-map` set
-has 13 passes and 16 unsupported cases. The largest unsupported
-groups are `xsl:choose` (1,053), `xsl:for-each` (658) and catalog packages (326).
+[Control flow and iteration](xslt-design.md#control-flow-and-iteration)
+added 1,506 passes and exposed 55 failures in previously unsupported cases.
+All 1,872 previous passes remain green. The new failures include 26
+`XPST0017` errors, 21 assertion mismatches, four `XTSE0340` errors and four
+`FOUT1190` errors. The `choose` set has 50 passes and five cases blocked by
+`xsl:strip-space` or `xsl:element`.
+
+The largest unsupported groups are catalog packages (326), `xsl:copy-of`
+(235), `xsl:strip-space` (204) and `xsl:element` (204).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

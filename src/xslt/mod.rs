@@ -79,6 +79,8 @@ enum Instruction {
     Value(Query, Vec<Segment>),
     Bind(Box<Binding>),
     Sequence(Query),
+    Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
+    ForEach(Query, Vec<Instruction>),
     Apply(Option<Query>, Option<Mode>, Vec<Binding>), // None retains the current mode
     Call(QName, Vec<Binding>),
     Literal(Tag, Vec<(Tag, Vec<Segment>)>, Vec<Instruction>),

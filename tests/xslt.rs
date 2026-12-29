@@ -623,3 +623,111 @@ fn adaptive_character_maps_apply_inside_nested_strings_once() {
         <x:template match="/"><x:sequence select="map{'a':['a&amp;&quot;']}"/></x:template>"#;
     assert_eq!(serialized(body).unwrap(), r#"map{"a&":["a&&"""]}"#);
 }
+
+#[test]
+fn conditional_branches_are_lazy_and_lexically_scoped() {
+    check(
+        r#"<x:template match="/">
+        <x:variable name="v" select="'outer'"/>
+        <x:if test="()"><x:sequence select="error()"/></x:if>
+        <x:choose>
+            <x:when test="0"><x:sequence select="error()"/></x:when>
+            <x:when test="r"><x:variable name="v" select="'inner'"/><a v="{$v}"/></x:when>
+            <x:when test="error()"><bad/></x:when>
+            <x:otherwise><bad/></x:otherwise>
+        </x:choose>
+        <x:choose><x:when test="false()"><bad/></x:when></x:choose>
+        <b v="{$v}"/>
+    </x:template>"#,
+        "<r/>",
+        r#"<a v="inner"/><b v="outer"/>"#,
+    );
+}
+
+#[test]
+fn iteration_restores_nested_focus_and_bindings() {
+    check(
+        r#"<x:template match="/">
+        <x:variable name="v" select="'outer'"/>
+        <x:for-each select="r/a">
+            <x:variable name="v" select="concat($v, position())"/>
+            <x:for-each select="(3,1)">
+                <x:choose><x:when test="position() = last()"><last v="{$v}"/></x:when>
+                    <x:otherwise><n v="{.}" p="{position()}" size="{last()}"/></x:otherwise>
+                </x:choose>
+            </x:for-each>
+            <a id="{@id}" p="{position()}"/>
+        </x:for-each>
+        <x:for-each select="()"><x:sequence select="error()"/></x:for-each>
+        <end v="{$v}" root="{name(*)}"/>
+    </x:template>"#,
+        r#"<r><a id="x"/><a id="y"/></r>"#,
+        r#"<n v="3" p="1" size="2"/><last v="outer1"/><a id="x" p="1"/><n v="3" p="1" size="2"/><last v="outer2"/><a id="y" p="2"/><end v="outer" root="r"/>"#,
+    );
+}
+
+#[test]
+fn iteration_preserves_non_node_items_and_template_focus() {
+    assert_eq!(
+        serialized(
+            r#"<x:output method="adaptive" item-separator="|"/>
+        <x:template match="/"><x:for-each select="(map{'a':1},[2],3)">
+            <x:call-template name="item"/>
+        </x:for-each></x:template>
+        <x:template name="item"><x:sequence select="(position(), ., last())"/></x:template>"#
+        )
+        .unwrap(),
+        r#"1|map{"a":1}|3|2|[2]|3|3|3|3"#
+    );
+}
+
+#[test]
+fn control_flow_reports_static_and_dynamic_errors() {
+    for body in [
+        "<x:choose/>",
+        "<x:when test='1'/>",
+        "<x:otherwise/>",
+        "<x:if/>",
+        "<x:for-each/>",
+        "<x:choose><x:when/></x:choose>",
+        "<x:choose><x:otherwise/><x:when test='1'/></x:choose>",
+        "<x:choose><x:when test='1'/><x:otherwise/><x:otherwise/></x:choose>",
+        "<x:choose><x:when test='1'/>text</x:choose>",
+    ] {
+        let xml = sheet(&format!("<x:template match='/'>{body}</x:template>"));
+        assert_eq!(
+            Compiler::compile(&xml).unwrap_err().code,
+            "XTSE0010",
+            "{body}"
+        );
+    }
+    for body in [
+        "<x:if test='false()'><x:sequence select='$missing'/></x:if>",
+        "<x:for-each select='1'><x:variable name='v' select='.'/></x:for-each><x:sequence select='$v'/>",
+        "<x:choose><x:when test='1'><x:variable name='v'/></x:when><x:otherwise><x:sequence select='$v'/></x:otherwise></x:choose>",
+    ] {
+        let xml = sheet(&format!("<x:template match='/'>{body}</x:template>"));
+        assert_eq!(Compiler::compile(&xml).unwrap_err().code, "XPST0008");
+    }
+    assert_eq!(
+        serialized("<x:template match='/'><x:if test='(1,2)'/></x:template>")
+            .unwrap_err()
+            .code,
+        "FORG0006"
+    );
+    assert_eq!(serialized("<x:template match='/'><x:for-each select='1'><x:apply-templates/></x:for-each></x:template>").unwrap_err().code, "XTTE0510");
+}
+
+#[test]
+fn choice_preserves_branch_whitespace_and_inherits_collation() {
+    let body = r#"<x:template match="/"><x:choose xml:space="preserve"
+        default-collation="urn:missing http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive">
+        <x:when test="'A' = 'a'"> yes </x:when>
+        <x:otherwise>no</x:otherwise>
+    </x:choose></x:template>"#;
+    check(body, "<r/>", " yes ");
+    let bad = sheet(
+        r#"<x:template match="/"><x:if test="true()" default-collation="urn:missing"/></x:template>"#,
+    );
+    assert_eq!(Compiler::compile(&bad).unwrap_err().code, "XTSE0125");
+}

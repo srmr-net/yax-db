@@ -78,7 +78,7 @@ impl<'a> Element<'a> {
     fn option(self, key: &str) -> Option<&'a str> {
         self.inherited(key).map(|(_, v)| v)
     }
-    fn context(self) -> StaticContext {
+    fn context(self) -> Result<StaticContext> {
         let mut sc = StaticContext::default();
         let mut seen = std::collections::HashSet::new();
         for (p, u) in self.doc.namespace_scope(self.pre) {
@@ -87,10 +87,17 @@ impl<'a> Element<'a> {
             }
         }
         sc.namespace("", self.option("xpath-default-namespace").unwrap_or(""));
-        sc
+        if let Some(list) = self.option("default-collation")
+            && !list
+                .split_ascii_whitespace()
+                .any(|uri| sc.set_default_collation(uri).is_ok())
+        {
+            return Err(error("XTSE0125", "no supported default collation"));
+        }
+        Ok(sc)
     }
     fn qname(self, s: &str) -> Result<QName> {
-        self.context()
+        self.context()?
             .variable_name(s)
             .map_err(|_| error("XTSE0280", s))
     }
@@ -120,6 +127,7 @@ impl<'a> Element<'a> {
                 && !matches!(
                     n.local,
                     "version"
+                        | "default-collation"
                         | "xpath-default-namespace"
                         | "default-mode"
                         | "expand-text"
@@ -188,7 +196,7 @@ impl<'a> Element<'a> {
             ));
         }
         let name = self.qname(self.require("name")?)?;
-        let sc = self.context();
+        let sc = self.context()?;
         let ty = self
             .attr("as")
             .map(|s| BindingType::compile(&sc, s).map_err(|e| query_error(e, Some(s))))
@@ -241,11 +249,52 @@ impl<'a> Element<'a> {
     }
     fn text(self, text: &str) -> Result<Instruction> {
         match self.option("expand-text").unwrap_or("no").trim() {
-            "yes" | "true" | "1" => Ok(Instruction::Text(avt(&self.context(), text)?)),
+            "yes" | "true" | "1" => Ok(Instruction::Text(avt(&self.context()?, text)?)),
             "no" | "false" | "0" => Ok(Instruction::Text(vec![Segment::Text(text.to_owned())])),
             _ => Err(error("XTSE0020", "invalid expand-text")),
         }
     }
+    fn choose(self, depth: usize) -> Result<Instruction> {
+        self.check(&[])?;
+        let mut branches = Vec::new();
+        let mut fallback = None;
+        for pre in self.content() {
+            let child = Self { pre, ..self };
+            // xsl:choose has element-only content even under xml:space="preserve".
+            if self
+                .doc
+                .value(pre)
+                .is_some_and(|text| text.trim_matches([' ', '\t', '\r', '\n']).is_empty())
+            {
+                continue;
+            }
+            let kind = self.doc.name(pre).filter(|n| n.uri == XSL).map(|n| n.local);
+            match kind {
+                Some("when") if fallback.is_none() => {
+                    child.check(&["test"])?;
+                    branches.push((
+                        xpath(&child.context()?, child.require("test")?)?,
+                        child.body(depth + 1)?,
+                    ));
+                }
+                Some("otherwise") if !branches.is_empty() && fallback.is_none() => {
+                    child.check(&[])?;
+                    fallback = Some(child.body(depth + 1)?);
+                }
+                _ => {
+                    return Err(error(
+                        "XTSE0010",
+                        "expected xsl:when followed by optional xsl:otherwise",
+                    ));
+                }
+            }
+        }
+        if branches.is_empty() {
+            return Err(error("XTSE0010", "xsl:choose requires xsl:when"));
+        }
+        Ok(Instruction::Choose(branches, fallback.unwrap_or_default()))
+    }
+
     fn body(self, depth: usize) -> Result<Vec<Instruction>> {
         if depth > 128 {
             return Err(unsupported("stylesheet nesting limit"));
@@ -258,7 +307,7 @@ impl<'a> Element<'a> {
                 out.push(self.text(self.doc.value(pre).unwrap())?);
                 continue;
             };
-            let sc = e.context();
+            let sc = e.context()?;
             out.push(if n.uri != XSL {
                 let mut attrs = vec![];
                 for (a, v) in e.attrs() {
@@ -269,6 +318,7 @@ impl<'a> Element<'a> {
                     } else if !matches!(
                         a.local,
                         "xpath-default-namespace"
+                            | "default-collation"
                             | "default-mode"
                             | "expand-text"
                             | "exclude-result-prefixes"
@@ -293,6 +343,19 @@ impl<'a> Element<'a> {
                             }
                         }
                         Instruction::Bind(Box::new(b))
+                    }
+                    "choose" => e.choose(depth)?,
+                    "when" | "otherwise" => {
+                        return Err(error("XTSE0010", "branch outside xsl:choose"));
+                    }
+                    "if" => {
+                        e.check(&["test"])?;
+                        let test = xpath(&sc, e.require("test")?)?;
+                        Instruction::Choose(vec![(test, e.body(depth + 1)?)], vec![])
+                    }
+                    "for-each" => {
+                        e.check(&["select"])?;
+                        Instruction::ForEach(xpath(&sc, e.require("select")?)?, e.body(depth + 1)?)
                     }
                     "sequence" => {
                         e.check(&["select"])?;
@@ -473,7 +536,7 @@ impl Compiler {
                     if modes.is_empty() {
                         return Err(error("XTSE0550", "empty mode"));
                     }
-                    let sc = e.context();
+                    let sc = e.context()?;
                     for part in patterns::split(source, '|')? {
                         let (pattern, p) = Pattern::compile(
                             &sc,

@@ -93,13 +93,12 @@ impl<'s, 'a> Globals<'s, 'a> {
 }
 impl<'a> Focus<'a> {
     fn evaluate(&self, q: &Query, globals: &Globals<'_, 'a>) -> Result<Sequence<'a>> {
-        let ctx = if let Some(n) = &self.node {
-            focus(n, self.pos, self.size, globals.scan)
-        } else {
-            let mut ctx = DynamicContext::default();
-            ctx.use_indexes(!globals.scan);
-            ctx
-        };
+        let mut ctx = DynamicContext::default();
+        ctx.use_indexes(!globals.scan);
+        if let Some(item) = &self.item {
+            ctx.set_focus(item.clone(), self.pos, self.size)
+                .expect("valid selected position");
+        }
         globals.evaluate(q, ctx, Some(&self.locals))
     }
 }
@@ -107,7 +106,7 @@ impl<'a> Focus<'a> {
 struct Focus<'a> {
     locals: Arc<Values<'a>>,
     passed: Passed<'a>,
-    node: Option<Node<'a>>,
+    item: Option<Item<'a>>,
     pos: usize,
     size: usize,
     mode: Mode,
@@ -115,6 +114,7 @@ struct Focus<'a> {
 }
 enum Frame<'s, 'a> {
     Dispatch(Focus<'a>),
+    Iterate(&'s [Instruction], Focus<'a>, std::vec::IntoIter<Item<'a>>),
     Body(&'s [Instruction], Focus<'a>),
     End,
 }
@@ -155,7 +155,7 @@ fn apply<'a>(
         stack.push(Frame::Dispatch(Focus {
             locals: Default::default(),
             passed: passed.clone(),
-            node: Some(node),
+            item: Some(Item::Node(node)),
             pos: i + 1,
             size,
             mode: mode.clone(),
@@ -224,7 +224,7 @@ impl Executable {
         let mut initial = Focus {
             locals: Default::default(),
             passed: Default::default(),
-            node: source,
+            item: source.map(Item::Node),
             pos: 1,
             size: 1,
             mode,
@@ -232,7 +232,7 @@ impl Executable {
         };
         let mut global_focus = initial.clone();
         if let Some(context) = params.global_context {
-            global_focus.node = Some(context);
+            global_focus.item = Some(Item::Node(context));
         }
         let globals = Globals::new(self, global_focus, params.global, options.scan)?;
         initial.passed = Passed {
@@ -246,7 +246,7 @@ impl Executable {
                 .ok_or_else(|| error("XTDE0040", name.local))?;
             Frame::Body(&self.bodies[*id], initial)
         } else {
-            if initial.node.is_none() {
+            if initial.item.is_none() {
                 return Err(error("XTDE0044", "missing initial match selection"));
             }
             Frame::Dispatch(initial)
@@ -338,11 +338,25 @@ impl Executable {
         while let Some(frame) = stack.pop() {
             match frame {
                 Frame::End => output.end()?,
+                Frame::Iterate(body, outer, mut items) => {
+                    // Keep one continuation per loop, sharing the enclosing lexical scope.
+                    if let Some(item) = items.next() {
+                        let mut current = outer.clone();
+                        current.item = Some(item);
+                        current.pos = current.size - items.len();
+                        if items.len() != 0 {
+                            stack.push(Frame::Iterate(body, outer, items));
+                        }
+                        stack.push(Frame::Body(body, current));
+                    }
+                }
                 Frame::Dispatch(f) => {
                     if f.depth > 4096 {
                         return Err(unsupported("template depth limit"));
                     }
-                    let node = f.node.as_ref().expect("dispatch requires a selected node");
+                    let Some(Item::Node(node)) = &f.item else {
+                        unreachable!("dispatch requires a selected node")
+                    };
                     let rules = self.modes.get(&f.mode).unwrap_or(&self.all_modes);
                     if let Some(id) = rules.select(node, globals)? {
                         stack.push(Frame::Body(&self.bodies[id], f));
@@ -398,6 +412,24 @@ impl Executable {
                     }
                     match ins {
                         Instruction::Bind(_) => unreachable!(),
+                        Instruction::Choose(branches, fallback) => {
+                            let mut selected = fallback;
+                            for (test, branch) in branches {
+                                let values = f.evaluate(test, globals)?;
+                                if crate::query::effective_boolean(&values).ok_or_else(|| {
+                                    error("FORG0006", "invalid effective boolean value for test")
+                                })? {
+                                    selected = branch;
+                                    break;
+                                }
+                            }
+                            stack.push(Frame::Body(selected, f));
+                        }
+                        Instruction::ForEach(select, body) => {
+                            let values = f.evaluate(select, globals)?;
+                            f.size = values.len();
+                            stack.push(Frame::Iterate(body, f, values.into_iter()));
+                        }
                         Instruction::Sequence(q) => output.sequence(f.evaluate(q, globals)?)?,
                         Instruction::Text(parts) => output.text(&expand(parts, &f, globals)?)?,
                         Instruction::Value(q, sep) => output.text(&string(
@@ -415,11 +447,10 @@ impl Executable {
                         }
                         Instruction::Apply(q, mode, args) => {
                             let nodes = match q {
-                                None => select_children(
-                                    f.node
-                                        .as_ref()
-                                        .ok_or_else(|| error("XTTE0510", "no context node"))?,
-                                ),
+                                None => match &f.item {
+                                    Some(Item::Node(n)) => select_children(n),
+                                    _ => return Err(error("XTTE0510", "no context node")),
+                                },
                                 Some(q) => f
                                     .evaluate(q, globals)?
                                     .into_iter()

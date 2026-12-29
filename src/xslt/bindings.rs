@@ -103,6 +103,17 @@ impl Scope {
             match ins {
                 Instruction::Text(parts) => self.segments(parts),
                 Instruction::Sequence(q) => self.query(q),
+                Instruction::Choose(branches, fallback) => {
+                    for (test, body) in branches {
+                        self.query(test);
+                        self.body(body, exe)?;
+                    }
+                    self.body(fallback, exe)?;
+                }
+                Instruction::ForEach(select, body) => {
+                    self.query(select);
+                    self.body(body, exe)?;
+                }
                 Instruction::Value(q, sep) => {
                     self.query(q);
                     self.segments(sep);

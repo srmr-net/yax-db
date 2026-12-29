@@ -57,8 +57,24 @@ deep-skip and fail. Dispatch uses decimal priorities and declaration order.
 
 Imports, full pattern grammar, namespace copying
 and `fn:transform()` integration remain pending.
-The current executor selects nodes only and limits template depth to 4,096.
+Template dispatch requires nodes and limits template depth to 4,096.
 Stylesheet sequence constructors are limited to 128 levels of nesting.
+
+## Control flow and iteration
+
+`xsl:if` and `xsl:choose` use XPath effective boolean values. The compiler
+checks every branch for undeclared variables and invalid template calls.
+Execution stops at the first true `xsl:when` and evaluates only its body.
+An optional final `xsl:otherwise` supplies the fallback. Each branch has a
+local scope. XPath expressions inherit the first supported URI in the nearest
+`default-collation` list.
+
+`xsl:for-each` evaluates its selection once and processes items in sequence
+order, including atomic values, nodes, maps, arrays and functions. Each
+iteration starts with the enclosing bindings and sets its own context item,
+`position()` and `last()`. Nested loops restore the outer focus on exit.
+The executor materializes the selected sequence and keeps one continuation
+per active loop. Sorting, grouping and streaming remain pending.
 
 ## Variables and parameters
 
