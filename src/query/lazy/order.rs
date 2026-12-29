@@ -1,6 +1,7 @@
 //! Stable ordering of materialized FLWOR tuples.
 use super::flwor::Row;
-use super::*;
+use super::{Atomic, Error, Query, functions, operators};
+use crate::query::{Variables, parser};
 use parser::OrderKey;
 use std::cmp::Ordering;
 impl Query {

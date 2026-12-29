@@ -1,6 +1,8 @@
 //! Static calls and named references share the same callback conversions
 //! and error locations. Iteration does not install a new XPath focus.
-use super::*;
+use super::{Atomic, Collation, DynamicContext, Fault, Item, Sequence, TYPE, call, collections, data, integer, picture, signatures, single, strings};
+use crate::query::{Arc, Bindings, DecimalFormats, Error, ErrorValue, FN, FunctionItem, types};
+use crate::query::ErrorCode::{FOER0000, XPTY0117};
 use std::result::Result as StdResult;
 
 pub(in crate::query) fn invoke<'a>(

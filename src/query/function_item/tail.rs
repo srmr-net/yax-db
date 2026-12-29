@@ -1,6 +1,8 @@
 //! Replace a named call's frame when its only remaining work is to return
 //! the callee's stream. Keep result conversion outside the iteration.
-use super::*;
+use super::{Arc, DynamicContext, Error, Item, Locals, Query, SequenceType, Stored, Stream, convert_argument, parser, types, unrestricted};
+use crate::query::{Expr, Kind, effective_boolean};
+use crate::query::ErrorCode::{FORG0006, Unsupported};
 
 // Bound nonproductive recursion even when a sequence prefix is empty.
 const MAX_STEPS: usize = 1_000_000;

@@ -1,4 +1,6 @@
-use super::*;
+use super::{Arc, Atomic, DynamicContext, Error, Expr, Item, Locals, Query, Stored, Stream, binding, functions, operators};
+use crate::query::{ErrorPhase, parser, schema};
+use crate::query::ErrorCode::{Unsupported, XPTY0004};
 use parser::{
     Test,
     control::{Control, ERROR_FIELDS, error_name},

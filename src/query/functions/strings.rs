@@ -1,4 +1,6 @@
-use super::*;
+use super::{Atomic, Collation, DynamicContext, Item, Result, Sequence, TYPE, atomize, bounds, collections, integer, resolve_collation, single};
+use crate::query::collation;
+use crate::query::ErrorCode::FOCH0001;
 
 pub(super) fn string(items: &[Item<'_>]) -> Result<String> {
     match single(items)?.map(Atomic::into_primitive) {

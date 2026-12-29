@@ -1,5 +1,6 @@
 //! Existential comparisons stop on the first matching pair.
-use super::*;
+use super::{Atomic, BigInt, Error, Item, Query, StepResult, Stream, operators};
+use crate::query::schema;
 
 impl Stream<'_> {
     pub(super) fn interval(&self) -> Option<(BigInt, BigInt)> {

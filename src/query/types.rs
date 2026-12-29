@@ -1,5 +1,7 @@
 //! Type tests inspect declared types. Function conversion may wrap callable values.
-use super::*;
+use super::{Arc, Bindings, ErrorCode, axes, functions, lazy, operators, parser, xdm};
+use super::ErrorCode::{FOTY0013, XPDY0050, XPTY0004, XPTY0117};
+use crate::query::{Atomic, Item, Sequence};
 use parser::Test;
 
 #[derive(Debug, Clone)]
@@ -96,7 +98,7 @@ impl Occurrence {
 }
 
 fn node_subtype(actual: &Test, expected: &Test, registry: &crate::schema::SchemaRegistry) -> bool {
-    use Test::*;
+    use Test::{Any, Attribute, Document, Element, Pi};
     match (actual, expected) {
         (_, Any) | (Pi(_), Pi(None)) | (Document(_), Document(None)) => true,
         (Document(Some(a)), Document(Some(b))) => node_subtype(a, b, registry),
@@ -131,7 +133,7 @@ impl ItemType {
         }
     }
     pub(super) fn subtype_of(&self, target: &Self) -> bool {
-        use ItemType::*;
+        use ItemType::{Any, Array, ArrayOf, Atomic, Function, Map, MapOf, Node, Schema, Typed};
         match (self, target) {
             (_, Any) | (Map, Map) | (Array, Array) | (MapOf(..), Map) | (ArrayOf(_), Array) => true,
             (Function(a), Function(b)) => a.subset(*b),

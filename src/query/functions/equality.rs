@@ -1,6 +1,8 @@
 //! Equality for XDM sequences and trees.
-use super::*;
-use crate::{NodeKind, ValueKind};
+use super::{Atomic, Collation, Item, Result, Sequence, atomize, double, operators};
+use crate::query::{ErrorCode::{FOTY0015, XPTY0004}, HashMap, Node, integer};
+use crate::{Document, NodeKind, ValueKind};
+use rust_decimal::Decimal;
 use std::collections::HashSet;
 
 pub(in crate::query) fn equal(

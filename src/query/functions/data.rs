@@ -1,5 +1,7 @@
 //! Host-bound resources, JSON conversion and sequence serialization.
-use super::*;
+use super::{Atomic, DynamicContext, Item, Result, Sequence, TYPE, collections, library, resolve_uri, strings};
+use crate::query::{FunctionItem, Node, Resources, TextResource};
+use crate::query::ErrorCode::{FODC0002, FODC0004, FODC0005, FONS0005, FOQM0001, FOQM0002, FOUT1170, FOUT1190, FOUT1200, FOXT0002, FOXT0003, Unsupported};
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 pub(super) mod json;
 mod serialize;

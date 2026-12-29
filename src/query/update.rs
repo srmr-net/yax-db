@@ -1,5 +1,7 @@
 //! XQuery Update planning, private candidate construction and explicit atomic publication.
-use super::{parser::control::Control, *};
+use super::{Arc, CopyNamespaces, Document, DynamicContext, Error, ErrorCode, Expr, Kind, Query, construct, default_schemas, functions, parser, parser::control::Control};
+use super::ErrorCode::{FOUP0001, FOUP0002, Unsupported, XPTY0004, XQDY0026, XQDY0072, XQTY0105, XUDY0009, XUDY0015, XUDY0016, XUDY0017, XUDY0027, XUDY0029, XUDY0030, XUDY0031, XUST0001, XUST0002, XUST0028, XUTY0004, XUTY0005, XUTY0006, XUTY0007, XUTY0008, XUTY0010, XUTY0011, XUTY0012, XUTY0022};
+use crate::query::{Item, Node, QName, Sequence};
 use crate::{Name, NodeKind, NodeRef, SnapshotMetadata, ValueKind};
 use NodeKind::{Document as Root, Element, Value};
 use ValueKind::{Attribute, Namespace, ProcessingInstruction};
@@ -110,7 +112,7 @@ pub enum UpdateExpr<'a> {
 impl<'a> UpdateExpr<'a> {
     /// Strict updating mode permits vacuous expressions alongside updates.
     pub fn expression_class(&self) -> Result<ExpressionClass> {
-        use ExpressionClass::*;
+        use ExpressionClass::{Simple, Updating, Vacuous};
         match self {
             Self::Value(q) => Ok(q.expression_class()),
             Self::Apply(q, _) if q.expression_class() == Updating => {
@@ -742,7 +744,7 @@ fn check_positions(
     source: &str,
     pending: &mut std::collections::BTreeSet<usize>,
 ) -> std::result::Result<ExpressionClass, Error> {
-    use ExpressionClass::*;
+    use ExpressionClass::{Simple, Updating, Vacuous};
     let mut class = Vacuous;
     let mut add = |part: &Expr| -> std::result::Result<(), Error> {
         let next = check_positions(part, source, pending)?;
@@ -914,7 +916,7 @@ impl Query {
         op: &Primitive,
         ctx: &DynamicContext<'a>,
     ) -> std::result::Result<(), Error> {
-        use Primitive::*;
+        use Primitive::{Delete, Insert, Rename, Replace};
         let (target, code) = match op {
             Delete(e) => (e, XUTY0007),
             Rename(e, _) => (e, XUTY0012),

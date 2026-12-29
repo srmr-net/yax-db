@@ -1,5 +1,6 @@
 //! Snapshot-local annotation table. No registry handles or executable schema input.
-use super::*;
+use super::{Arc, HashMap, Input, Node32, ValueKind, Write, invalid, put_count, put_string};
+use crate::storage::snapshot::io;
 use crate::{
     NodeKind,
     query::{Atomic, schema_value},

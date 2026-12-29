@@ -1,5 +1,9 @@
 //! Write the XPath XML representation of JSON in node-table order.
-use super::*;
+use super::{Atomic, Item, Node, NodeKind, Result, Sequence, TYPE, ValueKind, collections};
+use crate::query::{FN, schema};
+use crate::query::ErrorCode::{FOJS0006, FOJS0007};
+use crate::query::operators::Fault;
+use crate::Document;
 use std::{collections::HashSet, fmt::Write};
 
 const INVALID: Fault = (FOJS0006, "invalid XML representation of JSON");

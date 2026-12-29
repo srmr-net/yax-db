@@ -333,18 +333,18 @@ impl Item<'_> {
     /// Atomize a singleton. Use atomized_values for list or nilled nodes.
     pub fn atomize(&self) -> Result<Atomic, super::ErrorCode> {
         Ok(match self {
-            Self::Function(_) => return Err(super::FOTY0013),
+            Self::Function(_) => return Err(super::ErrorCode::FOTY0013),
             Self::Atomic(a) => a.clone(),
             Self::Node(n)
                 if n.types
                     .as_ref()
                     .is_some_and(|t| t.unavailable.contains(&n.pre)) =>
             {
-                return Err(super::FOTY0012);
+                return Err(super::ErrorCode::FOTY0012);
             }
             Self::Node(n) if n.typed_values().is_some() => match n.typed_values().unwrap() {
                 [v] => v.clone(),
-                _ => return Err(super::XPTY0004),
+                _ => return Err(super::ErrorCode::XPTY0004),
             },
             Self::Node(n) => match n.kind() {
                 NodeKind::Value(

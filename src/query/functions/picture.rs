@@ -1,5 +1,7 @@
 //! XPath decimal, integer and calendar pictures.
-use super::*;
+use super::{Atomic, BigInt, Fault, Item, Result, Sequence, TYPE, exact_integer, schema, single, strings};
+use crate::query::{HashMap, decimal_format, icu, resolve_eqname};
+use crate::query::ErrorCode::{FODF1280, FODF1310, FOFD1340, FOFD1350, Unsupported};
 const OTHER: Fault = (Unsupported, "unsupported formatting picture or locale");
 const INVALID: Fault = (FODF1310, "invalid numeric picture");
 const BAD_DATE: Fault = (FOFD1340, "invalid date/time picture");

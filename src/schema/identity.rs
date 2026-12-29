@@ -1,6 +1,6 @@
 //! XML Schema identity constraints. Compile the restricted XPath grammar at
 //! schema load time and evaluate it against the completed, typed instance.
-use super::{compile::Element, validate::error, *};
+use super::{Document, HashMap, NodeKind, QName, SchemaError, Validated, ValidationError, compile::Element, name, validate::error};
 use crate::query::{Atomic, schema_compare};
 use SchemaError::Invalid;
 use std::collections::BTreeSet;

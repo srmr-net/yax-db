@@ -1,6 +1,8 @@
 //! Construct transient XDM nodes directly in the node table. Never interpret
 //! the string value of an enclosed expression as XML markup.
-use super::*;
+use super::{Arc, CopyNamespaces, Document, DynamicContext, Error, ErrorCode, Expr, HashMap, Locals, Query, STACK_GROW_SIZE, STACK_RED_ZONE, functions, parser, types};
+use super::ErrorCode::{Unsupported, XPTY0004, XQDY0025, XQDY0026, XQDY0041, XQDY0044, XQDY0064, XQDY0072, XQDY0074, XQDY0096, XQDY0101, XQDY0102, XQTY0024, XQTY0086, XQTY0105};
+use crate::query::{Atomic, Item, Node, QName, Sequence};
 mod transform;
 use crate::schema::Validated;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
@@ -653,7 +655,7 @@ impl Query {
         offset: usize,
         ctx: &DynamicContext<'a>,
     ) -> Result<Sequence<'a>, Error> {
-        use parser::Computed::*;
+        use parser::Computed::{Attribute, Comment, Document, Element, Namespace, Pi, Text};
         let fail = |code, msg| Error::new(&self.source, offset, code, msg);
         let build = |_: BuildError| fail(Unsupported, "cannot build computed node");
         let mut b = DocumentBuilder::fragment();

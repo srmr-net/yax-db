@@ -1,6 +1,8 @@
 //! XPath regular expressions use XML Schema character classes, backreferences
 //! and XPath-specific flags and replacement semantics.
-use super::*;
+use super::{Atomic, Collation, Fault, Item, Result, Sequence, TYPE, strings};
+use crate::query::{FN, Node, validation};
+use crate::query::ErrorCode::{FORX0001, FORX0002, FORX0003, FORX0004, Unsupported};
 use crate::{BuildError, DocumentBuilder, Name};
 use regexml::{AnalyzeEntry, MatchEntry, Regex};
 use std::{cell::RefCell, rc::Rc};
@@ -43,7 +45,9 @@ fn compile(source: &str, flags: &str) -> Result<Rc<Regex>> {
 }
 
 fn fault(error: regexml::Error) -> Fault {
-    use regexml::Error::*;
+    use regexml::Error::{
+        Internal, InvalidFlags, InvalidReplacementString, MatchesEmptyString, Syntax,
+    };
     match error {
         InvalidFlags(_) => (FORX0001, "invalid regular expression flags"),
         Syntax(_) => (FORX0002, "invalid regular expression"),

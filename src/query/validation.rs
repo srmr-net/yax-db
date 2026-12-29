@@ -1,5 +1,7 @@
 //! Schema imports use only sources supplied by the host.
-use super::*;
+use super::{Arc, Bindings, CopyNamespaces, Document, ErrorCode, FN, StaticContext, XS, construct, functions, operators, schema, types};
+use super::ErrorCode::{FORG0001, XPTY0004, XQDY0027, XQDY0061, XQDY0084, XQTY0030};
+use crate::query::{Atomic, Item, Node, QName};
 use crate::{
     NodeKind, ValueKind,
     schema::{SchemaRegistry, TypeId},
@@ -210,7 +212,11 @@ impl SchemaRegistry {
         }
     }
     pub(super) fn constructor_signature(self: &Arc<Self>, q: &QName) -> types::Signature {
-        use types::{ItemType, Occurrence::*, SequenceType};
+        use types::{
+            ItemType,
+            Occurrence::{Many, Optional},
+            SequenceType,
+        };
         let id = self.type_id(&q.uri, &q.local).unwrap();
         let mut members = vec![];
         let base = self.base_kind(id);

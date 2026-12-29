@@ -1,5 +1,6 @@
 //! Standard functions shared by XPath and XQuery.
-use super::*;
+use super::{BigInt, Collation, DynamicContext, effective_boolean, operators, schema};
+use crate::query::{Atomic, ErrorCode::{FOCA0002, FOER0000, FONS0005, FORG0001, FORG0002, FORG0003, FORG0004, FORG0005, FORG0006, FOTY0014, XPDY0002}, Item, QName, Sequence};
 use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 pub(super) mod collections;
 mod data;

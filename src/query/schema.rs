@@ -1,7 +1,9 @@
 //! XML Schema constructor functions. Resolve names at compile time and
 //! atomize the optional argument before casting it at evaluation time.
 pub(super) mod temporal;
-use super::*;
+use super::{BigInt, ErrorCode, HashMap, integer};
+use super::ErrorCode::{FOCA0001, FOCA0002, FONS0004, FORG0001, XPTY0004};
+use crate::query::{Atomic, SchemaValue};
 use crate::import::ncname;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
@@ -121,7 +123,7 @@ fn integer(name: &str, v: &Atomic, lo: i128, hi: i128) -> Cast<Atomic> {
 }
 
 fn numeric(name: &str, v: &Atomic) -> Cast<Atomic> {
-    use Atomic::*;
+    use Atomic::{BigInteger, Boolean, Decimal, Double, Integer, String, UntypedAtomic};
     if name == "decimal" {
         return Ok(Decimal(match v {
             Integer(n) => (*n).into(),
@@ -205,7 +207,7 @@ pub(super) fn construct(
     input: Atomic,
     ns: &HashMap<String, String>,
 ) -> Cast<Vec<Atomic>> {
-    use Atomic::*;
+    use Atomic::{BigInteger, Boolean, Decimal, Double, Integer, QName, String, UntypedAtomic};
     let lexical = input.string_value();
     let s = lexical.trim_matches(SPACE);
     let v = input.primitive();

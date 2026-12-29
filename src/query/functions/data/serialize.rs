@@ -1,5 +1,10 @@
 //! Normalize both forms of serialization parameters before choosing an output method.
-use super::*;
+use super::{Atomic, DynamicContext, Item, Node, NodeKind, Result, Sequence, TYPE, ValueKind, collections, resolve_uri};
+use crate::query::{ARRAY_NS, FN, MAP_NS, MATH_NS, Query, XS, resolve_eqname};
+use crate::query::ErrorCode::{SENR0001, SEPM0004, SEPM0009, SEPM0010, SEPM0016, SEPM0017, SEPM0018, SEPM0019, SERE0008, SERE0014, SERE0015, SERE0020, SERE0022, SERE0023, SESU0007, SESU0011, SESU0013, XQST0119};
+use crate::query::functions::nodes;
+use crate::query::operators::Fault;
+use crate::Document;
 use crate::export::Output;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;

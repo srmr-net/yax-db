@@ -1,7 +1,8 @@
-use super::{
-    lexer::{Token, lex},
-    *,
-};
+use super::lexer::{Token, lex};
+use super::{ARRAY_NS, Arc, Collation, CopyNamespaces, Error, ErrorCode, FN, HashMap, Language, MAP_NS, MATH_NS, OnceLock, STACK_GROW_SIZE, STACK_RED_ZONE, StaticContext, XS, functions, modules, resolve_eqname, schema, types, update, validation};
+use super::ErrorCode::{FOAR0002, FONS0005, XPST0001, XPST0003, XPST0008, XPST0017, XPST0051, XPST0080, XPST0081, XPTY0004, XQST0031, XQST0032, XQST0033, XQST0034, XQST0038, XQST0039, XQST0045, XQST0046, XQST0047, XQST0048, XQST0049, XQST0052, XQST0055, XQST0057, XQST0058, XQST0059, XQST0060, XQST0065, XQST0066, XQST0067, XQST0068, XQST0069, XQST0070, XQST0076, XQST0079, XQST0087, XQST0088, XQST0089, XQST0094, XQST0099, XQST0103, XQST0104, XQST0106, XQST0108, XQST0109, XQST0110, XQST0111, XQST0113, XQST0116, XQST0123, XQST0125, XQST0134, XUST0003, XUST0028, XUST0032, XUST0033, XUST0034};
+use crate::query::{Atomic, QName};
+use rust_decimal::Decimal;
 use crate::import::ncname;
 pub(super) mod control;
 pub(super) mod direct;
@@ -2776,7 +2777,10 @@ impl<'a, 'c> Parser<'a, 'c> {
             )
     }
     fn path(&mut self, start: Start) -> Result<Kind, Error> {
-        use Axis::*;
+        use Axis::{
+            Ancestor, AncestorOrSelf, Attribute, Child, Descendant, DescendantOrSelf, Following,
+            FollowingSibling, Parent, Preceding, PrecedingSibling, SelfNode,
+        };
         let mut steps = vec![];
         loop {
             let deep = self.take("//");

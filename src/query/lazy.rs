@@ -1,6 +1,8 @@
 //! Pull-based expression evaluation. A range is replayable and reversible
 //! without allocating its members. Other producers can fail between items.
-use super::*;
+use super::{Arc, BigInt, DynamicContext, Error, Expr, FunctionItem, Kind, Locals, Module, Query, STACK_GROW_SIZE, STACK_RED_ZONE, effective_boolean, functions, operators, types};
+use super::ErrorCode::{FORG0001, FORG0006, Unsupported, XPST0008, XPTY0004, XQDY0054};
+use crate::query::{Atomic, Item, Node, Sequence};
 use num_traits::{FromPrimitive, ToPrimitive};
 
 const LIMIT: usize = 1_000_000;

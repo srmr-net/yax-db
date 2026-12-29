@@ -12,7 +12,7 @@ enum Encoding {
     Latin1,
     Ascii,
 }
-use Encoding::*;
+use Encoding::{Ascii, Big, Latin1, Little, Utf8};
 
 const TRANSCODE_READ_BYTES: usize = 8192;
 const TRANSCODE_BUF_BYTES: usize = TRANSCODE_READ_BYTES + 3;

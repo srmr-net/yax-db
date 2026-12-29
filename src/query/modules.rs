@@ -1,6 +1,8 @@
 //! Link main and library modules by expanded name. Library indices keep the
 //! compiled graph acyclic even when two libraries import one another.
-use super::*;
+use super::{Arc, Error, ErrorCode, FN, HashMap, Language, Module, OnceLock, Query, StaticContext, Stored, functions, parser, update};
+use super::ErrorCode::{FORG0002, XPST0008, XPST0017, XQST0034, XQST0049, XQST0059, XQST0088};
+use crate::query::{Item, QName};
 use std::collections::HashSet;
 
 const MAX_LIBRARY_MODULES: usize = 256;

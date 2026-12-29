@@ -1,5 +1,6 @@
-use super::*;
-use rust_decimal::RoundingStrategy;
+use super::{Atomic, Collation, DynamicContext, Fault, Item, MATH, Result, Sequence, TYPE, atomize, double, integer, numeric, operators, resolve_collation, schema, single};
+use crate::query::{ErrorCode::{FORG0006, XPTY0004}, HashMap};
+use rust_decimal::{Decimal, RoundingStrategy};
 
 const NEG_HALF: f64 = -0.5;
 const DECIMAL_MIN_PRECISION: i64 = -29;
@@ -96,7 +97,7 @@ pub(super) fn scalar(
         n @ (Atomic::Integer(_) | Atomic::BigInteger(_)) => match name {
             "abs" => Atomic::from_integer(num_traits::Signed::abs(&n.as_integer().unwrap())),
             _ if p >= 0 => n,
-            _ => integer::round(n.as_integer().unwrap(), p.unsigned_abs(), even),
+            _ => crate::query::integer::round(n.as_integer().unwrap(), p.unsigned_abs(), even),
         },
         Atomic::Decimal(d) => Atomic::Decimal(match name {
             "abs" => d.abs(),
@@ -286,7 +287,7 @@ impl<'n> Aggregate<'n> {
         if self.promotion == 1
             && let Some(i) = result.as_integer()
         {
-            result = Atomic::Decimal(integer::decimal(&i).ok_or(MATH)?);
+            result = Atomic::Decimal(crate::query::integer::decimal(&i).ok_or(MATH)?);
         }
         if result.type_name() == "anyURI" && !self.all_uri {
             result = result.into_primitive();

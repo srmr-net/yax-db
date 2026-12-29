@@ -1,5 +1,5 @@
 //! Parse a simple value once, then check each restriction in its derivation.
-use super::*;
+use super::{HashMap, SchemaRegistry, TypeId, XSD, type_key};
 use crate::query::{Atomic, schema_compare, schema_value};
 use base64::{Engine, engine::general_purpose::STANDARD};
 

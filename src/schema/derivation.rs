@@ -1,5 +1,5 @@
 //! Component constraints checked after all forward references and cycles are resolved.
-use super::*;
+use super::{Declaration, HashMap, NamespaceConstraint, Particle, Process, QName, SchemaError, SchemaRegistry, Term, TypeDefinition, TypeId, Wildcard, XSD, name};
 use crate::query::schema_compare;
 use SchemaError::Invalid;
 use std::collections::HashSet;
@@ -299,7 +299,7 @@ impl SchemaRegistry {
     }
 
     pub(super) fn restricts(&self, a: &Particle, b: &Particle) -> bool {
-        use Term::*;
+        use Term::{All, Any, Choice, Element, Sequence};
         let a = a.simplify();
         let b = b.simplify();
         if a.max == Some(0) {
@@ -437,7 +437,7 @@ impl Particle {
 }
 impl Wildcard {
     pub(super) fn subset(&self, base: &Self) -> bool {
-        use NamespaceConstraint::*;
+        use NamespaceConstraint::{Any, OneOf, Other};
         !matches!(
             (self.process, base.process),
             (Process::Skip, Process::Lax | Process::Strict) | (Process::Lax, Process::Strict)

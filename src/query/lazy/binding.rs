@@ -1,6 +1,8 @@
 //! A binding owns the lexical environment at its definition. Readers have
 //! independent positions and share one producer, including its terminal error.
-use super::*;
+use super::{Arc, Atomic, BigInt, DynamicContext, Error, Expr, Item, Kind, Locals, Query, Range, Sequence, Stream, types};
+use crate::query::{QName, parser};
+use crate::query::ErrorCode::{XPTY0004, XQDY0054};
 use std::sync::{
     Mutex,
     atomic::{AtomicU64, Ordering},

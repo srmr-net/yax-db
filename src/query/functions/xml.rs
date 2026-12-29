@@ -1,6 +1,7 @@
 //! XML supplied as Unicode to the XPath parsing functions. Persistent
 //! imports detect byte encodings separately and disable DTDs.
-use super::*;
+use super::{DynamicContext, resolve_uri};
+use crate::Document;
 use std::collections::HashMap;
 use xmlparser::{EntityDefinition, ExternalId, Token, Tokenizer};
 

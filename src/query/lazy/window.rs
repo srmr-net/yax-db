@@ -1,6 +1,8 @@
 //! One cursor per incoming tuple. Retain overlapping input only until the
 //! earliest candidate start has been processed, so results stay in start order.
-use super::*;
+use super::{Arc, Atomic, DynamicContext, Error, Item, LIMIT, Query, Sequence, Stored, Stream, effective_boolean};
+use crate::query::{Variables, parser};
+use crate::query::ErrorCode::{FORG0006, Unsupported, XPTY0004};
 use parser::{Window, WindowBoundary};
 use std::collections::VecDeque;
 

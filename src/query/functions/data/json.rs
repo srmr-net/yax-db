@@ -1,6 +1,10 @@
 //! Keep object members in source order until the XPath duplicate-key policy
 //! has been applied. Deserializing directly into a JSON map loses earlier values.
-use super::*;
+use super::{Atomic, BuildError, DocumentBuilder, DynamicContext, FunctionItem, Item, Name, Node, Result, Sequence, TYPE, collections, read_text, resolve_uri, strings};
+use crate::query::{Arc, Bindings, Error, FN, types, validation};
+use crate::query::ErrorCode::{FOJS0001, FOJS0003, FOJS0005, FOJS0006, FONS0005, FOUT1170};
+use crate::query::functions::signatures;
+use crate::query::operators::Fault;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::collections::HashSet;
 use std::fmt::{self, Write};

@@ -1,5 +1,6 @@
 //! XQuery ExprSingle alternatives with clause-local variable scopes.
-use super::*;
+use super::{Arc, Error, Expr, Kind, MAX_PARSE_DEPTH, Parser, QName, Test, types};
+use crate::query::ErrorCode::XPST0003;
 
 #[derive(Debug, Clone)]
 pub(in crate::query) enum Control {

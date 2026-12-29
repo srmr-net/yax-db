@@ -20,7 +20,10 @@ mod types;
 pub mod update;
 mod validation;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
-use ErrorCode::*;
+use ErrorCode::{
+    FOQM0001, FOQM0005, FORG0002, FORG0006, Unsupported, XPDY0002, XPDY0050, XPST0003, XPST0008,
+    XPST0081, XPTY0004, XPTY0018, XPTY0019, XPTY0020, XQDY0137, XQST0059, XUST0001,
+};
 mod lexer;
 mod operators;
 use crate::NameIndex;
@@ -262,16 +265,74 @@ pub enum ErrorPhase {
 impl ErrorCode {
     fn phase(self) -> ErrorPhase {
         match self {
-            XUST0001 | XUST0002 | XUST0003 | XUST0026 | XUST0028 | XUST0032 | XUST0033
-            | XUST0034 | XPST0001 | XQST0046 | XQST0134 | XQST0047 | XQST0048 | XQST0059
-            | XQST0088 | XQST0106 | XQST0116 | XQST0034 | XQST0045 | XQST0060 | XQST0031
-            | XQST0057 | XQST0058 | XQST0104 | XQST0009 | XQST0075 | XQST0087 | XQST0123
-            | XQST0032 | XQST0033 | XQST0049 | XQST0055 | XQST0066 | XQST0040 | XQST0071
-            | XQST0022 | XQST0085 | XQST0097 | XQST0098 | XQST0111 | XQST0114 | XQST0089
-            | XQST0094 | XQST0108 | XQST0109 | XQST0119 | XQST0110 | XQST0103 | XQST0090
-            | XQST0118 | XQST0070 | XQST0039 | XQST0069 | XQST0076 | XQST0038 | XQST0068
-            | XQST0065 | XQST0067 | XQST0079 | XQST0099 | XQST0113 | XQST0125 | XQST0052
-            | XPST0051 | XPST0080 | XPST0003 | XPST0008 | XPST0017 | XPST0081 => ErrorPhase::Static,
+            Self::XUST0001
+            | Self::XUST0002
+            | Self::XUST0003
+            | Self::XUST0026
+            | Self::XUST0028
+            | Self::XUST0032
+            | Self::XUST0033
+            | Self::XUST0034
+            | Self::XPST0001
+            | Self::XQST0046
+            | Self::XQST0134
+            | Self::XQST0047
+            | Self::XQST0048
+            | Self::XQST0059
+            | Self::XQST0088
+            | Self::XQST0106
+            | Self::XQST0116
+            | Self::XQST0045
+            | Self::XQST0060
+            | Self::XQST0031
+            | Self::XQST0057
+            | Self::XQST0058
+            | Self::XQST0104
+            | Self::XQST0009
+            | Self::XQST0075
+            | Self::XQST0087
+            | Self::XQST0123
+            | Self::XQST0032
+            | Self::XQST0033
+            | Self::XQST0049
+            | Self::XQST0055
+            | Self::XQST0066
+            | Self::XQST0040
+            | Self::XQST0071
+            | Self::XQST0022
+            | Self::XQST0085
+            | Self::XQST0097
+            | Self::XQST0098
+            | Self::XQST0111
+            | Self::XQST0114
+            | Self::XQST0089
+            | Self::XQST0094
+            | Self::XQST0108
+            | Self::XQST0109
+            | Self::XQST0119
+            | Self::XQST0110
+            | Self::XQST0103
+            | Self::XQST0090
+            | Self::XQST0118
+            | Self::XQST0070
+            | Self::XQST0039
+            | Self::XQST0069
+            | Self::XQST0076
+            | Self::XQST0038
+            | Self::XQST0068
+            | Self::XQST0065
+            | Self::XQST0067
+            | Self::XQST0079
+            | Self::XQST0099
+            | Self::XQST0113
+            | Self::XQST0125
+            | Self::XQST0052
+            | Self::XPST0051
+            | Self::XPST0080
+            | Self::XPST0003
+            | Self::XPST0008
+            | Self::XPST0017
+            | Self::XPST0081 => ErrorPhase::Static,
             _ => ErrorPhase::Dynamic,
         }
     }

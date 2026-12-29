@@ -1,5 +1,8 @@
 //! Functions over stored and transient trees.
-use super::*;
+use super::{Atomic, DynamicContext, Item, QName, Result, Sequence, TYPE, library, resolve_uri, schema, strings};
+use crate::query::{Bindings, FN, Node, types};
+use crate::query::ErrorCode::{FOCA0002, FODC0001, FONS0004, FORG0001, XPDY0002};
+use crate::Document;
 use crate::{NodeKind, ValueKind};
 use library::text_type;
 use std::collections::{BTreeMap, HashSet};
@@ -24,8 +27,8 @@ pub(in crate::query) fn bindings(d: &Document, p: usize) -> BTreeMap<&str, &str>
     map
 }
 fn path(d: &Document, p: usize, root: usize) -> String {
-    use NodeKind::*;
-    use ValueKind::*;
+    use NodeKind::{Document, Element, Value};
+    use ValueKind::{Attribute, Comment, Namespace, ProcessingInstruction, Text};
     let table = d.table();
     let mut parts = vec![];
     for i in ancestors(d, p).take_while(|i| *i != root) {

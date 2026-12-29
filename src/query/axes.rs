@@ -1,7 +1,8 @@
-use super::{
-    parser::{Axis, Start, Test},
-    *,
-};
+use super::parser::{Axis, Start, Test};
+use super::{BigInt, Collation, DynamicContext, Error, Expr, Kind, Locals, NameKind, Query, Step, effective_boolean};
+use super::ErrorCode::{FORG0006, XPTY0019};
+use crate::query::{Atomic, Item, Node, QName, Sequence};
+use rust_decimal::Decimal;
 use crate::{NodeKind, ValueKind};
 
 fn matches_test(node: &Node<'_>, p: usize, step: &Step) -> bool {
@@ -95,7 +96,10 @@ pub(super) fn matches_kind(node: &Node<'_>, p: usize, test: &Test, attribute: bo
 // Keep reverse axes in proximity order until every step predicate has run.
 fn axis(node: &Node<'_>, p: usize, step: &Step) -> Vec<usize> {
     let doc = node.document();
-    use Axis::*;
+    use Axis::{
+        Ancestor, AncestorOrSelf, Attribute, Child, Descendant, DescendantOrSelf, Following,
+        FollowingSibling, Parent, Preceding, PrecedingSibling, SelfNode,
+    };
     let t = doc.table();
     let records = t.records();
     let end = |i: usize| i + records[i].subtree_size() as usize;
@@ -347,7 +351,8 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::Document;
+    use crate::query::{DynamicContext, Query};
 
     #[test]
     fn equality_uses_the_value_index_only_when_enabled() {

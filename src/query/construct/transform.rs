@@ -1,6 +1,8 @@
 //! XQuery copy-modify-return and transform-with. Both passes build private XDM fragments.
 //! Inserted nodes always come from the pre-modification snapshot.
-use super::*;
+use super::{Arc, BuildError, Content, CopyNamespaces, Document, DocumentBuilder, DynamicContext, Error, ErrorCode, HashMap, HashSet, Item, Name, Node, NodeKind, QName, Query, ValueKind, copy_subtree, copy_with_defaults, functions, parser};
+use crate::query::{update, validation};
+use crate::query::ErrorCode::{Unsupported, XQDY0025, XQDY0026, XQDY0027, XQDY0072, XUDY0014, XUDY0021, XUDY0023, XUDY0024, XUDY0029, XUDY0037, XUTY0013};
 use NodeKind::{Document as Root, Element, Value};
 use ValueKind::{Attribute, Comment, ProcessingInstruction, Text};
 use update::{Action, Placement, Sink};
@@ -693,7 +695,7 @@ impl<'b, 'a> Changes<'b, 'a> {
                 if let Some(s) = e.value {
                     content.text.push_str(s);
                 } else {
-                    use Placement::*;
+                    use Placement::{After, Before, First, Into, Last};
                     e.insert(First, &mut content, b)?;
                     for i in std::iter::successors(doc.table().first_child(p), |&i| {
                         doc.table().next_sibling(i)

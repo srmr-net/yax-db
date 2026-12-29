@@ -1,7 +1,9 @@
 //! XQuery direct constructors switch between XML content and query tokens.
 //! Keep absolute byte offsets and postpone parsing holes until all namespace
 //! declarations on their start tag are known.
-use super::*;
+use super::{Arc, Error, ErrorCode, Expr, HashMap, Kind, MAX_PARSE_DEPTH, Parser, StaticContext, Token, lex, ncname, precedence};
+use crate::query::Bindings;
+use crate::query::ErrorCode::{XPST0003, XPST0081, XQST0022, XQST0040, XQST0070, XQST0071, XQST0085, XQST0090, XQST0118};
 use crate::import::valid_chars;
 use std::collections::HashSet;
 
@@ -340,7 +342,10 @@ impl<'a> Reader<'a, '_> {
     }
 }
 pub(super) fn decode_references(s: &str) -> Result<std::borrow::Cow<'_, str>, ErrorCode> {
-    use quick_xml::escape::{EscapeError::InvalidCharRef, ParseCharRefError::*};
+    use quick_xml::escape::{
+        EscapeError::InvalidCharRef,
+        ParseCharRefError::{IllegalCharacter, InvalidCodepoint, InvalidNumber},
+    };
     let decoded = quick_xml::escape::unescape(s).map_err(|err| match err {
         InvalidCharRef(IllegalCharacter(_) | InvalidCodepoint(_)) => XQST0090,
         InvalidCharRef(InvalidNumber(e)) if *e.kind() == std::num::IntErrorKind::PosOverflow => {

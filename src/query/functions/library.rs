@@ -1,5 +1,7 @@
 //! Standard scalar functions and stable sorting by atomized sequence keys.
-use super::*;
+use super::{Atomic, Collation, DynamicContext, Fault, Item, Result, Sequence, TYPE, atomize, collections, data, double, nodes, operators, resolve_collation, resolve_uri, schema, single, strings, xml};
+use crate::query::{Error, HashMap, Node};
+use crate::query::ErrorCode::{FOCH0003, FODC0006, XPTY0004};
 use Atomic::{Boolean, Double, Integer};
 use std::cmp::Ordering;
 use std::fmt::Write;

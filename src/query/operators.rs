@@ -1,5 +1,8 @@
 use super::schema::temporal;
-use super::*;
+use super::{BigInt, Collation, ErrorCode, HashMap, axes, functions, integer, schema};
+use super::ErrorCode::{FOAR0001, FOAR0002, FOCA0005, FODT0001, FODT0002, FORG0001, FOTY0012, XPTY0004};
+use crate::query::{Atomic, Item, Sequence};
+use rust_decimal::Decimal;
 use num_traits::{FromPrimitive, ToPrimitive};
 use std::cmp::Ordering;
 
@@ -260,7 +263,7 @@ pub(super) fn compare(
     tz: i16,
     collation: &Collation,
 ) -> Result<bool> {
-    use Ordering::*;
+    use Ordering::{Equal, Greater, Less};
     let promote_float = promotes_to_float(&a, &b);
     let (a, b) = (a.into_primitive(), b.into_primitive());
     let a = convert(a, &b, general)?;

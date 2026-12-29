@@ -1,5 +1,5 @@
 //! Bind redefinition self-references before reserving public component names.
-use super::*;
+use super::{Arc, Compiler, Element, HashMap, Invalid, Key, Result, SchemaRegistry, Source, TypeDefinition, name};
 use std::collections::HashSet;
 
 #[derive(Default)]

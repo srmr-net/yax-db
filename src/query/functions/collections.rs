@@ -1,5 +1,8 @@
 //! XDM maps and arrays preserve sequence-valued entries, including empty ones.
-use super::*;
+use super::{Atomic, BigInt, Collation, DynamicContext, Fault, Item, Result, Sequence, TYPE, atomize, equality, integer, library, schema, single, strings};
+use crate::query::{Error, FunctionItem, HashMap};
+use crate::query::ErrorCode::{FOAP0001, FOAY0001, FOAY0002, FOJS0003, FOJS0005};
+use rust_decimal::Decimal;
 use crate::query::map::{Map, string_key};
 use Atomic::{Boolean, Integer};
 use std::hash::{DefaultHasher, Hash, Hasher};

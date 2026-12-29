@@ -1,5 +1,7 @@
 //! Callable XDM values own their lexical environment independently of the caller.
-use super::*;
+use super::{Arc, Bindings, Collation, DecimalFormats, DynamicContext, Error, ErrorCode, Evaluation, FN, Locals, Module, Query, Resources, STACK_GROW_SIZE, STACK_RED_ZONE, Stored, Variables, XS, functions, lazy, map, modules, parser, types, update};
+use super::ErrorCode::{Unsupported, XPTY0004, XUDY0038};
+use crate::query::{Atomic, Item, QName, Sequence};
 use lazy::Stream;
 mod tail;
 use types::{SequenceType, Signature};

@@ -1,5 +1,7 @@
 //! Keep common integer values inline and promote only when necessary.
-use super::*;
+use super::BigInt;
+use crate::query::Atomic;
+use rust_decimal::Decimal;
 use num_traits::{Signed, ToPrimitive};
 
 const DECIMAL_BASE: u32 = 10;

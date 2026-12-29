@@ -1,5 +1,7 @@
 //! Decimal formats belong to the static context of the defining module.
-use super::*;
+use super::{Arc, ErrorCode, HashMap, StaticContext, resolve_eqname};
+use super::ErrorCode::{XPST0003, XQST0097, XQST0098, XQST0114};
+use crate::query::QName;
 use std::collections::HashSet;
 
 const DECIMAL_DIGIT_COUNT: u32 = 10;

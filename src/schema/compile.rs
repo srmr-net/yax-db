@@ -1,7 +1,7 @@
-use super::*;
+use super::{Declaration, Document, HashMap, NamespaceConstraint, NodeKind, Notation, Particle, Process, QName, SchemaError, SchemaRegistry, Term, TypeDefinition, TypeId, Wildcard, XSD, derivation, identity, name, namespaces};
 use crate::import::ncname;
 use SchemaError::{Invalid, Unsupported};
-use derivation::*;
+use derivation::{EXTENSION, LIST, RESTRICTION, SUBSTITUTION, UNION, methods};
 use std::sync::Arc;
 type Result<T> = std::result::Result<T, SchemaError>;
 

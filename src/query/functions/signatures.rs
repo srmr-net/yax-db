@@ -1,6 +1,11 @@
 //! XPath 3.1 signatures of the named functions implemented by this engine.
-use super::*;
-use types::{ItemType, Occurrence::*, SequenceType, Signature};
+use super::{QName, schema};
+use crate::query::{ARRAY_NS, Arc, FN, FunctionItem, MAP_NS, MATH_NS, XS, parser, types};
+use types::{
+    ItemType,
+    Occurrence::{Many, NonEmpty, One, Optional},
+    SequenceType, Signature,
+};
 
 fn atomic(name: &str, size: types::Occurrence) -> SequenceType {
     SequenceType::Items(ItemType::Atomic(name.into()), size)
