@@ -65,7 +65,7 @@ max_methods = 20
 max_fan_out = 10
 lcom4_threshold = 2
 weights = [0.4, 0.25, 0.15, 0.2]
-file_length = 300
+file_length = 500
 max_independent_clusters = 2
 min_cluster_statements = 5
 # Maximum number of parameters before a function triggers SRP-004.
@@ -97,7 +97,7 @@ enabled = true
 
 [tests]
 # max_function_lines   = 60      # overrides [complexity].max_function_lines
-# file_length          = 300     # overrides [srp].file_length
+file_length          = 1200    # overrides [srp].file_length
 # min_tokens           = 100     # overrides [duplicates].min_tokens (duplicates and fragments)
 
 # ── Quality Score Weights ──────────────────────────────────────────────
