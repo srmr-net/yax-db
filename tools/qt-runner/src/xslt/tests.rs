@@ -104,7 +104,7 @@ fn transform(style: &str, source: &str, entry: &str, expected: &str) -> Check<()
 
 #[test]
 fn native_mode_selection_and_document_fragments() {
-    transform(r#"<xsl:template match="a" mode="t:items"><b/><c/></xsl:template>"#,
+    transform(r#"<xsl:output omit-xml-declaration="yes"/><xsl:template match="a" mode="t:items"><b/><c/></xsl:template>"#,
         r#"<source role="."><content><![CDATA[<r><a/></r>]]></content></source>"#,
         r#"<initial-mode name="m:items" select="/r/a"/>"#,
         r#"<all-of><assert>count($result/*) = 2</assert><assert-serialization>&lt;b/&gt;&lt;c/&gt;</assert-serialization></all-of>"#).unwrap();

@@ -55,7 +55,7 @@ templates, emit literal elements with attribute value templates, and use
 `xsl:text` and `xsl:value-of`. Modes support text-only-copy, shallow-skip,
 deep-skip and fail. Dispatch uses decimal priorities and declaration order.
 
-Imports, full pattern grammar, namespace copying, raw principal results
+Imports, full pattern grammar, namespace copying
 and `fn:transform()` integration remain pending.
 The current executor selects nodes only and limits template depth to 4,096.
 Stylesheet sequence constructors are limited to 128 levels of nesting.
@@ -114,8 +114,7 @@ where the public API lacks the necessary access.
 The Rust entry point is `xslt::Compiler::compile`, returning an
 `xslt::Executable`. Its `transform` method takes a source `query::Node` and
 run options. The first convenience API returns an owned principal `Document`.
-Internally, instructions produce XDM sequences. Keep the document adapter
-separate so later raw results can retain source node identity and lifetimes.
+Internally, instructions produce XDM sequences. Raw results retain source node identity and lifetimes.
 
 An executable owns compiled instructions, expanded QNames, XPath plans and
 module locations. It never owns a source snapshot, caller focus or a
@@ -186,9 +185,29 @@ Use [`DocumentBuilder`](../src/storage.rs) for constructed trees. Share
 namespace fixup, node copying and adjacent-text handling with XQuery where
 their rules agree. Keep `xsl:sequence` values intact until a construction
 boundary. Implement `xsl:value-of` atomization and separators explicitly.
-Extract a shared serializer entry point accepting a sequence and resolved
-output parameters from [the existing serializer](../src/query/functions/data/serialize.rs).
-Test serialized bytes separately from tree equality.
+The [shared serializer](../src/query/functions/data/serialize.rs) accepts a
+sequence and resolved output parameters.
+
+### Principal output
+
+The compiler merges [XSLT output declarations](https://www.w3.org/TR/xslt-30/#serialization)
+by expanded name. Conflicting scalar settings raise `XTSE1560`. Character maps
+can reference later declarations. Use `Compiler::compile_with_resolver` to
+supply parameter documents by URI. The default compiler performs no file or
+network reads.
+
+- `transform` always returns an owned document.
+- `transform_sequence` follows `build-tree` unless the caller overrides it.
+  JSON and adaptive methods default to raw sequences. An explicit
+  `item-separator` affects principal tree construction only.
+- `transform_serialized` returns Unicode text. `transform_bytes` applies the
+  declared encoding. A Unicode byte-order mark appears as U+FEFF in text.
+- `serialize` and `serialize_bytes` accept an existing sequence and an
+  optional output QName. Without a method, the first element of a document
+  can select HTML or XHTML. The fallback is XML.
+
+Secondary result documents, extension methods and import precedence remain
+pending.
 
 The [current transform adapter](../src/query/functions/data.rs) accepts
 `stylesheet-location` and `source-node`, invokes a registered Rust function

@@ -88,6 +88,7 @@ impl Options {
         }
         if opt.native {
             opt.features.insert("XPath_3.1".into());
+            opt.features.insert("serialization".into());
         }
         if let Some(program) = &mut opt.processor {
             let path = Path::new(program).canonicalize()?;

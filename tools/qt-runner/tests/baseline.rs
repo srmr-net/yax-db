@@ -257,6 +257,8 @@ fn xslt30_native_execution() {
     for (key, phase) in [
         ("apply-templates/conflict-resolution-0101", "assert"),
         ("mode/mode-1405", "assert"),
+        ("output/output-0101", "assert"),
+        ("output/output-0182", "serialize"),
         ("variable/variable-0101", "assert"),
         ("param/param-0104", "assert"),
         ("static/static-002a", "assert"),

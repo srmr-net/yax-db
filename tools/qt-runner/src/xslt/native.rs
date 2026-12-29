@@ -98,6 +98,7 @@ pub(super) fn run(
     let mut sheet = None;
     let mut input = None;
     let mut entry = None;
+    let mut output = None;
     for e in test
         .children
         .iter()
@@ -107,6 +108,9 @@ pub(super) fn run(
             "stylesheet" if e.get("role") != "secondary" && sheet.is_none() => sheet = Some(e),
             "source" if e.get("role") == "." && input.is_none() => input = Some(e),
             "param" => (),
+            "output" if matches!(e.get("result-var"), "" | "result") => {
+                output.get_or_insert(e);
+            }
             "initial-mode" | "initial-template"
                 if entry.is_none() && e.children.iter().all(|c| c.name == "param") =>
             {
@@ -145,7 +149,16 @@ pub(super) fn run(
             statics.insert(name, atoms);
         }
     }
-    let executable = match Compiler::compile_with_static_parameters(&code, statics) {
+    let path = sheet
+        .attr("file")
+        .map(|file| fixture(set.root, set.dir, file))
+        .transpose()?;
+    let base = path.as_deref().and_then(|p| p.parent()).unwrap_or(set.dir);
+    let resolve = |uri: &str| {
+        let path = fixture(set.root, base, uri).ok()?;
+        yax_db::decode_xml(&fs::read(path).ok()?).ok()
+    };
+    let executable = match Compiler::compile_with_resolver(&code, statics, resolve) {
         Ok(exe) => exe,
         Err(e) => return check_error(e, detail, "compile"),
     };
@@ -223,18 +236,49 @@ pub(super) fn run(
     } else if executable.has_template(&initial) {
         options.initial_template = Some(initial);
     }
-    let doc = match executable.transform_with_parameters(node, options, params) {
-        Ok(doc) => doc,
+    let serialize = output.is_some_and(|o| matches!(o.get("serialize"), "yes" | "true" | "1"));
+    let tree = match output.map(|o| o.get("tree")) {
+        Some("no" | "false" | "0") if !serialize => Some(false),
+        Some("yes" | "true" | "1") if !serialize => Some(true),
+        _ => None,
+    };
+    let items = match executable.transform_sequence(node, options, params, tree) {
+        Ok(items) => items,
         Err(e) => return check_error(e, detail, "transform"),
     };
+    let mut response = json!({});
+    let mut serialized = None;
+    if serialize || assertions::needs_output(result) {
+        match executable.serialize(&items, None) {
+            Ok(text) => {
+                response["serialized"] = json!(text);
+                if serialize {
+                    serialized = Some(vec![Item::Atomic(yax_db::query::Atomic::String(text))]);
+                }
+            }
+            Err(e) => {
+                if let Some(row) = detail {
+                    row["phase"] = json!("serialize");
+                    row["diagnostic"] = json!({"code":e.code,"message":e.message});
+                }
+                return results::check_result(
+                    set,
+                    case,
+                    result,
+                    &json!({"serialization_error":e.code}),
+                    None,
+                );
+            }
+        }
+    }
     if let Some(row) = detail {
         row["phase"] = json!("assert");
     }
-    let mut response = json!({});
-    if assertions::needs_output(result) {
-        let mut bytes = Vec::new();
-        doc.write_xml(&mut bytes).map_err(|e| fail(e.to_string()))?;
-        response["serialized"] = json!(String::from_utf8(bytes).map_err(|e| fail(e.to_string()))?);
-    }
-    results::check_result(set, case, result, &response, Some(&doc))
+    results::check_result(
+        set,
+        case,
+        result,
+        &response,
+        Some(serialized.as_deref().unwrap_or(&items)),
+    )
 }

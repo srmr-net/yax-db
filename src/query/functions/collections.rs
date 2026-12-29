@@ -135,7 +135,7 @@ pub(in crate::query) fn expand<'b, 'a>(items: &'b [Item<'a>]) -> std::borrow::Co
     }
     flat
 }
-pub(super) fn flatten<'a>(input: &[Item<'a>]) -> Sequence<'a> {
+pub(crate) fn flatten<'a>(input: &[Item<'a>]) -> Sequence<'a> {
     let mut out = vec![];
     let mut stack: Vec<_> = input.iter().rev().collect();
     while let Some(x) = stack.pop() {

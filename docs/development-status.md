@@ -154,9 +154,11 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - The [native XSLT 3.0 compiler](xslt-design.md#running-the-initial-implementation)
   runs 2.0 and 3.0 stylesheets on owned and mapped documents. It supports
   [variables and parameters](xslt-design.md#variables-and-parameters), including
-  per-run global bindings, tunnel parameters and atomic static values. The
-  [native baseline](xslt-conformance.md#run-the-native-compiler) records 1,491 passes
-  and 273 failures. `fn:transform()` integration and version 4.0 remain pending.
+  per-run global bindings, tunnel parameters and atomic static values.
+  [Principal output](xslt-design.md#principal-output) supports named and
+  unnamed `xsl:output` definitions, raw sequences and encoded serialization.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 1,869 passes
+  and 324 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

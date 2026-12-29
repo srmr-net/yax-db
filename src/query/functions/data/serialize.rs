@@ -16,6 +16,29 @@ pub(in crate::query) use params::output_option;
 use params::{Params, query_params};
 
 impl Params {
+    fn declaration(&self, out: &mut Vec<u8>) -> Result<()> {
+        let encoding = self.get("encoding", "UTF-8");
+        if encoding.is_empty()
+            || !encoding
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        {
+            return Err(WRITE);
+        }
+        write!(
+            out,
+            "<?xml version=\"{}\" encoding=\"{encoding}\"",
+            self.get("version", "1.0")
+        )
+        .map_err(|_| WRITE)?;
+        let standalone = self.get("standalone", "omit");
+        if standalone != "omit" {
+            write!(out, " standalone=\"{standalone}\"").map_err(|_| WRITE)?;
+        }
+        out.extend_from_slice(b"?>");
+        Ok(())
+    }
+
     fn node(&self, n: &Node<'_>, adaptive: bool) -> Result<String> {
         if matches!(n.kind(), NodeKind::Value(ValueKind::Namespace(_))) {
             if !adaptive {
@@ -73,6 +96,9 @@ impl Params {
             }
         }
         let mut out = Vec::new();
+        if adaptive && self.xml.method == "xml" && self.get("omit-xml-declaration", "yes") == "no" {
+            self.declaration(&mut out)?;
+        }
         n.document()
             .write_output(n.pre(), &mut out, &self.xml)
             .map_err(|_| WRITE)?;
@@ -261,25 +287,7 @@ fn render(input: &[Item<'_>], mut p: Params) -> Result<String> {
             .join(p.get("item-separator", "\n")));
     }
     if matches!(method, "xml" | "xhtml") && p.get("omit-xml-declaration", "yes") == "no" {
-        let encoding = p.get("encoding", "UTF-8");
-        if encoding.is_empty()
-            || !encoding
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        {
-            return Err(WRITE);
-        }
-        write!(
-            out,
-            "<?xml version=\"{}\" encoding=\"{encoding}\"",
-            p.get("version", "1.0")
-        )
-        .map_err(|_| WRITE)?;
-        let standalone = p.get("standalone", "omit");
-        if standalone != "omit" {
-            write!(out, " standalone=\"{standalone}\"").map_err(|_| WRITE)?;
-        }
-        out.extend_from_slice(b"?>");
+        p.declaration(&mut out)?;
     }
     let flattened = collections::flatten(input);
     if matches!(method, "xml" | "xhtml")
@@ -420,5 +428,81 @@ fn encode(input: &[Item<'_>], p: Params) -> Result<Vec<u8>> {
         }
         _ if bom => Ok([b"\xef\xbb\xbf", s.as_bytes()].concat()),
         _ => Ok(s.into_bytes()),
+    }
+}
+
+/// Host-language declarations have already resolved their EQNames and merged
+/// repeated definitions. Apply the same validation and renderer as fn:serialize.
+#[derive(Debug, Default)]
+pub(crate) struct Serialization {
+    pub values: HashMap<String, String>,
+    pub cdata: Vec<(String, String)>,
+    pub suppress: Vec<(String, String)>,
+    pub replacements: HashMap<char, String>,
+}
+
+impl Serialization {
+    pub(crate) fn from_document(xml: &str) -> Result<Self> {
+        let doc = Document::from_xml(xml).map_err(|_| BAD)?;
+        let root = doc
+            .table()
+            .records()
+            .iter()
+            .position(|r| matches!(r.kind(), NodeKind::Element(_)))
+            .ok_or(BAD)?;
+        let mut p = Params::default();
+        p.element(&Node::stored(&doc, root).ok_or(BAD)?)?;
+        Ok(Self {
+            values: p.values,
+            cdata: p.xml.cdata,
+            suppress: p.xml.suppress,
+            replacements: p.xml.replacements,
+        })
+    }
+
+    fn params(&self, method: &str) -> Result<Params> {
+        let mut values = self.values.clone();
+        values.insert("method".into(), method.into());
+        if method == "xhtml" {
+            values.entry("html-version".into()).or_insert("4.0".into());
+        }
+        values
+            .entry("omit-xml-declaration".into())
+            .or_insert("no".into());
+        if matches!(method, "html" | "xhtml") {
+            values.entry("indent".into()).or_insert("yes".into());
+        }
+        if values.get("item-separator").is_some_and(|s| s == "#absent") {
+            values.remove("item-separator");
+        }
+        Params {
+            values,
+            xml: Output {
+                cdata: self.cdata.clone(),
+                suppress: self.suppress.clone(),
+                replacements: self.replacements.clone(),
+                ..Default::default()
+            },
+        }
+        .finish()
+    }
+
+    pub(crate) fn text(&self, items: &[Item<'_>], method: &str) -> Result<String> {
+        let p = self.params(method)?;
+        let limit = p.xml.max_char;
+        let mark = p.get("encoding", "UTF-8").eq_ignore_ascii_case("utf-16")
+            || (limit.is_none() && p.get("byte-order-mark", "no") == "yes");
+        let mut text = render(items, p)?;
+        if limit.is_some_and(|max| text.chars().any(|c| c as u32 > max)) {
+            return Err((SERE0008, "unrepresentable character"));
+        }
+        if mark {
+            text.insert(0, '\u{feff}');
+        }
+        Ok(text)
+    }
+
+    pub(crate) fn bytes(&self, items: &[Item<'_>], method: &str) -> Result<Vec<u8>> {
+        encode(items, self.params(method)?)
     }
 }

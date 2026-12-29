@@ -136,6 +136,8 @@ impl Output {
                 && matches!(c, '\u{7f}'..='\u{9f}' | '\u{2028}')
     }
     fn write_cdata(&self, out: &mut impl Write, text: &str) -> io::Result<()> {
+        let normalized = self.normalize.map(|f| f(text));
+        let text = normalized.as_deref().unwrap_or(text);
         let mut start = 0;
         let chunk = |out: &mut dyn Write, s: &str| {
             if s.is_empty() {
@@ -145,10 +147,10 @@ impl Output {
             }
         };
         for (i, c) in text.char_indices() {
-            if self.reference(c) || self.replacements.contains_key(&c) {
+            if self.reference(c) {
                 chunk(out, &text[start..i])?;
                 start = i + c.len_utf8();
-                self.text(out, &text[i..start], false)?;
+                write!(out, "&#{};", c as u32)?;
             }
         }
         chunk(out, &text[start..])
@@ -172,7 +174,9 @@ impl Output {
                 plain(out, &s[start..i])?;
                 out.write_all(replacement.as_bytes())?;
                 start = i + c.len_utf8();
-            } else if self.method != "text" && self.reference(c) {
+            } else if (self.method != "text" && self.reference(c))
+                || (attr && self.method == "xhtml" && c == '"')
+            {
                 plain(out, &s[start..i])?;
                 write!(out, "&#{};", c as u32)?;
                 start = i + c.len_utf8();
@@ -433,12 +437,13 @@ impl Document {
                                     | "formaction"
                             )
                         {
+                            let normalized = icu_normalizer::ComposingNormalizer::new_nfc().normalize(text);
                             let uri = percent_encoding::utf8_percent_encode(
-                                text,
+                                &normalized,
                                 percent_encoding::CONTROLS,
                             )
                             .to_string();
-                            escaped(&mut out, &uri, true)?;
+                            options.text(&mut out, &uri, true)?;
                         } else if html_tag {
                             for (i, part) in text.split("&{").enumerate() {
                                 if i != 0 {

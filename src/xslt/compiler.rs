@@ -348,6 +348,8 @@ impl<'a> Element<'a> {
     }
 }
 
+mod declarations;
+
 impl Compiler {
     /// Resolve template names and compile match patterns and XPath expressions.
     pub fn compile(xml: &str) -> Result<Executable> {
@@ -357,7 +359,17 @@ impl Compiler {
     /// Compile with externally supplied atomic values for static stylesheet parameters.
     pub fn compile_with_static_parameters(
         xml: &str,
+        parameters: HashMap<QName, Vec<Atomic>>,
+    ) -> Result<Executable> {
+        Self::compile_with_resolver(xml, parameters, |_| None)
+    }
+
+    /// Resolve xsl:output parameter documents at compile time. The host supplies
+    /// XML for the declared URI, or None for an unavailable resource.
+    pub fn compile_with_resolver(
+        xml: &str,
         mut parameters: HashMap<QName, Vec<Atomic>>,
+        resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Executable> {
         let mut static_context = DynamicContext::default();
         let doc = Document::from_xml(xml).map_err(|e| error("XTSE0010", e.to_string()))?;
@@ -397,6 +409,8 @@ impl Compiler {
                 return Err(error("XTSE0010", "invalid top-level content"));
             }
             match e.name().local {
+                "output" => e.output(&mut exe.outputs, &resolve)?,
+                "character-map" => e.character_map(&mut exe.outputs)?,
                 "variable" | "param" => {
                     let mut b = e.binding(true, 0)?;
                     if !globals.insert(b.name.clone()) {
@@ -501,6 +515,7 @@ impl Compiler {
                 return Err(error("XPST0008", name.local));
             }
         }
+        exe.outputs.link()?;
         exe.link_bindings()?;
         Ok(exe)
     }

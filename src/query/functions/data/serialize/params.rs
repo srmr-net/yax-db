@@ -61,7 +61,7 @@ impl Params {
             &mut self.xml.suppress
         }
     }
-    fn element(&mut self, node: &Node<'_>) -> Result<()> {
+    pub(super) fn element(&mut self, node: &Node<'_>) -> Result<()> {
         let d = node.document();
         let p = node.pre();
         if !d

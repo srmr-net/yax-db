@@ -6,6 +6,7 @@ mod compiler;
 mod execute;
 mod output;
 mod patterns;
+mod serialization;
 mod templates;
 
 use crate::query::{DynamicContext, Item, Language, Node, QName, Query, StaticContext};
@@ -45,6 +46,7 @@ pub struct Executable {
     bodies: Vec<Vec<Instruction>>,
     default_mode: Mode,
     globals: Vec<Binding>,
+    outputs: serialization::Definitions,
 }
 
 #[derive(Default, Debug, Clone)]

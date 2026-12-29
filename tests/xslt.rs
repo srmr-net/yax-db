@@ -456,3 +456,148 @@ fn static_parameters_are_frozen_in_declaration_order() {
     );
     assert_eq!(Compiler::compile(&forward).unwrap_err().code, "XPST0008");
 }
+
+fn serialized(body: &str) -> Result<String, yax_db::xslt::Error> {
+    let exe = Compiler::compile(&sheet(body))?;
+    let doc = Document::from_xml("<r/>").unwrap();
+    exe.transform_serialized(Node::stored(&doc, 0).unwrap(), Options::default())
+}
+
+#[test]
+fn output_declarations_merge_and_do_not_change_the_result_tree() {
+    let body = r#"<x:output method="xml" version="1.0" omit-xml-declaration="true" cdata-section-elements="a"/>
+    <x:output omit-xml-declaration="yes" cdata-section-elements="b"/>
+    <x:output name="p:plain" method="text"/>
+    <x:template match="/"><r><a>&amp;</a><b>&lt;</b></r></x:template>"#;
+    assert_eq!(
+        serialized(body).unwrap(),
+        "<r><a><![CDATA[&]]></a><b><![CDATA[<]]></b></r>"
+    );
+    let exe = Compiler::compile(&sheet(body)).unwrap();
+    let doc = Document::from_xml("<root/>").unwrap();
+    assert_eq!(
+        run(&exe, &doc, Options::default()),
+        "<r><a>&amp;</a><b>&lt;</b></r>"
+    );
+    let items = exe
+        .transform_sequence(
+            Node::stored(&doc, 0),
+            Options::default(),
+            Default::default(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        exe.serialize(
+            &items,
+            Some(&QName {
+                uri: "urn:input".into(),
+                local: "plain".into()
+            })
+        )
+        .unwrap(),
+        "&<"
+    );
+}
+
+#[test]
+fn output_methods_use_the_principal_sequence() {
+    assert_eq!(
+        serialized(r#"<x:output method="text"/><x:template match="/"><r>A&amp;B</r></x:template>"#)
+            .unwrap(),
+        "A&B"
+    );
+    assert_eq!(serialized(r#"<x:output method="json"/><x:template match="/"><x:sequence select="map{'n':[1,true()]}"/></x:template>"#).unwrap(),r#"{"n":[1,true]}"#);
+    assert_eq!(serialized(r#"<x:output method="adaptive" item-separator="|"/><x:template match="/"><x:sequence select="(1,2)"/></x:template>"#).unwrap(),"1|2");
+    assert_eq!(serialized(r#"<x:output method="text" build-tree="no" item-separator=" / "/><x:template match="/"><x:sequence select="(1,2)"/></x:template>"#).unwrap(),"1 / 2");
+    assert_eq!(serialized(r#"<x:output method="json"/><x:template match="/"><x:sequence select="(1,2)"/></x:template>"#).unwrap_err().code,"SERE0023");
+}
+
+#[test]
+fn output_defaults_and_encodings() {
+    assert_eq!(
+        serialized(r#"<x:template match="/"><out/></x:template>"#).unwrap(),
+        r#"<?xml version="1.0" encoding="UTF-8"?><out/>"#
+    );
+    let html = serialized(
+        r#"<x:output indent="no"/><x:template match="/"><HTML><br/></HTML></x:template>"#,
+    )
+    .unwrap();
+    assert_eq!(html, "<HTML><br></HTML>");
+    let xhtml=serialized(r#"<x:output indent="no" omit-xml-declaration="yes" html-version="4"/><x:template match="/"><html xmlns="http://www.w3.org/1999/xhtml"><br/></html></x:template>"#).unwrap();
+    assert!(xhtml.contains("<br />"), "{xhtml}");
+    let doc = Document::from_xml("<r/>").unwrap();
+    let exe=Compiler::compile(&sheet(r#"<x:output method="text" encoding="UTF-16LE" byte-order-mark="yes"/><x:template match="/">é</x:template>"#)).unwrap();
+    assert_eq!(
+        exe.transform_bytes(Node::stored(&doc, 0).unwrap(), Options::default())
+            .unwrap(),
+        [255, 254, 233, 0]
+    );
+}
+
+#[test]
+fn output_character_maps_and_errors() {
+    assert_eq!(serialized(r#"<x:output method="text" use-character-maps="both"/>
+        <x:character-map name="both" use-character-maps="p:base"><x:output-character character="a" string="X"/></x:character-map>
+        <x:character-map name="p:base"><x:output-character character="b" string="Y"/></x:character-map>
+        <x:template match="/">abc</x:template>"#).unwrap(),"XYc");
+    for (body, code) in [
+        (
+            r#"<x:output method="xml"/><x:output method="text"/>"#,
+            "XTSE1560",
+        ),
+        (r#"<x:output method="unknown"/>"#, "XTSE1570"),
+        (r#"<x:output use-character-maps="absent"/>"#, "XTSE1590"),
+        (
+            r#"<x:character-map name="a" use-character-maps="a"/>"#,
+            "XTSE1600",
+        ),
+        (r#"<x:output indent="sometimes"/>"#, "XTSE0020"),
+    ] {
+        assert_eq!(Compiler::compile(&sheet(body)).unwrap_err().code, code);
+    }
+    assert_eq!(serialized(r#"<x:output standalone="yes" omit-xml-declaration="yes"/><x:template match="/"><a/></x:template>"#).unwrap_err().code,"SEPM0009");
+}
+
+#[test]
+fn output_tree_normalization_and_parameter_documents() {
+    let body = r#"<x:output method="text" item-separator="|"/>
+        <x:template match="/"><x:sequence select="[1,[2,3]]"/><a><x:sequence select="(4,5)"/></a></x:template>"#;
+    assert_eq!(serialized(body).unwrap(), "1|2|3|4 5");
+    let xml = sheet(
+        r#"<x:output method="xml" parameter-document="params.xml"/>
+        <x:template match="/"><r>abc</r></x:template>"#,
+    );
+    let exe = Compiler::compile_with_resolver(&xml, Default::default(), |uri| {
+        assert_eq!(uri, "params.xml");
+        Some(
+            r#"<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization">
+            <method value="text"/></serialization-parameters>"#
+                .into(),
+        )
+    })
+    .unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    assert_eq!(
+        exe.transform_serialized(Node::stored(&doc, 0).unwrap(), Options::default())
+            .unwrap(),
+        "abc"
+    );
+    assert_eq!(
+        serialized(
+            r#"<x:output method="text" encoding="ASCII"/><x:template match="/">é</x:template>"#
+        )
+        .unwrap_err()
+        .code,
+        "SERE0008"
+    );
+}
+
+#[test]
+fn output_cdata_normalizes_before_encoding_and_bypasses_maps() {
+    let body = r#"<x:output method="xml" omit-xml-declaration="yes" cdata-section-elements="a"
+        encoding="US-ASCII" normalization-form="NFD" use-character-maps="m"/>
+        <x:character-map name="m"><x:output-character character="b" string="X"/></x:character-map>
+        <x:template match="/"><a>bç</a></x:template>"#;
+    assert_eq!(serialized(body).unwrap(), "<a><![CDATA[bc]]>&#807;</a>");
+}

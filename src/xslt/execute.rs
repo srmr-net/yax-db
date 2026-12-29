@@ -190,6 +190,29 @@ impl Executable {
         options: Options,
         params: Parameters<'a>,
     ) -> Result<Document> {
+        self.execute(source, options, params, false)?.document()
+    }
+
+    /// Deliver the principal result using the stylesheet's build-tree setting
+    /// unless the caller explicitly requests a tree or a raw XDM sequence.
+    pub fn transform_sequence<'a>(
+        &self,
+        source: Option<Node<'a>>,
+        options: Options,
+        params: Parameters<'a>,
+        build_tree: Option<bool>,
+    ) -> Result<Sequence<'a>> {
+        let tree = build_tree.unwrap_or_else(|| self.outputs.principal.build_tree());
+        self.execute(source, options, params, !tree)?.value()
+    }
+
+    fn execute<'a>(
+        &self,
+        source: Option<Node<'a>>,
+        options: Options,
+        params: Parameters<'a>,
+        raw: bool,
+    ) -> Result<Output<'a>> {
         let mode = if options.unnamed_mode {
             None
         } else {
@@ -228,7 +251,23 @@ impl Executable {
             }
             Frame::Dispatch(initial)
         };
-        self.render(frame, &globals, false)?.document()
+        if !raw
+            && let Some(separator) = self.outputs.principal.params.values.get("item-separator")
+            && separator != "#absent"
+        {
+            // Only the principal sequence uses the output separator. Nested
+            // element and temporary tree constructors use ordinary spacing.
+            let items = self.render(frame, &globals, true)?.value()?;
+            let mut tree = Output::new(false);
+            for (index, item) in crate::query::flatten_arrays(&items).into_iter().enumerate() {
+                if index != 0 {
+                    tree.text(separator)?;
+                }
+                tree.sequence(vec![item])?;
+            }
+            return Ok(tree);
+        }
+        self.render(frame, &globals, raw)
     }
     fn binding_value<'a>(
         &self,

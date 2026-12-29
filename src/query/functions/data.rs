@@ -5,6 +5,7 @@ use crate::query::ErrorCode::{FODC0002, FODC0004, FODC0005, FONS0005, FOQM0001, 
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
 pub(super) mod json;
 mod serialize;
+pub(crate) use serialize::Serialization;
 mod xml_to_json;
 use serialize::serialize;
 pub(in crate::query) use serialize::{

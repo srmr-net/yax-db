@@ -10,7 +10,7 @@ fn compare(
     case: &Element,
     a: &Element,
     value: &Value,
-    native: Option<&Document>,
+    native: Option<&[Item<'_>]>,
 ) -> Check<bool> {
     let kind = a.name.as_str();
     match kind {
@@ -59,31 +59,21 @@ fn compare(
         "assert-warning" => return Err(skip("assert-warning")),
         _ => (),
     }
+    if let Some(code) = value["serialization_error"].as_str() {
+        return Ok(matches!(kind, "error" | "assert-serialization-error")
+            && (a.get("code") == "*" || a.get("code") == code));
+    }
     if let Some(code) = value["error"].as_str() {
         return Ok(kind == "error" && (a.get("code") == "*" || a.get("code") == code));
     }
     if kind == "error" {
         return Ok(false);
     }
-    let output = if let Some(code) = value["serialization_error"].as_str() {
-        Some(Err(code))
-    } else {
-        value["serialized"].as_str().map(Ok)
-    };
-    let mut sc = StaticContext::default();
-    for el in [set.set, case, case.child("result").unwrap_or(a), a] {
-        for (key, uri) in &el.attributes {
-            if let Some(prefix) = key.strip_prefix("xmlns:") {
-                sc.namespace(prefix, uri);
-            }
-        }
+    if let Some(seq) = native {
+        return check_items(set, case, a, value, seq.to_vec());
     }
     let doc;
-    let mut ctx = DynamicContext::default();
-    ctx.use_indexes(!set.scan);
-    let items = if let Some(tree) = native {
-        vec![Item::Node(yax_db::query::Node::stored(tree, 0).unwrap())]
-    } else if let Some(xml) = value["xml"].as_str() {
+    let items = if let Some(xml) = value["xml"].as_str() {
         doc = Document::from_xml(xml).map_err(|e| fail(format!("invalid result XML: {e}")))?;
         vec![Item::Node(yax_db::query::Node::stored(&doc, 0).unwrap())]
     } else if let Some(text) = value["string"].as_str() {
@@ -93,6 +83,28 @@ fn compare(
     } else {
         return Err(skip("processor supplied no XDM value"));
     };
+    check_items(set, case, a, value, items)
+}
+
+fn check_items(
+    set: &execute::Set<'_>,
+    case: &Element,
+    a: &Element,
+    value: &Value,
+    items: Vec<Item<'_>>,
+) -> Check<bool> {
+    let kind = a.name.as_str();
+    let output = value["serialized"].as_str().map(Ok);
+    let mut sc = StaticContext::default();
+    for el in [set.set, case, case.child("result").unwrap_or(a), a] {
+        for (key, uri) in &el.attributes {
+            if let Some(prefix) = key.strip_prefix("xmlns:") {
+                sc.namespace(prefix, uri);
+            }
+        }
+    }
+    let mut ctx = DynamicContext::default();
+    ctx.use_indexes(!set.scan);
     // The XSLT catalog defaults normalize-space to true, unlike FOTS.
     if kind == "assert-string-value" && a.attr("normalize-space").is_none() {
         return Ok(assertions::normalize(&assertions::string_value(&items))
@@ -115,7 +127,13 @@ fn compare(
         &items,
         &|file| {
             let path = fixture(set.root, set.dir, file)?;
-            fs::read(path).map_err(|_| skip(format!("unreadable assertion {file}")))
+            let mut bytes =
+                fs::read(path).map_err(|_| skip(format!("unreadable assertion {file}")))?;
+            // Match the W3C driver's line ending handling for serialization fixtures.
+            if kind == "assert-serialization" {
+                bytes.retain(|&b| b != b'\r');
+            }
+            Ok(bytes)
         },
         &mut |expr| {
             sc.compile(Language::XPath, expr)
@@ -150,10 +168,12 @@ pub(super) fn check_result(
     case: &Element,
     result: &Element,
     response: &Value,
-    native: Option<&Document>,
+    native: Option<&[Item<'_>]>,
 ) -> Check<()> {
     if compare(set, case, result, response, native)? {
         Ok(())
+    } else if let Some(code) = response["serialization_error"].as_str() {
+        Err(fail(format!("unexpected serialization error {code}")))
     } else if let Some(code) = response["error"].as_str() {
         Err(fail(format!("unexpected transformation error {code}")))
     } else {

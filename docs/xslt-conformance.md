@@ -13,20 +13,20 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **1,491 passed (11.06%)**. Indexed and scan-only runs produced identical
+in scope, **1,869 passed (13.86%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 1,491 | 1,300 result assertions, 99 expected compile errors, 92 expected dynamic errors |
-| FAIL | 273 | 230 unexpected compiler errors, 7 unexpected dynamic errors and 36 result mismatches |
-| UNSUPPORTED | 5,302 | Missing language features or unsupported catalog setup |
-| SKIP | 6,415 | Dependency or resource gates |
+| PASS | 1,869 | 1,600 result assertions and expected errors during compilation (117), transformation (138) and serialization (14) |
+| FAIL | 324 | 266 unexpected compiler errors, 13 unexpected dynamic errors and 45 result mismatches |
+| UNSUPPORTED | 5,249 | Missing language features or unsupported catalog setup |
+| SKIP | 6,039 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
-The native profile declares `XPath_3.1`. It loads file or inline XML, resolves
-named environments and entry points, and passes the result document directly
-to assertions. Named templates can run without a context item. Initial
+The native profile declares `XPath_3.1` and `serialization`. It loads file or inline XML, resolves
+named environments and entry points, and passes trees, raw sequences
+or serialized strings to assertions according to catalog output settings. Named templates can run without a context item. Initial
 selections currently require a singleton node. Unsupported features and
 fixture errors cannot satisfy expected-error assertions.
 
@@ -36,10 +36,12 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Variable and parameter support](xslt-design.md#variables-and-parameters)
-and the assertion correction added 521 passes and exposed 166 failures in
-previously unsupported cases. The largest remaining unsupported groups
-are `xsl:output` (1,576 cases), `xsl:for-each` (561) and catalog packages (325).
+[Principal output support](xslt-design.md#principal-output) added 378 passes,
+retained every previous pass and exposed 52 failures in previously gated
+cases. One previous failure now passes. The `output` set has 172 passes,
+47 unsupported cases, six skips and seven out of scope. Three separate
+`character-map` cases still fail (009, 017 and 026). The largest unsupported
+groups are `xsl:choose` (1,053), `xsl:for-each` (658) and catalog packages (326).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

@@ -16,6 +16,7 @@ use lazy::Stored;
 pub use num_bigint::BigInt;
 mod function_item;
 mod functions;
+pub(crate) use functions::{Serialization, flatten_arrays};
 mod map;
 pub use function_item::FunctionItem;
 mod types;

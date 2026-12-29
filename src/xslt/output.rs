@@ -65,6 +65,14 @@ impl<'a> Output<'a> {
             items.extend(values);
             return Ok(());
         }
+        let values = if values
+            .iter()
+            .any(|v| matches!(v, Item::Function(f) if f.as_array().is_some()))
+        {
+            crate::query::flatten_arrays(&values)
+        } else {
+            values
+        };
         for item in values {
             match item {
                 Item::Atomic(a) => {
