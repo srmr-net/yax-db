@@ -1,7 +1,6 @@
 //! XPath parse-ietf-date accepts both email and asctime field order.
 use super::{MAX_TIMEZONE_HOURS, calendar, digits, pair};
-use crate::query::Atomic;
-use crate::query::schema::derived;
+use crate::atomic::{Atomic, construct::derived};
 
 const EDT_OFFSET_HOURS: i16 = -4;
 const EST_CDT_OFFSET_HOURS: i16 = -5;

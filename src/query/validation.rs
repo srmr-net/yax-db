@@ -259,7 +259,7 @@ impl Bindings {
 
     pub(super) fn construct(&self, key: &str, input: Atomic) -> Result<Vec<Atomic>, ErrorCode> {
         let Some(id) = self.schemas.by_key(key) else {
-            return schema::construct(key, input, self);
+            return schema::construct(key, input, self).map_err(ErrorCode::from);
         };
         self.cast_simple(id, input, 0)
     }
@@ -273,7 +273,7 @@ impl Bindings {
             return Err(FORG0001);
         }
         let reg = &self.schemas;
-        if input.matches_type(&reg.annotation_key(id)) {
+        if super::types::matches_atomic(&input, &reg.annotation_key(id)) {
             return Ok(vec![input]);
         }
         let base = reg.base_kind(id);
@@ -291,7 +291,7 @@ impl Bindings {
         }
         if !d.union_members.is_empty() {
             for &m in &d.union_members {
-                if input.matches_type(&reg.annotation_key(m)) && id == base {
+                if super::types::matches_atomic(&input, &reg.annotation_key(m)) && id == base {
                     return Ok(vec![input]);
                 }
             }
@@ -342,7 +342,14 @@ pub(super) fn function_result(node: Node<'_>) -> Result<Node<'_>, operators::Fau
     Ok(node.with_types(types))
 }
 
-impl crate::schema::Annotations<'_> {
+impl<'a> crate::schema::Annotations<'a> {
+    // qual:api
+    /// Return a query node only for a successfully validated snapshot.
+    pub fn validated_node(&self, pre: usize) -> Option<Node<'a>> {
+        let types = self.validated.clone()?;
+        Some(Node::stored(self.doc, pre)?.with_types(types))
+    }
+
     /// Build a fresh instance only when schema defaults or ignorable
     /// whitespace change the document. Validate the new PRE positions before use.
     pub fn materialized_document(&self) -> Result<Option<Document>, crate::BuildError> {

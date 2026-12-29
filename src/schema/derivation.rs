@@ -1,6 +1,6 @@
 //! Component constraints checked after all forward references and cycles are resolved.
 use super::{Declaration, HashMap, NamespaceConstraint, Particle, Process, QName, SchemaError, SchemaRegistry, Term, TypeDefinition, TypeId, Wildcard, XSD, name};
-use crate::query::schema_compare;
+use crate::atomic::{Atomic, schema_compare};
 use SchemaError::Invalid;
 use std::collections::HashSet;
 pub(super) const RESTRICTION: u8 = 1;
@@ -500,7 +500,7 @@ impl SchemaRegistry {
             "normalizedString" => 1,
             _ => 2,
         };
-        let mut lower: Option<(crate::query::Atomic, bool)> = None;
+        let mut lower: Option<(Atomic, bool)> = None;
         let mut upper = None;
         for (k, _) in &t.facets {
             if !matches!(k.as_str(), "pattern" | "enumeration") && !seen.insert(k.as_str()) {

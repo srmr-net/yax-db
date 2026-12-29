@@ -1,11 +1,12 @@
 //! Calendar and duration lexical spaces. Keep timezone absence distinct from UTC.
 use super::{Cast, SchemaValue};
-use crate::query::ErrorCode::{FODT0001, FODT0002, FORG0001, XPTY0004};
+use crate::atomic::CastError::{FODT0001, FODT0002, FORG0001, XPTY0004};
 mod ietf;
 mod operations;
 use chrono::{Datelike, NaiveDate};
-pub(in crate::query) use operations::{
-    Calendar, add_months, arithmetic, compare, component, month_total, zone_name,
+pub(crate) use operations::{
+    Calendar, TemporalArg, TemporalContext, add_months, arithmetic, compare, component,
+    month_total, zone_name,
 };
 
 const ZONE_SUFFIX_LEN: usize = 6;
@@ -38,7 +39,7 @@ fn pair(s: &str) -> Cast<u32> {
     }
     digits(s)
 }
-pub(in crate::query) fn has_timezone(value: &SchemaValue) -> bool {
+pub(crate) fn has_timezone(value: &SchemaValue) -> bool {
     matches!(
         value.name.as_str(),
         "dateTime"

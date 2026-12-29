@@ -5,7 +5,7 @@ mod collation;
 mod construct;
 mod decimal_format;
 mod icu;
-mod integer;
+use crate::atomic::{CastError, construct as schema, integer};
 mod lazy;
 use collation::Collation;
 use decimal_format::DecimalFormats;
@@ -15,7 +15,6 @@ mod function_item;
 mod functions;
 mod map;
 pub use function_item::FunctionItem;
-mod schema;
 mod types;
 pub mod update;
 mod validation;
@@ -342,6 +341,26 @@ impl std::fmt::Display for ErrorCode {
         write!(f, "{self:?}")
     }
 }
+impl From<CastError> for ErrorCode {
+    fn from(code: CastError) -> Self {
+        match code {
+            CastError::FOAR0001 => Self::FOAR0001,
+            CastError::FOAR0002 => Self::FOAR0002,
+            CastError::FOCA0001 => Self::FOCA0001,
+            CastError::FOCA0002 => Self::FOCA0002,
+            CastError::FOCA0005 => Self::FOCA0005,
+            CastError::FODT0001 => Self::FODT0001,
+            CastError::FODT0002 => Self::FODT0002,
+            CastError::FODT0003 => Self::FODT0003,
+            CastError::FONS0004 => Self::FONS0004,
+            CastError::FORG0001 => Self::FORG0001,
+            CastError::FORG0006 => Self::FORG0006,
+            CastError::FORG0008 => Self::FORG0008,
+            CastError::FORG0010 => Self::FORG0010,
+            CastError::XPTY0004 => Self::XPTY0004,
+        }
+    }
+}
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{} at {line}:{column}: {message}", self.code_name())]
 pub struct Error {
@@ -556,6 +575,7 @@ impl StaticContext {
         resolve_eqname(name, &self.namespaces)
     }
 
+    // qual:api
     /// Test a sequence against an XPath SequenceType without invoking or
     /// coercing function items. Prefixes use this context's bindings.
     pub fn matches_type(&self, items: &[Item<'_>], sequence_type: &str) -> Result<bool, Error> {
@@ -1451,46 +1471,4 @@ impl Document {
     pub fn query_typed(&self, source: &str) -> Result<Sequence<'_>, Error> {
         Query::xpath(source)?.evaluate(&DynamicContext::document(self))
     }
-}
-
-// Share the evaluator's lexical conversions and typed value comparisons with XSD.
-pub(crate) fn schema_value(
-    local: &str,
-    text: &str,
-    ns: &HashMap<String, String>,
-) -> Option<Atomic> {
-    schema::construct(local, Atomic::String(text.into()), ns)
-        .ok()?
-        .pop()
-}
-
-pub(crate) fn schema_compare(op: &str, left: &Atomic, right: &Atomic) -> bool {
-    // Partial calendar types have ordered XSD facets even though XPath
-    // does not expose their ordering through lt/gt.
-    if let (Atomic::Schema(x), Atomic::Schema(y)) = (left, right)
-        && matches!(
-            x.name.as_str(),
-            "gDay" | "gMonth" | "gMonthDay" | "gYear" | "gYearMonth"
-        )
-        && x.name == y.name
-        && let Ok(order) = schema::temporal::compare("facet", x, y, 0)
-    {
-        return match op {
-            "eq" => order.is_eq(),
-            "lt" => order.is_lt(),
-            "le" => order.is_le(),
-            "gt" => order.is_gt(),
-            "ge" => order.is_ge(),
-            _ => false,
-        };
-    }
-    operators::compare(
-        op,
-        left.clone(),
-        right.clone(),
-        false,
-        0,
-        &Collation::Codepoint,
-    )
-    .unwrap_or(false)
 }

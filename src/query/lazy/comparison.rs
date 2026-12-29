@@ -55,7 +55,7 @@ impl Query {
                     && matches!(other.primitive(), Atomic::QName(_))
                 {
                     return schema::construct("QName", value.clone(), &self.namespaces)
-                        .map_err(|code| fault((code, "invalid QName comparison operand")))?
+                        .map_err(|code| fault((code.into(), "invalid QName comparison operand")))?
                         .pop()
                         .ok_or_else(|| fault(operators::TYPE));
                 }

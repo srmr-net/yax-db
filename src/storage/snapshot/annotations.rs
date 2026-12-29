@@ -3,7 +3,7 @@ use super::{Arc, HashMap, Input, Node32, ValueKind, Write, invalid, put_count, p
 use crate::storage::snapshot::io;
 use crate::{
     NodeKind,
-    query::{Atomic, schema_value},
+    atomic::{Atomic, schema_value},
     schema::Validated,
 };
 

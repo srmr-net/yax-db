@@ -1,14 +1,14 @@
 //! XML Schema constructor functions. Resolve names at compile time and
 //! atomize the optional argument before casting it at evaluation time.
-pub(super) mod temporal;
-use super::{BigInt, ErrorCode, HashMap, integer};
-use super::ErrorCode::{FOCA0001, FOCA0002, FONS0004, FORG0001, XPTY0004};
-use crate::query::{Atomic, SchemaValue};
+pub(crate) mod temporal;
+use super::CastError::{self, FOCA0001, FOCA0002, FONS0004, FORG0001, XPTY0004};
+use super::{Atomic, BigInt, SchemaValue, ZERO_F64, integer};
 use crate::import::ncname;
+use std::collections::HashMap;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 
-type Cast<T> = Result<T, ErrorCode>;
+type Cast<T> = Result<T, CastError>;
 const SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
 const ZERO_F32: f32 = 0.0;
 const SCIENTIFIC_MIN_F32: f32 = 1e-6;
@@ -34,7 +34,7 @@ fn bounds(name: &str) -> Option<(i128, i128)> {
     })
 }
 
-pub(super) fn known(name: &str) -> bool {
+pub(crate) fn known(name: &str) -> bool {
     bounds(name).is_some()
         || matches!(
             name,
@@ -77,7 +77,7 @@ pub(super) fn known(name: &str) -> bool {
         )
 }
 
-pub(super) fn derived(name: &str, lexical: String, primitive: Option<Atomic>) -> Atomic {
+pub(crate) fn derived(name: &str, lexical: String, primitive: Option<Atomic>) -> Atomic {
     Atomic::Schema(SchemaValue {
         restrictions: Default::default(),
         name: name.into(),
@@ -86,7 +86,7 @@ pub(super) fn derived(name: &str, lexical: String, primitive: Option<Atomic>) ->
     })
 }
 
-pub(super) fn parse_double(s: &str) -> Option<f64> {
+pub(crate) fn parse_double(s: &str) -> Option<f64> {
     match s.trim_matches(SPACE) {
         "INF" | "+INF" => Some(f64::INFINITY),
         "-INF" => Some(f64::NEG_INFINITY),
@@ -158,7 +158,7 @@ fn numeric(name: &str, v: &Atomic) -> Cast<Atomic> {
     }
 }
 
-pub(super) fn float(f: f32) -> Atomic {
+pub(crate) fn float(f: f32) -> Atomic {
     let value = Atomic::Double(f as f64);
     let lexical = if !f.is_finite() {
         value.string_value()
@@ -202,7 +202,7 @@ fn string_type(name: &str, s: &str) -> Cast<Atomic> {
     Ok(derived(name, value.clone(), Some(Atomic::String(value))))
 }
 
-pub(super) fn construct(
+pub(crate) fn construct(
     name: &str,
     input: Atomic,
     ns: &HashMap<String, String>,
@@ -259,7 +259,7 @@ pub(super) fn construct(
             Boolean(b) => *b,
             Integer(i) => *i != 0,
             BigInteger(i) => i != &BigInt::ZERO,
-            Double(n) => *n != crate::query::ZERO_F64 && !n.is_nan(),
+            Double(n) => *n != ZERO_F64 && !n.is_nan(),
             Decimal(n) => !n.is_zero(),
             String(_) | UntypedAtomic(_) => match s {
                 "true" | "1" => true,

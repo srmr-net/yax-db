@@ -277,16 +277,23 @@ fn temporal<'a>(
     args: &[Sequence<'a>],
     ctx: &DynamicContext<'a>,
 ) -> Result<Sequence<'a>> {
-    Ok(schema::temporal::component(
-        name,
-        single(input)?.as_ref(),
-        args.first().map(Vec::as_slice),
-        ctx,
-    )
-    .map_err(|code| (code, "invalid temporal argument"))?
-    .into_iter()
-    .map(Item::Atomic)
-    .collect())
+    use schema::temporal::{TemporalArg, TemporalContext};
+    let second = match args.first().map(Vec::as_slice) {
+        None => TemporalArg::Absent,
+        Some([]) => TemporalArg::Empty,
+        Some([Item::Atomic(atom)]) => TemporalArg::Atomic(atom),
+        Some([Item::Atomic(atom), ..]) if name == "dateTime" => TemporalArg::Atomic(atom),
+        Some(_) => TemporalArg::Invalid,
+    };
+    let tctx = TemporalContext {
+        implicit_timezone: ctx.implicit_timezone,
+        clock: &ctx.evaluation.clock,
+    };
+    Ok(schema::temporal::component(name, single(input)?.as_ref(), second, &tctx)
+        .map_err(|code| (code.into(), "invalid temporal argument"))?
+        .into_iter()
+        .map(Item::Atomic)
+        .collect())
 }
 
 pub(super) fn compare_keys(

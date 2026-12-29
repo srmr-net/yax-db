@@ -127,8 +127,8 @@ fn node_subtype(actual: &Test, expected: &Test, registry: &crate::schema::Schema
 impl ItemType {
     fn matches_atomic(&self, value: &xdm::Atomic) -> bool {
         match self {
-            Self::Schema(_, members, _) => members.iter().any(|n| value.matches_type(n)),
-            Self::Atomic(name) => value.matches_type(name),
+            Self::Schema(_, members, _) => members.iter().any(|n| matches_atomic(value, n)),
+            Self::Atomic(name) => matches_atomic(value, name),
             _ => false,
         }
     }
@@ -243,6 +243,11 @@ impl SequenceType {
     }
 }
 
+pub(super) fn matches_atomic(value: &Atomic, target: &str) -> bool {
+    subtype(value.type_name(), target)
+        || matches!(value, Atomic::Schema(s) if s.restrictions.iter().any(|x| x == target))
+}
+
 pub(super) fn subtype(mut actual: &str, target: &str) -> bool {
     if target == "anyAtomicType" {
         return true;
@@ -339,8 +344,8 @@ pub(super) fn convert<'a>(
         for slot in &mut values {
             let value = slot.atomize()?;
             let actual = value.type_name();
-            if value.matches_type(name)
-                || matches!(item,ItemType::Schema(_,members,_) if members.iter().any(|m|value.matches_type(m)))
+            if matches_atomic(&value, name)
+                || matches!(item, ItemType::Schema(_, members, _) if members.iter().any(|m| matches_atomic(&value, m)))
             {
                 continue;
             }

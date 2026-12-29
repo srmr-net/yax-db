@@ -1,10 +1,10 @@
 use super::schema::temporal;
-use super::{BigInt, Collation, ErrorCode, HashMap, axes, functions, integer, schema};
+use super::{BigInt, CastError, Collation, ErrorCode, axes, functions, integer, schema};
 use super::ErrorCode::{FOAR0001, FOAR0002, FOCA0005, FODT0001, FODT0002, FORG0001, FOTY0012, XPTY0004};
+use crate::atomic::compare::{self as atomic_cmp, CompareOptions, promotes_to_float};
 use crate::query::{Atomic, Item, Sequence};
 use rust_decimal::Decimal;
-use num_traits::{FromPrimitive, ToPrimitive};
-use std::cmp::Ordering;
+use num_traits::FromPrimitive;
 
 pub(super) type Fault = (ErrorCode, &'static str);
 type Result<T> = std::result::Result<T, Fault>;
@@ -13,14 +13,16 @@ pub(super) const MATH: Fault = (FOAR0002, "numeric overflow");
 const ZERO: Fault = (FOAR0001, "division by zero");
 const LEXICAL: Fault = (FORG0001, "invalid lexical value");
 
-fn temporal_error(code: ErrorCode) -> Fault {
-    match code {
+fn cast_fault(code: CastError) -> Fault {
+    match ErrorCode::from(code) {
         XPTY0004 => TYPE,
         FOAR0001 => ZERO,
-        FODT0001 => (code, "calendar overflow"),
-        FODT0002 => (code, "duration overflow"),
-        FOCA0005 => (code, "NaN duration factor"),
-        _ => (code, "invalid temporal value"),
+        FOAR0002 => MATH,
+        FORG0001 => LEXICAL,
+        FODT0001 => (FODT0001, "calendar overflow"),
+        FODT0002 => (FODT0002, "duration overflow"),
+        FOCA0005 => (FOCA0005, "NaN duration factor"),
+        other => (other, "invalid operand"),
     }
 }
 
@@ -46,30 +48,13 @@ pub(super) fn single(seq: &[Item<'_>]) -> Result<Option<Atomic>> {
 }
 
 pub(super) fn numeric(a: Atomic) -> Result<Atomic> {
-    match a {
-        Atomic::UntypedAtomic(s) => schema::parse_double(&s).map(Atomic::Double).ok_or(LEXICAL),
-        Atomic::Integer(_) | Atomic::BigInteger(_) | Atomic::Decimal(_) | Atomic::Double(_) => {
-            Ok(a)
-        }
-        _ => Err(TYPE),
-    }
+    atomic_cmp::numeric(a).map_err(cast_fault)
 }
 pub(super) fn double(n: &Atomic) -> Result<f64> {
-    match n {
-        Atomic::Integer(n) => Ok(*n as f64),
-        Atomic::BigInteger(n) => n.to_f64().ok_or(MATH),
-        Atomic::Decimal(n) => n.to_f64().ok_or(MATH),
-        Atomic::Double(n) => Ok(*n),
-        _ => Err(TYPE),
-    }
+    atomic_cmp::double(n).map_err(cast_fault)
 }
 fn decimal(n: &Atomic) -> Result<Decimal> {
-    match n {
-        Atomic::Integer(i) => Ok((*i).into()),
-        Atomic::BigInteger(i) => integer::decimal(i).ok_or(MATH),
-        Atomic::Decimal(n) => Ok(*n),
-        _ => Err(TYPE),
-    }
+    atomic_cmp::decimal(n).map_err(cast_fault)
 }
 
 pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a>> {
@@ -108,16 +93,10 @@ const ZERO_F32: f32 = 0.0;
 const ZERO_F64: f64 = 0.0;
 const DECIMAL_BASE: u32 = 10;
 
-fn promotes_to_float(a: &Atomic, b: &Atomic) -> bool {
-    (a.type_name() == "float" || b.type_name() == "float")
-        && !matches!(a.type_name(), "double" | "untypedAtomic")
-        && !matches!(b.type_name(), "double" | "untypedAtomic")
-}
-
 pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atomic> {
     if matches!(a.primitive(), Atomic::Schema(_)) || matches!(b.primitive(), Atomic::Schema(_)) {
         return temporal::arithmetic(op, a.into_primitive(), b.into_primitive(), tz)
-            .map_err(temporal_error);
+            .map_err(cast_fault);
     }
     let float = promotes_to_float(&a, &b);
     let (a, b) = (numeric(a.into_primitive())?, numeric(b.into_primitive())?);
@@ -220,41 +199,6 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
     .ok_or(MATH)
 }
 
-// Value comparisons treat untyped values as strings. General comparisons
-// convert them according to the other operand before existential matching.
-fn convert(a: Atomic, b: &Atomic, general: bool) -> Result<Atomic> {
-    let Atomic::UntypedAtomic(s) = a else {
-        return Ok(a);
-    };
-    if general {
-        match b {
-            Atomic::Integer(_) | Atomic::BigInteger(_) | Atomic::Decimal(_) | Atomic::Double(_) => {
-                return numeric(Atomic::UntypedAtomic(s));
-            }
-            Atomic::Schema(v) => {
-                let name = if v.name == "dateTimeStamp" {
-                    "dateTime"
-                } else {
-                    &v.name
-                };
-                return schema::construct(name, Atomic::UntypedAtomic(s), &HashMap::new())
-                    .map_err(|code| (code, "invalid comparison operand"))?
-                    .pop()
-                    .ok_or(TYPE);
-            }
-            Atomic::Boolean(_) => {
-                return match s.trim() {
-                    "true" | "1" => Ok(Atomic::Boolean(true)),
-                    "false" | "0" => Ok(Atomic::Boolean(false)),
-                    _ => Err(LEXICAL),
-                };
-            }
-            _ => {}
-        }
-    }
-    Ok(Atomic::String(s))
-}
-
 pub(super) fn compare(
     op: &str,
     a: Atomic,
@@ -263,56 +207,14 @@ pub(super) fn compare(
     tz: i16,
     collation: &Collation,
 ) -> Result<bool> {
-    use Ordering::{Equal, Greater, Less};
-    let promote_float = promotes_to_float(&a, &b);
-    let (a, b) = (a.into_primitive(), b.into_primitive());
-    let a = convert(a, &b, general)?;
-    let b = convert(b, &a, general)?;
-    let cmp = match (&a, &b) {
-        (Atomic::String(x), Atomic::String(y)) => Some(collation.compare(x, y)),
-        (Atomic::Boolean(x), Atomic::Boolean(y)) => Some(x.cmp(y)),
-        (Atomic::QName(x), Atomic::QName(y)) => {
-            return match op {
-                "=" | "eq" => Ok(x == y),
-                "!=" | "ne" => Ok(x != y),
-                _ => Err(TYPE),
-            };
-        }
-        _ if promote_float => (double(&a)? as f32).partial_cmp(&(double(&b)? as f32)),
-        (Atomic::Double(_), _) | (_, Atomic::Double(_)) => double(&a)?.partial_cmp(&double(&b)?),
-        (Atomic::Schema(x), Atomic::Schema(y))
-            if x.name == y.name && matches!(x.name.as_str(), "base64Binary" | "hexBinary") =>
-        {
-            if x.name == "hexBinary" {
-                Some(x.lexical.cmp(&y.lexical))
-            } else {
-                use base64::{Engine, engine::general_purpose::STANDARD};
-                Some(
-                    STANDARD
-                        .decode(&x.lexical)
-                        .map_err(|_| TYPE)?
-                        .cmp(&STANDARD.decode(&y.lexical).map_err(|_| TYPE)?),
-                )
-            }
-        }
-        (Atomic::Schema(x), Atomic::Schema(y)) => {
-            Some(temporal::compare(op, x, y, tz).map_err(temporal_error)?)
-        }
-        (Atomic::BigInteger(_), _) | (_, Atomic::BigInteger(_)) => {
-            let (x, y, _) = integer::aligned(&a, &b).ok_or(TYPE)?;
-            Some(x.cmp(&y))
-        }
-        _ => Some(decimal(&a)?.cmp(&decimal(&b)?)),
-    };
-    Ok(match op {
-        "=" | "eq" => cmp == Some(Equal),
-        "!=" | "ne" => cmp != Some(Equal),
-        "<" | "lt" => cmp == Some(Less),
-        ">" | "gt" => cmp == Some(Greater),
-        "<=" | "le" => matches!(cmp, Some(Less | Equal)),
-        ">=" | "ge" => matches!(cmp, Some(Greater | Equal)),
-        _ => return Err(TYPE),
-    })
+    atomic_cmp::compare(
+        op,
+        a,
+        b,
+        CompareOptions { general, tz },
+        |x, y| collation.compare(x, y),
+    )
+    .map_err(cast_fault)
 }
 
 pub(super) fn binary<'a>(

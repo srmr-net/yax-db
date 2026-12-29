@@ -1,6 +1,6 @@
 //! Validate a document without changing its nodes or publishing partial types.
 use super::{Annotations, Declaration, Document, HashMap, NodeKind, Particle, Process, QName, SchemaRegistry, Term, TypeId, Validated, ValueKind, XSD, derivation, identity, name, namespaces, value};
-use crate::query::{Atomic, schema_value};
+use crate::atomic::{Atomic, schema_value};
 
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 

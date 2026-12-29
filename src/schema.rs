@@ -8,7 +8,7 @@ pub use validate::ValidationError;
 mod builtin;
 mod compile;
 mod compose;
-use crate::{Document, NodeKind, NodeRef, ValueKind, query::QName};
+use crate::{Document, NodeKind, NodeRef, ValueKind, atomic::QName};
 pub(crate) use builtin::atomic_parent;
 pub(crate) use compile::target_namespace;
 use std::collections::HashMap;
@@ -308,7 +308,7 @@ fn namespaces(doc: &Document, pre: usize) -> HashMap<String, String> {
 
 #[derive(Debug, Default)]
 pub(crate) struct Validated {
-    pub values: HashMap<usize, Vec<crate::query::Atomic>>,
+    pub values: HashMap<usize, Vec<crate::atomic::Atomic>>,
     pub defaults: HashMap<usize, Defaults>,
     pub nil: std::collections::HashSet<usize>,
     pub empty_content: std::collections::HashSet<usize>,
@@ -320,14 +320,6 @@ pub(crate) fn type_key(q: &QName) -> String {
         q.local.clone()
     } else {
         format!("Q{{{}}}{}", q.uri, q.local)
-    }
-}
-impl<'a> Annotations<'a> {
-    // qual:api
-    /// Return a query node only for a successfully validated snapshot.
-    pub fn validated_node(&self, pre: usize) -> Option<crate::query::Node<'a>> {
-        let types = self.validated.clone()?;
-        Some(crate::query::Node::stored(self.doc, pre)?.with_types(types))
     }
 }
 impl SchemaRegistry {

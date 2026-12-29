@@ -1,9 +1,9 @@
 //! XPath temporal operators. Calendar shifts use local fields, while
 //! subtraction and comparison use a common UTC timeline.
 use super::{Cast, NaiveDate, SchemaValue, check_months, components, date, format_duration, gregorian, ietf, pair, zone};
-use crate::query::{Atomic, DynamicContext, Item};
-use crate::query::ErrorCode::{FOAR0001, FOAR0002, FOCA0005, FODT0001, FODT0002, FODT0003, FORG0001, FORG0006, FORG0008, FORG0010, XPTY0004};
-use crate::query::schema::{derived, parse_double};
+use crate::atomic::Atomic;
+use crate::atomic::CastError::{FOAR0001, FOAR0002, FOCA0005, FODT0001, FODT0002, FODT0003, FORG0001, FORG0006, FORG0008, FORG0010, XPTY0004};
+use crate::atomic::construct::{derived, parse_double};
 use num_traits::{FromPrimitive, ToPrimitive};
 use rust_decimal::Decimal;
 use chrono::{Datelike, Days, Months};
@@ -63,7 +63,7 @@ fn fraction_digits(n: Decimal) -> String {
 
 // Accumulate signed months directly so a long aggregate does not need to
 // serialize and parse a fresh duration for every intermediate result.
-pub(in crate::query) fn add_months(sum: i64, value: &Atomic) -> Cast<i64> {
+pub(crate) fn add_months(sum: i64, value: &Atomic) -> Cast<i64> {
     let Atomic::Schema(v) = value else {
         return Err(FORG0006);
     };
@@ -73,7 +73,7 @@ pub(in crate::query) fn add_months(sum: i64, value: &Atomic) -> Cast<i64> {
     let months = magnitude(v)?.to_i64().ok_or(FODT0002)?;
     sum.checked_add(months).ok_or(FODT0002)
 }
-pub(in crate::query) fn month_total(total: i64) -> Cast<Atomic> {
+pub(crate) fn month_total(total: i64) -> Cast<Atomic> {
     duration_value(YM, total.into())
 }
 
@@ -96,14 +96,14 @@ fn duration_value(name: &str, n: Decimal) -> Cast<Atomic> {
     ))
 }
 
-pub(in crate::query) struct Calendar<'a> {
-    pub(in crate::query) day: NaiveDate,
-    pub(in crate::query) seconds: Decimal,
-    pub(in crate::query) zone: &'a str,
+pub(crate) struct Calendar<'a> {
+    pub(crate) day: NaiveDate,
+    pub(crate) seconds: Decimal,
+    pub(crate) zone: &'a str,
 }
 
 impl<'a> Calendar<'a> {
-    pub(in crate::query) fn for_picture(v: &'a SchemaValue) -> Cast<(i32, Self)> {
+    pub(crate) fn for_picture(v: &'a SchemaValue) -> Cast<(i32, Self)> {
         if kind(v) == "date" {
             let (body, zone) = zone(&v.lexical)?;
             let (year, day) = gregorian(body)?;
@@ -155,7 +155,7 @@ impl<'a> Calendar<'a> {
         })
     }
 
-    pub(in crate::query) fn utc_seconds(&self, tz: i16) -> Cast<Decimal> {
+    pub(crate) fn utc_seconds(&self, tz: i16) -> Cast<Decimal> {
         let minutes = match self.zone {
             "" => i64::from(tz),
             "Z" => 0,
@@ -230,7 +230,7 @@ impl<'a> Calendar<'a> {
     }
 }
 
-pub(in crate::query) fn compare(
+pub(crate) fn compare(
     op: &str,
     x: &SchemaValue,
     y: &SchemaValue,
@@ -301,7 +301,7 @@ fn scale(v: &SchemaValue, factor: Atomic, divide: bool) -> Cast<Atomic> {
     duration_value(kind(v), result)
 }
 
-pub(in crate::query) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Cast<Atomic> {
+pub(crate) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Cast<Atomic> {
     use Atomic::Schema;
     match (a, b) {
         (Schema(x), Schema(y)) => {
@@ -339,7 +339,7 @@ pub(in crate::query) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> C
     }
 }
 
-pub(in crate::query) fn zone_name(minutes: i16) -> String {
+pub(crate) fn zone_name(minutes: i16) -> String {
     if minutes == 0 {
         return "Z".into();
     }
@@ -359,11 +359,23 @@ fn as_schema(value: &Atomic) -> Cast<&SchemaValue> {
     }
 }
 
-pub(in crate::query) fn component(
+pub(crate) enum TemporalArg<'a> {
+    Absent,
+    Empty,
+    Atomic(&'a Atomic),
+    Invalid,
+}
+
+pub(crate) struct TemporalContext<'a> {
+    pub implicit_timezone: i16,
+    pub clock: &'a std::sync::OnceLock<chrono::DateTime<chrono::Utc>>,
+}
+
+pub(crate) fn component(
     name: &str,
     first: Option<&Atomic>,
-    second: Option<&[Item<'_>]>,
-    ctx: &DynamicContext<'_>,
+    second: TemporalArg<'_>,
+    ctx: &TemporalContext<'_>,
 ) -> Cast<Option<Atomic>> {
     use Atomic::Integer;
     if name == "implicit-timezone" {
@@ -371,10 +383,7 @@ pub(in crate::query) fn component(
             .map(Some);
     }
     if let Some(kind) = name.strip_prefix("current-") {
-        let utc = ctx
-            .evaluation
-            .clock
-            .get_or_init(|| std::time::SystemTime::now().into());
+        let utc = ctx.clock.get_or_init(|| std::time::SystemTime::now().into());
         let offset =
             chrono::FixedOffset::east_opt(i32::from(ctx.implicit_timezone) * MINUTE_I32)
                 .ok_or(FODT0003)?;
@@ -414,7 +423,7 @@ pub(in crate::query) fn component(
     let off = c.seconds - c.utc_seconds(0)?;
     Ok(Some(match part {
         "dateTime" => {
-            let Some(Item::Atomic(time)) = second.and_then(|seq| seq.first()) else {
+            let TemporalArg::Atomic(time) = second else {
                 return Ok(None);
             };
             let t = Calendar::parse(as_schema(time)?)?;
@@ -429,9 +438,9 @@ pub(in crate::query) fn component(
         }
         "adjust" => {
             let zone = match second {
-                None => Some(ctx.implicit_timezone),
-                Some([]) => None,
-                Some([Item::Atomic(zone)]) => {
+                TemporalArg::Absent => Some(ctx.implicit_timezone),
+                TemporalArg::Empty => None,
+                TemporalArg::Atomic(zone) => {
                     let delta = magnitude(as_schema(zone)?)?;
                     if delta.abs() > Decimal::from(MAX_TIMEZONE_SECONDS)
                         || !(delta % Decimal::from(MINUTE_I64)).is_zero()
@@ -444,7 +453,7 @@ pub(in crate::query) fn component(
                             .ok_or(FODT0003)?,
                     )
                 }
-                _ => return Err(XPTY0004),
+                TemporalArg::Invalid => return Err(XPTY0004),
             };
             let change = if !c.zone.is_empty() && zone.is_some() {
                 Decimal::from(i32::from(zone.unwrap_or_default()) * MINUTE_I32) - off

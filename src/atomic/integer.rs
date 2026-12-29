@@ -1,7 +1,5 @@
 //! Keep common integer values inline and promote only when necessary.
-use super::BigInt;
-use crate::query::Atomic;
-use rust_decimal::Decimal;
+use super::{Atomic, BigInt, Decimal};
 use num_traits::{Signed, ToPrimitive};
 
 const DECIMAL_BASE: u32 = 10;
@@ -36,11 +34,11 @@ impl Atomic {
     }
 }
 
-pub(super) fn decimal(n: &BigInt) -> Option<Decimal> {
+pub(crate) fn decimal(n: &BigInt) -> Option<Decimal> {
     Decimal::try_from_i128_with_scale(n.to_i128()?, 0).ok()
 }
 
-pub(super) fn round(n: BigInt, places: u64, even: bool) -> Atomic {
+pub(crate) fn round(n: BigInt, places: u64, even: bool) -> Atomic {
     if places > n.bits() {
         return Atomic::Integer(0);
     }
@@ -54,7 +52,7 @@ pub(super) fn round(n: BigInt, places: u64, even: bool) -> Atomic {
 }
 
 // Align finite decimal operands without narrowing an integer to 96 bits.
-pub(super) fn aligned(a: &Atomic, b: &Atomic) -> Option<(BigInt, BigInt, u32)> {
+pub(crate) fn aligned(a: &Atomic, b: &Atomic) -> Option<(BigInt, BigInt, u32)> {
     fn parts(n: &Atomic) -> Option<(BigInt, u32)> {
         match n {
             Atomic::Decimal(d) => Some((d.mantissa().into(), d.scale())),
@@ -72,7 +70,7 @@ pub(super) fn aligned(a: &Atomic, b: &Atomic) -> Option<(BigInt, BigInt, u32)> {
 }
 
 // Compute the quotient before applying the bounded xs:decimal result type.
-pub(super) fn quotient(x: BigInt, y: BigInt) -> Option<Decimal> {
+pub(crate) fn quotient(x: BigInt, y: BigInt) -> Option<Decimal> {
     let mut scaled = x.abs() * BigInt::from(DECIMAL_BASE).pow(Decimal::MAX_SCALE);
     let divisor = y.abs();
     for scale in (0..=Decimal::MAX_SCALE).rev() {

@@ -18,5 +18,6 @@ mod native;
 pub use native::Queries;
 pub use storage::batch::{Edit, Error as EditError, New as NewNode};
 pub use storage::snapshot::{CommitError, NodeRef, OutcomeUnknown, SnapshotMetadata};
+mod atomic;
 pub mod query;
 pub mod schema;

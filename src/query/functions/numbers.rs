@@ -175,7 +175,7 @@ impl<'n> Aggregate<'n> {
             }
             self.months = Some(
                 schema::temporal::add_months(self.months.unwrap_or(0), &a)
-                    .map_err(|code| (code, "invalid year-month duration sum"))?,
+                    .map_err(|code| (code.into(), "invalid year-month duration sum"))?,
             );
             self.count += 1;
             return Ok(());
@@ -277,7 +277,7 @@ impl<'n> Aggregate<'n> {
         }
         let mut result = if let Some(months) = self.months {
             schema::temporal::month_total(months)
-                .map_err(|code| (code, "invalid year-month duration sum"))?
+                .map_err(|code| (code.into(), "invalid year-month duration sum"))?
         } else if self.promotion >= 2 {
             let Some((f, d)) = self.floats else {
                 return Err(INVALID);
