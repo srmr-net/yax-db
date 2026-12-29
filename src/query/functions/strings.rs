@@ -8,6 +8,54 @@ pub(super) fn string(items: &[Item<'_>]) -> Result<String> {
     }
 }
 
+/// Shared by eager calls and pull-based consumers. An empty string still
+/// contributes a position, so output length cannot track separator placement.
+pub(in crate::query) struct StringBuilder {
+    pub(in crate::query) output: String,
+    separator: Option<String>,
+    first: bool,
+}
+
+impl StringBuilder {
+    pub(in crate::query) fn new(name: &str, separator: Option<&Sequence<'_>>) -> Result<Self> {
+        let separator = match (name, separator) {
+            ("codepoints-to-string", _) => None,
+            (_, None) => Some(String::new()),
+            (_, Some(items)) if items.is_empty() => return Err(TYPE),
+            (_, Some(items)) => Some(string(items)?),
+        };
+        Ok(Self {
+            output: String::new(),
+            separator,
+            first: true,
+        })
+    }
+
+    pub(in crate::query) fn push(&mut self, item: &Item<'_>) -> Result<()> {
+        if let Some(separator) = &self.separator {
+            if !self.first {
+                self.output.push_str(separator);
+            }
+            self.first = false;
+            match item {
+                Item::Atomic(Atomic::String(s) | Atomic::UntypedAtomic(s)) => {
+                    self.output.push_str(s)
+                }
+                _ => self.output.push_str(&atomize(item)?.string_value()),
+            }
+        } else {
+            let n = integer(std::slice::from_ref(item))?;
+            let ch = u32::try_from(n)
+                .ok()
+                .and_then(char::from_u32)
+                .filter(|c| !crate::import::invalid_xml_char(*c))
+                .ok_or((FOCH0001, "invalid XML codepoint"))?;
+            self.output.push(ch);
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn call<'a>(
     name: &str,
     input: &[Item<'a>],
@@ -26,30 +74,12 @@ pub(super) fn call<'a>(
             }
             Atomic::String(out)
         }
-        "string-join" => {
-            let sep = match args.first() {
-                None => String::new(),
-                Some(s) if s.is_empty() => return Err(TYPE),
-                Some(s) => string(s)?,
-            };
-            Atomic::String(
-                collections::expand(input)
-                    .iter()
-                    .map(|i| atomize(i).map(|a| a.string_value()))
-                    .collect::<Result<Vec<_>>>()?
-                    .join(&sep),
-            )
-        }
-        "codepoints-to-string" => {
-            let mut s = String::new();
-            for item in input {
-                let n = integer(std::slice::from_ref(item))?;
-                let ch=u32::try_from(n).ok().and_then(char::from_u32)
-                    .filter(|c|matches!(*c as u32,9|10|13|0x20..=0xd7ff|0xe000..=0xfffd|0x10000..=0x10ffff))
-                    .ok_or((FOCH0001,"invalid XML codepoint"))?;
-                s.push(ch)
+        "string-join" | "codepoints-to-string" => {
+            let mut builder = StringBuilder::new(name, args.first())?;
+            for item in collections::expand(input).iter() {
+                builder.push(item)?;
             }
-            Atomic::String(s)
+            Atomic::String(builder.output)
         }
         "string-to-codepoints" => {
             return Ok(string(input)?

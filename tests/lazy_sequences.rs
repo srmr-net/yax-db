@@ -418,3 +418,59 @@ fn positional_comparisons_preserve_required_errors_and_dynamic_operands() {
     check("(1 to 4)[position() = last()]", &["4"]);
     check("(1 to 4)[position() < 2.5]", &["1", "2"]);
 }
+
+#[test]
+fn string_consumers_stream_large_inputs_and_replay_typed_ranges() {
+    let ctx = DynamicContext::default();
+    let join =
+        Query::xpath("string-length(string-join#1(for $i in 1 to 1000001 return 'x'))").unwrap();
+    assert_eq!(join.evaluate(&ctx).unwrap()[0].string_value(), "1000001");
+
+    let query = Query::xquery(
+        "declare variable $points as xs:integer+ := (9, (5 to 2, 65536 to 1114111));
+         (string-length(codepoints-to-string($points)), head($points), count($points))",
+    )
+    .unwrap();
+    let values = query.evaluate(&ctx).unwrap();
+    assert_eq!(
+        values.iter().map(Item::string_value).collect::<Vec<_>>(),
+        ["1048577", "9", "1048577"]
+    );
+}
+
+#[test]
+fn streaming_strings_preserve_atomization_cardinality_and_errors() {
+    check(
+        "string-join(('', ['a', ['b']], ''), '|'), string-join((), '-'),
+         codepoints-to-string#1([65, [66, 67]])",
+        &["|a|b|", "", "ABC"],
+    );
+    for (source, code) in [
+        ("string-join((), ())", ErrorCode::XPTY0004),
+        ("string-join('a', 1 to 10000000)", ErrorCode::XPTY0004),
+        ("string-join(('a', error()))", ErrorCode::FOER0000),
+        (
+            "codepoints-to-string(65 to 4294967296)",
+            ErrorCode::FOCH0001,
+        ),
+        ("codepoints-to-string((65, '66'))", ErrorCode::XPTY0004),
+        (
+            "declare variable $v as xs:integer+ := (2 to 1); count($v)",
+            ErrorCode::XPTY0004,
+        ),
+        (
+            "declare variable $v as xs:string* := (1, 2 to 3); count($v)",
+            ErrorCode::XPTY0004,
+        ),
+    ] {
+        assert_eq!(
+            Query::xquery(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            code,
+            "{source}"
+        );
+    }
+}

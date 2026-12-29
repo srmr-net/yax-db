@@ -1089,6 +1089,13 @@ requesting the error. `Query::evaluate` still returns a vector.
   built-ins can pull arguments incrementally. Typed `*` and `+` conversions
   run item by item. Singleton contracts check for a second converted item.
   Unused untyped arguments can remain unevaluated.
+- `string-join` and `codepoints-to-string` append atomized items directly to
+  the result string. Memory for the result grows with its UTF-8 byte length.
+  Bindings made of integer literals and literal ranges replay from bounds,
+  including compatible `*` and `+` declarations. For example,
+  `declare variable $v as xs:integer+ := (9, 65536 to 1114111);`
+  allows both `codepoints-to-string($v)` and `count($v)` to read the same
+  values without caching a million individual integers.
 - `sum`, `avg`, `min` and `max` reduce computed inputs one item at a time.
   Numeric reductions retain floating-point totals or extrema alongside
   exact values so late type promotion can account for earlier inputs.

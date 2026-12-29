@@ -61,6 +61,7 @@ impl Global<'_> {
 pub(in crate::query) enum State<'a> {
     Pending(Box<(Query, Expr, DynamicContext<'a>)>, bool),
     Range(Range),
+    Ranges(Vec<Range>),
     Replay {
         source: Option<Stream<'a>>,
         prefix: Sequence<'a>,
@@ -167,6 +168,15 @@ impl<'a> Stored<'a> {
         {
             return value.clone();
         }
+        if let Some(mut ranges) = literal_ranges(e) {
+            if ranges.len() == 1 {
+                return Self::from_stream(Stream::Range(ranges.pop().unwrap()));
+            }
+            return Self::Deferred(
+                Arc::new(Mutex::new(State::Ranges(ranges))),
+                EPOCH.load(Ordering::Relaxed),
+            );
+        }
         Self::Deferred(
             Arc::new(Mutex::new(State::Pending(
                 Box::new((q.clone(), e.clone(), ctx.capture(locals))),
@@ -232,6 +242,11 @@ impl<'a> Stored<'a> {
         }
         match &*state {
             State::Range(r) => return Ok(Stream::Range(r.clone())),
+            State::Ranges(ranges) => {
+                return Ok(Stream::pull(
+                    ranges.clone().into_iter().flat_map(Stream::Range),
+                ));
+            }
             State::Failed(e) => return Err(e.clone()),
             _ => {}
         }
@@ -291,6 +306,67 @@ impl<'a> State<'a> {
             },
         }
     }
+}
+
+// Literal integer lists and ranges are replayable from their bounds. A
+// declared sequence type can be checked once without expanding the ranges.
+fn literal_ranges(expr: &Expr) -> Option<Vec<Range>> {
+    use types::{Occurrence, Operator, SequenceType};
+    let (value, required) = match &expr.kind {
+        Kind::Type(
+            Operator::Declared(
+                ty @ SequenceType::Items(_, Occurrence::Many | Occurrence::NonEmpty),
+            ),
+            value,
+        ) => (value.as_ref(), Some(ty)),
+        Kind::Sequence(_) => (expr, None),
+        _ => return None,
+    };
+    fn append(expr: &Expr, ranges: &mut Vec<Range>) -> Option<()> {
+        let (first, len) = match &expr.kind {
+            Kind::Sequence(parts) => {
+                for part in parts {
+                    append(part, ranges)?;
+                }
+                return Some(());
+            }
+            Kind::Binary(op, lo, hi) if op == "to" => {
+                let (Kind::Literal(lo), Kind::Literal(hi)) = (&lo.kind, &hi.kind) else {
+                    return None;
+                };
+                let first = lo.as_integer()?;
+                let len = hi.as_integer()? - &first + 1u8;
+                if len <= BigInt::ZERO {
+                    return Some(());
+                }
+                (first, len)
+            }
+            Kind::Literal(n) => (n.as_integer()?, 1u8.into()),
+            _ => return None,
+        };
+        ranges.push(Range {
+            first,
+            len,
+            descending: false,
+        });
+        Some(())
+    }
+    let mut ranges = Vec::new();
+    append(value, &mut ranges)?;
+    if let Some(SequenceType::Items(item, size)) = required {
+        // All emitted items are xs:integer, even when their values fit a
+        // narrower type. A variable declaration does not cast them.
+        if ranges.is_empty() {
+            if matches!(size, Occurrence::NonEmpty) {
+                return None;
+            }
+        } else if !matches!(item, types::ItemType::Any)
+            && !matches!(item, types::ItemType::Atomic(name) if types::subtype("integer", name))
+        {
+            return None;
+        }
+    }
+    Some(ranges)
 }
 
 // Count only reads that can be proved to occur at most once. In particular,

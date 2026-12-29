@@ -45,7 +45,7 @@ Each test appears once. Profile columns show **probe passes / affected results**
 | Compatibility | 5 | 0/5 | — | Keep XPath 1.0 compatibility mode separate from default evaluation. |
 | Unicode version | 5 | 0/2 | 0/5 | Match character tables to the requested Unicode release. |
 | JSON spec | 5 | 0/5 | 0/5 | Check treatment of the unrecognized RFC4627 option against the 3.1 assertions. |
-| Materialization | 4 | 0/3 | 0/4 | Stream large ranges through codepoint conversion, string joining and construction. |
+| Materialization | 4 | 0/3 | 0/4 | Resolved after the audit. All four pass in XQuery and all three applicable cases pass in XPath on both catalogs. |
 | XML editions | 4 | — | 2/4 | Distinguish fourth-edition exclusions from fifth-edition name rules. |
 | Excluded | 4 | — | 2/4 | Keep negative typedData and serialization requirements excluded while enabled. |
 | Root comparison | 4 | 0/4 | — | Parse the root slash before less-than in PathExpr-5p, 7p, 8p and 9p. |

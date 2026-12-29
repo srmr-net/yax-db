@@ -306,7 +306,9 @@ fn needs_size(e: &Expr) -> bool {
 pub(super) fn handles(name: &str) -> bool {
     matches!(
         name,
-        "sum"
+        "string-join"
+            | "codepoints-to-string"
+            | "sum"
             | "avg"
             | "min"
             | "max"
@@ -610,6 +612,18 @@ impl Query {
         let fault = |(code, msg)| Error::new(&self.source, offset, code, msg);
         let single = |v| Ok(Stream::items(vec![Item::Atomic(v)]));
         match name {
+            "string-join" | "codepoints-to-string" => {
+                let separator = args
+                    .next()
+                    .map(|s| s.atomizing().take(2).collect::<Result<Vec<_>, _>>())
+                    .transpose()?;
+                let mut builder =
+                    functions::StringBuilder::new(name, separator.as_ref()).map_err(fault)?;
+                for item in input.atomizing() {
+                    builder.push(&item?).map_err(fault)?;
+                }
+                return single(Atomic::String(builder.output));
+            }
             "head" => return Ok(input.slice(0.into(), Some(1.into()))),
             "tail" => return Ok(input.slice(1.into(), None)),
             "reverse" => return input.reverse(self, offset),
