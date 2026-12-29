@@ -251,8 +251,7 @@ impl Params {
         p.finish()
     }
     fn finish(mut self) -> Result<Self> {
-        let p = &mut self;
-        let method = p.get("method", "xml");
+        let method = self.get("method", "xml");
         if !matches!(
             method,
             "xml" | "text" | "html" | "xhtml" | "json" | "adaptive"
@@ -260,7 +259,7 @@ impl Params {
             return Err((SEPM0016, "unknown serialization method"));
         }
         let node_method = if method == "json" {
-            p.get("json-node-output-method", "xml")
+            self.get("json-node-output-method", "xml")
         } else if method == "adaptive" {
             "xml"
         } else {
@@ -270,22 +269,23 @@ impl Params {
             return Err((SEPM0016, "invalid node method"));
         }
         if matches!(node_method, "xml" | "xhtml") {
-            if !matches!(p.get("version", "1.0"), "1.0" | "1.1") {
+            if !matches!(self.get("version", "1.0"), "1.0" | "1.1") {
                 return Err((SESU0013, "unsupported XML version"));
             }
-            if p.get("undeclare-prefixes", "no") == "yes" && p.get("version", "1.0") == "1.0" {
+            if self.get("undeclare-prefixes", "no") == "yes" && self.get("version", "1.0") == "1.0" {
                 return Err((SEPM0010, "XML 1.0 cannot undeclare prefixes"));
             }
-            if p.get("omit-xml-declaration", "yes") == "yes"
-                && (p.get("standalone", "omit") != "omit"
-                    || p.get("version", "1.0") != "1.0" && p.values.contains_key("doctype-system"))
+            if self.get("omit-xml-declaration", "yes") == "yes"
+                && (self.get("standalone", "omit") != "omit"
+                    || self.get("version", "1.0") != "1.0"
+                        && self.values.contains_key("doctype-system"))
             {
                 return Err((SEPM0009, "inconsistent XML declaration parameters"));
             }
         }
-        p.xml.method = node_method.into();
+        self.xml.method = node_method.into();
         use icu_normalizer::{ComposingNormalizer as C, DecomposingNormalizer as D};
-        p.xml.normalize = match p.get("normalization-form", "none") {
+        self.xml.normalize = match self.get("normalization-form", "none") {
             "none" => None,
             "NFC" => Some(|s| C::new_nfc().normalize(s)),
             "NFD" => Some(|s| D::new_nfd().normalize(s)),
@@ -293,14 +293,14 @@ impl Params {
             "NFKD" => Some(|s| D::new_nfkd().normalize(s)),
             _ => return Err((SESU0011, "unknown normalization form")),
         };
-        if p.values.get("doctype-public").is_some_and(|s| {
+        if self.values.get("doctype-public").is_some_and(|s| {
             !s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || " \r\n-'()+,./:=?;!*#@$_%".contains(c))
-        }) || p
+        }) || self
             .values
             .get("doctype-system")
             .is_some_and(|s| s.contains('"') && s.contains('\''))
-            || p.values.get("media-type").is_some_and(|s| {
+            || self.values.get("media-type").is_some_and(|s| {
                 s.split(';')
                     .skip(1)
                     .any(|p| p.trim().to_ascii_lowercase().starts_with("charset"))
@@ -308,12 +308,12 @@ impl Params {
         {
             return Err((SEPM0016, "invalid serialization parameter"));
         }
-        let web = matches!(p.xml.method.as_str(), "html" | "xhtml");
+        let web = matches!(self.xml.method.as_str(), "html" | "xhtml");
         if web {
-            let version = p.get(
+            let version = self.get(
                 "html-version",
-                if p.xml.method == "html" {
-                    p.get("version", "4.0")
+                if self.xml.method == "html" {
+                    self.get("version", "4.0")
                 } else {
                     "5.0"
                 },
@@ -325,22 +325,22 @@ impl Params {
                 return Err((SESU0013, "unsupported HTML version"));
             }
             const HTML5_VERSION: f64 = 5.0;
-            p.xml.html5 = number == HTML5_VERSION;
+            self.xml.html5 = number == HTML5_VERSION;
         }
-        p.xml.max_char = match p.get("encoding", "UTF-8").to_ascii_lowercase().as_str() {
+        self.xml.max_char = match self.get("encoding", "UTF-8").to_ascii_lowercase().as_str() {
             "us-ascii" | "ascii" => Some(ASCII_MAX_CODEPOINT),
             "iso-8859-1" => Some(LATIN1_MAX_CODEPOINT),
             "utf-8" | "utf8" | "utf-16" | "utf-16le" | "utf-16be" => None,
             _ => return Err((SESU0007, "unsupported output encoding")),
         };
-        if web && p.get("include-content-type", "yes") == "yes" {
-            p.xml.media_type = p.get("media-type", "text/html").into();
-            p.xml.html_encoding = Some(p.get("encoding", "UTF-8").into());
+        if web && self.get("include-content-type", "yes") == "yes" {
+            self.xml.media_type = self.get("media-type", "text/html").into();
+            self.xml.html_encoding = Some(self.get("encoding", "UTF-8").into());
         }
-        p.xml.escape_uri_attributes = matches!(p.xml.method.as_str(), "html" | "xhtml")
-            && p.get("escape-uri-attributes", "yes") == "yes";
-        p.xml.indent = p.get("indent", "no") == "yes";
-        if let Some(system) = p.values.get("doctype-system") {
+        self.xml.escape_uri_attributes = matches!(self.xml.method.as_str(), "html" | "xhtml")
+            && self.get("escape-uri-attributes", "yes") == "yes";
+        self.xml.indent = self.get("indent", "no") == "yes";
+        if let Some(system) = self.values.get("doctype-system") {
             let literal = |s: &str| {
                 if !s.contains('"') {
                     Ok(format!("\"{s}\""))
@@ -350,17 +350,17 @@ impl Params {
                     Err(WRITE)
                 }
             };
-            p.xml.doctype = Some(if let Some(public) = p.values.get("doctype-public") {
+            self.xml.doctype = Some(if let Some(public) = self.values.get("doctype-public") {
                 format!(" PUBLIC {} {}", literal(public)?, literal(system)?)
             } else {
                 format!(" SYSTEM {}", literal(system)?)
             });
-        } else if p.xml.method == "html"
-            && let Some(public) = p.values.get("doctype-public")
+        } else if self.xml.method == "html"
+            && let Some(public) = self.values.get("doctype-public")
         {
-            p.xml.doctype = Some(format!(" PUBLIC \"{public}\""));
-        } else if p.xml.html5 {
-            p.xml.doctype = Some(String::new())
+            self.xml.doctype = Some(format!(" PUBLIC \"{public}\""));
+        } else if self.xml.html5 {
+            self.xml.doctype = Some(String::new())
         }
         Ok(self)
     }

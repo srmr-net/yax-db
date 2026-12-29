@@ -1,3 +1,4 @@
+mod common;
 use std::{
     fs,
     io::Write,
@@ -309,8 +310,7 @@ fn xquery_serializes_stored_and_constructed_nodes() {
         b"1 2 &amp;"
     );
     assert!(w.run(&["xquery", "db.yax", "()"]).is_empty());
-    // SAFETY: The test owns this snapshot and never modifies it while mapped.
-    let doc = unsafe { Document::open_mapped(w.0.join("db.yax")).unwrap() };
+    let doc = common::open_mapped(w.0.join("db.yax")).unwrap();
     assert_eq!(
         Query::xquery(source)
             .unwrap()

@@ -662,7 +662,7 @@ impl SchemaRegistry {
                             .keys()
                             .any(|q| w.accepts(&q.uri) && matches(d, q)))
             }
-            _ => unreachable!("first sets contain only leaves"),
+            _ => false,
         }
     }
     fn disjoint(&self, left: &[&Term], right: &[&Term]) -> Result<()> {

@@ -15,7 +15,7 @@ pub(in crate::query) fn equal(
     if nan(a) && nan(b) {
         return Ok(true);
     }
-    match operators::compare("eq", a.clone(), b.clone(), false, tz, collation) {
+    match operators::compare("eq", a.clone(), b.clone(), (false, tz), collation) {
         // Incomparable primitive types are distinct, not a type error.
         Err((XPTY0004, _)) => Ok(false),
         result => result,
@@ -187,10 +187,8 @@ fn value_equal(a: &Node<'_>, b: &Node<'_>, c: &Collation, tz: i16) -> bool {
             .all(|(x, y)| equal(x, y, c, tz).unwrap_or(false))
 }
 fn attributes(
-    lhs: &Node<'_>,
-    x: usize,
-    rhs: &Node<'_>,
-    y: usize,
+    (lhs, x): (&Node<'_>, usize),
+    (rhs, y): (&Node<'_>, usize),
     collation: &Collation,
     tz: i16,
 ) -> bool {
@@ -241,7 +239,7 @@ fn trees(left: &Node<'_>, right: &Node<'_>, collation: &Collation, tz: i16) -> b
         match (a.table().records()[x].kind(), b.table().records()[y].kind()) {
             (Document, Document) => {}
             (Element(_), Element(_)) => {
-                if !attributes(left, x, right, y, collation, tz) {
+                if !attributes((left, x), (right, y), collation, tz) {
                     return false;
                 }
                 let l = left.at(x);

@@ -790,8 +790,7 @@ impl Query {
                             op,
                             n.clone(),
                             bound.clone(),
-                            false,
-                            ctx.implicit_timezone,
+                            (false, ctx.implicit_timezone),
                             &self.collation,
                         )
                         .map_err(fault)?
@@ -801,7 +800,7 @@ impl Query {
                 }
                 Ok(Stream::items(acc))
             }
-            _ => unreachable!(),
+            _ => Err(fault(operators::TYPE)),
         }
     }
 }

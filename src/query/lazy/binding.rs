@@ -277,7 +277,8 @@ impl<'a> Stored<'a> {
                 error,
             } = &mut *state
             else {
-                unreachable!()
+                done = true;
+                return None;
             };
             if let Some(v) = prefix.get(pos) {
                 pos += 1;

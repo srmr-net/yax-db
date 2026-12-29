@@ -39,7 +39,9 @@ impl Query {
                     self.group_rows(rows, keys, members, tz)?
                 }
                 TupleOperation::Order(keys) => self.order_rows(rows, keys, tz)?,
-                TupleOperation::Emit => unreachable!(),
+                TupleOperation::Emit => {
+                    return Err(Error::new(&self.source, 0, Unsupported, "unexpected emit stage"));
+                }
             };
             tuples = Box::new(results.into_iter().map(Ok));
         }
@@ -140,7 +142,7 @@ impl Query {
             return Err(Error::new(
                 &self.source,
                 match operation {
-                    TupleOperation::Emit => unreachable!(),
+                    TupleOperation::Emit => 0,
                     TupleOperation::Order(k) => k[0].expr.offset,
                     TupleOperation::Group { keys, .. } => keys[0].offset,
                 },
@@ -149,7 +151,7 @@ impl Query {
             ));
         }
         let keys = match operation {
-            TupleOperation::Emit => unreachable!(),
+            TupleOperation::Emit => Vec::new(),
             TupleOperation::Order(specs) => specs
                 .iter()
                 .map(|spec| {

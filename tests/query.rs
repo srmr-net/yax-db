@@ -1,3 +1,4 @@
+mod common;
 use yax_db::{
     Document,
     query::{
@@ -167,8 +168,7 @@ fn compiled_paths_reuse_owned_and_mapped_snapshots() {
     let doc = Document::from_xml("<r><a>long external value é</a></r>").unwrap();
     doc.save_new(&path).unwrap();
     let query = Query::xpath("/r/a").unwrap();
-    // SAFETY: this private file stays immutable for the mapping's lifetime.
-    let mapped = unsafe { Document::open_mapped(&path) }.unwrap();
+    let mapped = common::open_mapped(&path).unwrap();
     let Item::Node(a) = query.evaluate(&DynamicContext::document(&doc)).unwrap()[0].clone() else {
         panic!()
     };

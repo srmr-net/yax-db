@@ -328,12 +328,7 @@ impl SchemaRegistry {
             .name
             .as_ref()
             .map(type_key)
-            .unwrap_or_else(|| {
-                self.types[id.0]
-                    .anonymous_key
-                    .clone()
-                    .expect("anonymous component key")
-            })
+            .unwrap_or_else(|| self.types[id.0].anonymous_key.clone().unwrap_or_default())
     }
 }
 

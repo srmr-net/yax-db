@@ -1,3 +1,4 @@
+mod common;
 use std::{fs, io};
 use yax_db::Document;
 
@@ -49,8 +50,7 @@ fn mapped_records_and_blobs_survive_replacement() -> Result<(), Box<dyn std::err
     let text = "a long external value café";
     Document::from_xml(&format!("<p:r xmlns:p='u' a='7'><e>{text}</e><f/></p:r>"))?.save(&path)?;
     let original = fs::read(&path)?;
-    // SAFETY: this test owns the directory and only replaces the file by rename.
-    let doc = unsafe { Document::open_mapped(&path)? };
+    let doc = common::open_mapped(&path)?;
     let index = doc.name_index();
     assert!(index.lookup(yax_db::NameKind::Element, "u", "r").eq([1]));
     assert!(index.lookup(yax_db::NameKind::Attribute, "", "a").eq([2]));
@@ -90,14 +90,12 @@ fn mapped_records_and_blobs_survive_replacement() -> Result<(), Box<dyn std::err
     );
     for len in [0, 63, original.len() - 1] {
         fs::write(&path, &original[..len])?;
-        // SAFETY: file is unchanged for this call and the result drops here.
-        assert!(unsafe { Document::open_mapped(&path) }.is_err());
+        assert!(common::open_mapped(&path).is_err());
     }
     let mut corrupt = original;
     corrupt[64 + 4 * 32 + 17] = 1;
     fs::write(&path, corrupt)?;
-    // SAFETY: as above.
-    assert!(unsafe { Document::open_mapped(&path) }.is_err());
+    assert!(common::open_mapped(&path).is_err());
     fs::remove_file(path)?;
     fs::remove_file(copy)?;
     fs::remove_dir_all(dir)?;

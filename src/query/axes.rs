@@ -244,8 +244,8 @@ fn indexed<'a>(
 
 pub(super) fn normalize(items: &mut Sequence<'_>) {
     items.sort_unstable_by_key(|item| match item {
-        Item::Node(n) => n.order_key(),
-        _ => unreachable!(),
+        Item::Node(n) => Some(n.order_key()),
+        _ => None,
     });
     items.dedup();
 }

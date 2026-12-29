@@ -176,7 +176,14 @@ impl Query {
             let result = match part {
                 Part::Comment(s) => b.comment(s),
                 Part::Pi(n, s) => b.processing_instruction(n, s),
-                _ => unreachable!(),
+                _ => {
+                    return Err(Error::new(
+                        &self.source,
+                        0,
+                        Unsupported,
+                        "cannot construct XML node",
+                    ));
+                }
             };
             return result.map(|_| ()).map_err(|_| {
                 Error::new(&self.source, 0, Unsupported, "cannot construct XML node")
@@ -211,7 +218,7 @@ impl Query {
                             text.push_str(&value);
                         }
                     }
-                    _ => unreachable!(),
+                    _ => return Err(fail(Unsupported, "unexpected attribute part")),
                 }
             }
             if let Some(prefix) = declaration(name) {
@@ -434,13 +441,12 @@ fn copy_subtree(
     root: usize,
     mode: CopyNamespaces,
 ) -> Result<(), BuildError> {
-    copy_with_defaults(b, d, root, mode, None, None)
+    copy_with_defaults(b, (d, root), mode, None, None)
 }
 
 pub(super) fn copy_with_defaults(
     b: &mut DocumentBuilder,
-    d: &Document,
-    root: usize,
+    (d, root): (&Document, usize),
     mode: CopyNamespaces,
     defaults: Option<&crate::schema::Validated>,
     mut retained: Option<&mut Vec<(usize, u64)>>,

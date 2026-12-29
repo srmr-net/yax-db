@@ -53,8 +53,7 @@ impl Query {
                 "lt",
                 reference.clone(),
                 key.clone(),
-                false,
-                tz,
+                (false, tz),
                 &spec.collation,
             )
             .map_err(error)?;
@@ -86,14 +85,13 @@ impl OrderKey {
         };
         let ord = match (a, b) {
             (Some(x), Some(y)) if rank(a) == 2 && rank(b) == 2 => {
-                if operators::compare("lt", x.clone(), y.clone(), false, tz, &self.collation)? {
+                if operators::compare("lt", x.clone(), y.clone(), (false, tz), &self.collation)? {
                     Ordering::Less
                 } else if operators::compare(
                     "eq",
                     x.clone(),
                     y.clone(),
-                    false,
-                    tz,
+                    (false, tz),
                     &self.collation,
                 )? {
                     Ordering::Equal

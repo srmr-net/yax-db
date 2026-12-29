@@ -7,10 +7,10 @@ use crate::query::ErrorCode::{FORG0006, Unsupported};
 // Bound nonproductive recursion even when a sequence prefix is empty.
 const MAX_STEPS: usize = 1_000_000;
 
-struct Call<'a> {
-    definition: Arc<parser::Inline>,
-    args: Vec<Stored<'a>>,
-    offset: usize,
+pub(super) struct Call<'a> {
+    pub definition: Arc<parser::Inline>,
+    pub args: Vec<Stored<'a>>,
+    pub offset: usize,
 }
 
 enum Step<'a> {
@@ -183,16 +183,9 @@ fn advance<'a>(
 pub(super) fn run<'a>(
     query: &Query,
     ctx: DynamicContext<'a>,
-    definition: &Arc<parser::Inline>,
-    args: Vec<Stored<'a>>,
+    call: Call<'a>,
     caller: &Query,
-    offset: usize,
 ) -> Result<Stream<'a>, Error> {
-    let call = Call {
-        definition: definition.clone(),
-        args,
-        offset,
-    };
     let mut remaining = MAX_STEPS;
     let (mut output, mut pending) = advance(query, &ctx, call, caller, &mut remaining)?;
     if pending.is_none() {

@@ -355,8 +355,7 @@ pub(in crate::query::functions) fn call<'a>(
     args: Vec<Sequence<'a>>,
     ctx: &DynamicContext<'a>,
     namespaces: &Arc<Bindings>,
-    source: &str,
-    offset: usize,
+    (source, offset): (&str, usize),
 ) -> std::result::Result<Sequence<'a>, Error> {
     let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
     if args[0].is_empty() {
@@ -469,11 +468,12 @@ fn json_xml(
                 b.text(s)?;
             }
         }
-        Json::Number(_, raw) => {
-            b.text(
-                raw.as_deref()
-                    .expect("XML numbers retain their source token"),
-            )?;
+        Json::Number(n, raw) => {
+            if let Some(text) = raw.as_deref() {
+                b.text(text)?;
+            } else {
+                b.text(&n.to_string())?;
+            }
         }
         Json::Bool(v) => {
             b.text(if *v { "true" } else { "false" })?;

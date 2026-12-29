@@ -111,7 +111,7 @@ pub(super) fn scalar(
             "ceiling" => n.ceil(),
             _ => rounded_double(n, p, even),
         }),
-        _ => unreachable!(),
+        _ => return Err(TYPE),
     };
     if float {
         return Ok(schema::construct("float", result, &HashMap::new())
@@ -253,7 +253,7 @@ impl<'n> Aggregate<'n> {
         };
         let combined = if select {
             let op = if self.name == "min" { "lt" } else { "gt" };
-            operators::compare(op, a.clone(), prev.clone(), false, self.tz, &self.collation)
+            operators::compare(op, a.clone(), prev.clone(), (false, self.tz), &self.collation)
                 .map(|better| if better { a } else { prev })
         } else {
             operators::arithmetic("+", prev, a, self.tz)

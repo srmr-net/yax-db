@@ -19,7 +19,7 @@ pub(super) mod signatures;
 mod strings;
 pub(super) use strings::StringBuilder;
 mod xml;
-pub(super) use higher_order::invoke;
+pub(super) use higher_order::{CallEnv, invoke};
 type Result<T> = std::result::Result<T, Fault>;
 
 fn exact_integer(items: &[Item<'_>]) -> Result<Atomic> {
@@ -40,7 +40,7 @@ fn integer(items: &[Item<'_>]) -> Result<i64> {
         Atomic::BigInteger(i) => {
             Ok(i64::try_from(&i).unwrap_or(if i < BigInt::ZERO { i64::MIN } else { i64::MAX }))
         }
-        _ => unreachable!(),
+        _ => Err(TYPE),
     }
 }
 

@@ -44,7 +44,7 @@ impl Query {
                 "<=" => a <= d,
                 ">" => b > c,
                 ">=" => b >= c,
-                _ => unreachable!(),
+                _ => return Err(Error::new(&self.source, offset, operators::TYPE.0, operators::TYPE.1)),
             });
         }
         let fault = |(c, m)| Error::new(&self.source, offset, c, m);
@@ -65,8 +65,7 @@ impl Query {
                 op,
                 operand(a, b)?,
                 operand(b, a)?,
-                true,
-                tz,
+                (true, tz),
                 &self.collation,
             )
             .map_err(fault)

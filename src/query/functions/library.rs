@@ -155,8 +155,7 @@ pub(super) fn call<'a>(
                     "eq",
                     atomize(item)?,
                     key.clone(),
-                    false,
-                    ctx.implicit_timezone,
+                    (false, ctx.implicit_timezone),
                     &col,
                 ) {
                     Ok(true) => result.push(Item::Atomic(Integer(i as i64 + 1))),
@@ -306,9 +305,9 @@ pub(super) fn compare_keys(
     for (x, y) in a.iter().zip(b) {
         let order = if nan(x) || nan(y) {
             nan(y).cmp(&nan(x))
-        } else if operators::compare("eq", x.clone(), y.clone(), false, tz, col)? {
+        } else if operators::compare("eq", x.clone(), y.clone(), (false, tz), col)? {
             Ordering::Equal
-        } else if operators::compare("lt", x.clone(), y.clone(), false, tz, col)? {
+        } else if operators::compare("lt", x.clone(), y.clone(), (false, tz), col)? {
             Ordering::Less
         } else {
             Ordering::Greater
@@ -335,7 +334,7 @@ pub(super) fn sort<'a>(
         .map(|x| vec![x])
         .collect();
     Ok(
-        sorted(members, args.as_slice(), ctx, default, source, offset)?
+        sorted(members, args.as_slice(), ctx, default, (source, offset))?
             .into_iter()
             .flatten()
             .collect(),
@@ -346,8 +345,7 @@ pub(super) fn sorted<'a>(
     args: &[Sequence<'a>],
     ctx: &DynamicContext<'a>,
     default: &Collation,
-    source: &str,
-    offset: usize,
+    (source, offset): (&str, usize),
 ) -> std::result::Result<Vec<Sequence<'a>>, Error> {
     let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
     let mut args = args.iter();

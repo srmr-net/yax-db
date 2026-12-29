@@ -56,9 +56,7 @@ fn shared_readers_exclude_writers_and_lock_survives_rename() {
 fn two_writers_one_commit_and_old_readers_stay_pinned() {
     let Fixture(ref path) = Fixture::new();
     let base = Document::open(path).unwrap();
-    // SAFETY: all writers in this private directory use atomic replacement.
-    #[allow(unsafe_code)]
-    let mapped = unsafe { Document::open_mapped(path) }.unwrap();
+    let mapped = Document::open_mapped_for_test(path).unwrap();
     let mut session = mapped.queries();
     assert_eq!(session.query("/r/text()").unwrap(), ["old"]);
     let target = base.node_ref(2).unwrap();
@@ -293,10 +291,8 @@ fn process_death_at_commit_boundaries() {
                 base.save_new(path).unwrap();
                 assert_eq!(fs::read(path).unwrap(), old);
             } else {
-                // SAFETY: the writer is dead and retries only replace the inode.
-                #[allow(unsafe_code)]
                 let live = if stage == "validated" {
-                    unsafe { Document::open_mapped(path) }.unwrap()
+                    Document::open_mapped_for_test(path).unwrap()
                 } else {
                     Document::open(path).unwrap()
                 };
@@ -476,9 +472,7 @@ fn query_publication_sync_failures() {
 #[test]
 fn query_and_edit_compete_for_one_generation() {
     let Fixture(ref path) = Fixture::new();
-    // SAFETY: this private fixture is only modified by atomic replacement.
-    #[allow(unsafe_code)]
-    let base = unsafe { Document::open_mapped(path) }.unwrap();
+    let base = Document::open_mapped_for_test(path).unwrap();
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
         let other = scope.spawn(|| {

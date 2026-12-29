@@ -138,6 +138,9 @@ impl Source {
         Ok(source)
     }
     pub(super) fn root(&self) -> Result<Element<'_>> {
+        if self.doc.table().records().is_empty() {
+            return Err(Invalid("missing schema".into()));
+        }
         let root = Element(self, 0)
             .children()
             .next()
@@ -220,7 +223,7 @@ pub(super) fn compile(
                     ..Default::default()
                 };
                 if public {
-                    let q = c.declared_name(e, true, false)?;
+                    let q = declared_name(e, true, false)?;
                     if c.registry.names.insert(q.clone(), id).is_some() {
                         return Err(Invalid(format!("duplicate type {q:?}")));
                     }
@@ -241,7 +244,7 @@ pub(super) fn compile(
                 types.push((e, id));
             }
             if matches!(e.kind()?, "key" | "unique" | "keyref") {
-                let q = c.declared_name(e, true, false)?;
+                let q = declared_name(e, true, false)?;
                 let constraint = identity::Constraint::compile(e)?;
                 if c.registry.constraints.insert(q, constraint).is_some() {
                     return Err(Invalid("duplicate identity constraint".into()));
@@ -265,7 +268,7 @@ pub(super) fn compile(
             match e.kind()? {
                 "complexType" | "simpleType" => (),
                 kind @ ("group" | "attributeGroup") => {
-                    let key = (kind == "attributeGroup", c.declared_name(e, true, false)?);
+                    let key = (kind == "attributeGroup", declared_name(e, true, false)?);
                     if c.registry
                         .groups
                         .insert(key, (source.clone(), e.1))
@@ -276,7 +279,7 @@ pub(super) fn compile(
                 }
                 "import" | "include" | "redefine" => (),
                 "notation" => {
-                    let q = c.declared_name(e, true, false)?;
+                    let q = declared_name(e, true, false)?;
                     let notation = Notation {
                         public: e.required("public")?.into(),
                         system: e.attr("system").map(String::from),
@@ -400,24 +403,53 @@ pub(super) fn compile(
     Ok(())
 }
 
-impl Compiler<'_> {
-    fn declared_name(&self, e: Element, global: bool, attr: bool) -> Result<QName> {
-        let local = e.required("name")?.trim();
-        if !ncname(local) {
-            return Err(Invalid(format!("invalid name {local}")));
-        }
-        let default = if attr {
-            e.0.defaults.attributes_qualified
-        } else {
-            e.0.defaults.elements_qualified
-        };
-        let qualified = global
-            || e.attr("form")
-                .map(qualified)
-                .transpose()?
-                .unwrap_or(default);
-        Ok(name(if qualified { &e.0.target } else { "" }, local))
+fn declared_name(e: Element, global: bool, attr: bool) -> Result<QName> {
+    let local = e.required("name")?.trim();
+    if !ncname(local) {
+        return Err(Invalid(format!("invalid name {local}")));
     }
+    let default = if attr {
+        e.0.defaults.attributes_qualified
+    } else {
+        e.0.defaults.elements_qualified
+    };
+    let qualified = global
+        || e.attr("form")
+            .map(qualified)
+            .transpose()?
+            .unwrap_or(default);
+    Ok(name(if qualified { &e.0.target } else { "" }, local))
+}
+
+fn wildcard(e: Element) -> Result<Wildcard> {
+    let process = match e.attr("processContents").unwrap_or("strict") {
+        "strict" => Process::Strict,
+        "lax" => Process::Lax,
+        "skip" => Process::Skip,
+        _ => return Err(Invalid("invalid processContents".into())),
+    };
+    let namespaces = match e.attr("namespace").unwrap_or("##any").trim() {
+        "##any" => NamespaceConstraint::Any,
+        "##other" => NamespaceConstraint::Other(e.0.target.clone()),
+        "" => return Err(Invalid("empty namespace constraint".into())),
+        list => NamespaceConstraint::OneOf(
+            list.split_whitespace()
+                .map(|s| match s {
+                    "##targetNamespace" => Ok(e.0.target.clone()),
+                    "##local" => Ok(String::new()),
+                    s if s.starts_with("##") => Err(Invalid("invalid wildcard namespace".into())),
+                    _ => Ok(s.to_owned()),
+                })
+                .collect::<Result<_>>()?,
+        ),
+    };
+    Ok(Wildcard {
+        process,
+        namespaces,
+    })
+}
+
+impl Compiler<'_> {
     fn resolve(&self, e: Element, value: &str) -> Result<TypeId> {
         if let Some(key) = self.original_bases.get(&e.key()) {
             return Ok(self.ids[key]);
@@ -495,7 +527,7 @@ impl Compiler<'_> {
             if attr || !matches!(child.kind()?, "key" | "unique" | "keyref") {
                 return Err(Invalid("invalid declaration child".into()));
             }
-            constraints.push(self.declared_name(child, true, false)?);
+            constraints.push(declared_name(child, true, false)?);
         }
         let type_id = match (e.attr("type"), inline) {
             (Some(v), None) => self.resolve(e, v)?,
@@ -531,7 +563,7 @@ impl Compiler<'_> {
             )?,
             constraints,
             reference: false,
-            name: self.declared_name(e, global, attr)?,
+            name: declared_name(e, global, attr)?,
             type_id,
             required,
             nillable: e.boolean("nillable")?,
@@ -721,7 +753,7 @@ impl Compiler<'_> {
                     work.extend(children.into_iter().rev());
                 }
                 "anyAttribute" if def.attribute_wildcard.is_none() => {
-                    def.attribute_wildcard = Some(self.wildcard(child)?)
+                    def.attribute_wildcard = Some(wildcard(child)?)
                 }
                 "sequence" | "choice" | "all" | "group" if def.content.is_none() => {
                     def.content = Some(self.particle(child, 0)?)
@@ -749,35 +781,6 @@ impl Compiler<'_> {
             .ok_or_else(|| Invalid("unknown schema group".into()))?;
         Ok(Element(source, *pre))
     }
-    fn wildcard(&self, e: Element) -> Result<Wildcard> {
-        let process = match e.attr("processContents").unwrap_or("strict") {
-            "strict" => Process::Strict,
-            "lax" => Process::Lax,
-            "skip" => Process::Skip,
-            _ => return Err(Invalid("invalid processContents".into())),
-        };
-        let namespaces = match e.attr("namespace").unwrap_or("##any").trim() {
-            "##any" => NamespaceConstraint::Any,
-            "##other" => NamespaceConstraint::Other(e.0.target.clone()),
-            "" => return Err(Invalid("empty namespace constraint".into())),
-            list => NamespaceConstraint::OneOf(
-                list.split_whitespace()
-                    .map(|s| match s {
-                        "##targetNamespace" => Ok(e.0.target.clone()),
-                        "##local" => Ok(String::new()),
-                        s if s.starts_with("##") => {
-                            Err(Invalid("invalid wildcard namespace".into()))
-                        }
-                        _ => Ok(s.to_owned()),
-                    })
-                    .collect::<Result<_>>()?,
-            ),
-        };
-        Ok(Wildcard {
-            process,
-            namespaces,
-        })
-    }
     fn particle(&self, e: Element, depth: usize) -> Result<Particle> {
         if depth >= MAX_GROUP_NESTING_DEPTH {
             return Err(Unsupported("nested model group depth".into()));
@@ -799,7 +802,7 @@ impl Compiler<'_> {
         }
         let term = match e.kind()? {
             "element" => Term::Element(self.declaration(e, false, false)?),
-            "any" => Term::Any(self.wildcard(e)?),
+            "any" => Term::Any(wildcard(e)?),
             "group" => {
                 let group = self.group(e, false)?;
                 let mut children = group.children();

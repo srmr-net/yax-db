@@ -157,11 +157,7 @@ impl SchemaRegistry {
             for ((key, bound), bindings) in
                 restriction.facets.iter().zip(&restriction.facet_namespaces)
             {
-                let number = || {
-                    bound
-                        .parse::<usize>()
-                        .expect("checked during schema compilation")
-                };
+                let number = || bound.parse::<usize>().unwrap_or(0);
                 let valid = match key.as_str() {
                     "whiteSpace" => true,
                     "length" => value.length() == number(),

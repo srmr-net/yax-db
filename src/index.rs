@@ -155,7 +155,9 @@ impl NameIndex<'_> {
                 let values = attrs.values.get_or_init(|| {
                     let mut map = HashMap::<&str, Hits>::new();
                     for &pre in &attrs.positions {
-                        let text = self.doc.value(pre as usize).expect("validated attribute");
+                        let Some(text) = self.doc.value(pre as usize) else {
+                            continue;
+                        };
                         map.entry(text)
                             .and_modify(|hits| hits.push(pre))
                             .or_insert(Hits::One(pre));

@@ -31,9 +31,7 @@ fn move_rename_insert_and_reopen_keep_live_references() {
         .unwrap()
         .save_new(&path)
         .unwrap();
-    // SAFETY: the private base file stays unchanged until the mapping is dropped.
-    #[allow(unsafe_code)]
-    let base = unsafe { Document::open_mapped(&path) }.unwrap();
+    let base = Document::open_mapped_for_test(&path).unwrap();
     let r = |p| base.node_ref(p).unwrap();
     let mut old_queries = base.queries();
     assert_eq!(
@@ -353,9 +351,7 @@ fn run_sequence(mut seed: u32) {
         };
         doc.commit(&path, &[edit]).unwrap();
         doc = Document::open(&path).unwrap();
-        // SAFETY: this test exclusively owns the path and only replaces files.
-        #[allow(unsafe_code)]
-        let mapped = unsafe { Document::open_mapped(&path) }.unwrap();
+        let mapped = Document::open_mapped_for_test(&path).unwrap();
         let mut expected = String::from("<r>");
         for (_, name, value) in &model {
             expected.push_str(&format!(r#"<{name} k="{value}"/>"#));

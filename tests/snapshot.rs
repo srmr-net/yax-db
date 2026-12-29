@@ -1,3 +1,4 @@
+mod common;
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -31,8 +32,7 @@ fn reject(path: &Path, bytes: &[u8]) {
         Document::open(path).unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
-    // SAFETY: this private fixture stays unchanged for the entire call.
-    let err = unsafe { Document::open_mapped(path) }.unwrap_err();
+    let err = common::open_mapped(path).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }
 
@@ -91,8 +91,7 @@ fn sparse_ids_survive_owned_and_mapped_round_trips() -> io::Result<()> {
     }
     sign(&mut bytes);
     fs::write(&path, &bytes)?;
-    // SAFETY: the source remains untouched until both readers drop.
-    let mapped = unsafe { Document::open_mapped(&path)? };
+    let mapped = common::open_mapped(&path)?;
     let owned = Document::open(&path)?;
     for doc in [&owned, &mapped] {
         assert_eq!(doc.metadata().generation, 9);
@@ -212,8 +211,7 @@ fn declarations_survive_rebuild_and_mapped_reopen() {
     let updated = original
         .commit(&path, &[Edit::Value(value, "new")])
         .unwrap();
-    // SAFETY: this fixture is private, and no subsequent writes occur.
-    let mapped = unsafe { Document::open_mapped(&path) }.unwrap();
+    let mapped = common::open_mapped(&path).unwrap();
     for doc in [&updated, &mapped, &Document::open(&path).unwrap()] {
         assert_eq!(doc.resolve(value), Some(4));
         let mut out = Vec::new();
@@ -268,8 +266,7 @@ fn mapped_update_candidate_round_trips_without_mutating_the_base() {
         .save_new(&path)
         .unwrap();
     let bytes = fs::read(&path).unwrap();
-    // SAFETY: the input is private and only the separate result path is written.
-    let base = unsafe { Document::open_mapped(&path).unwrap() };
+    let base = common::open_mapped(&path).unwrap();
     let result =
         Query::xquery("insert node /r/* before /r/*, replace value of node /r/*/@id with 2")
             .unwrap()
@@ -327,9 +324,7 @@ fn publish_bound_query_and_preserve_namespace_scope() {
         assert!(matches!(stale.commit(&path), Err(CommitError::Conflict)));
     }
     let reopened = Document::open(&path).unwrap();
-    // SAFETY: this private file is only replaced via managed commits.
-    #[allow(unsafe_code)]
-    let pinned = unsafe { Document::open_mapped(&path) }.unwrap();
+    let pinned = common::open_mapped(&path).unwrap();
     let edited = reopened
         .commit(&path, &[Edit::Value(base.node_ref(3).unwrap(), "new")])
         .unwrap();
@@ -448,9 +443,7 @@ fn typed_snapshots_round_trip_without_a_registry() {
     drop(r);
     let bytes = fs::read(&path).unwrap();
     let query=Query::xquery("(data(/r/n) instance of xs:int, data(/r/n), nilled(/r/absent),empty(data(/r/absent)),sum(/r/nums),string(data(/r/q)),namespace-uri-from-QName(data(/r/q)),data(/r/@enabled) instance of xs:boolean)").unwrap();
-    for d in [Document::open(&path).unwrap(), unsafe {
-        Document::open_mapped(&path).unwrap()
-    }] {
+    for d in [Document::open(&path).unwrap(), common::open_mapped(&path).unwrap()] {
         let mut ctx = DynamicContext::default();
         ctx.set_focus(Item::Node(Node::stored(&d, 0).unwrap()), 1, 1)
             .unwrap();
@@ -471,7 +464,7 @@ fn typed_snapshots_round_trip_without_a_registry() {
     corrupt[len..].copy_from_slice(&hash);
     fs::write(&path, corrupt).unwrap();
     assert!(Document::open(&path).is_err());
-    assert!(unsafe { Document::open_mapped(&path) }.is_err());
+    assert!(common::open_mapped(&path).is_err());
 }
 
 #[test]
@@ -629,9 +622,7 @@ fn skip_updates_persist_only_surviving_type_information() {
         .commit(&path)
         .unwrap();
     let check=Query::xpath("(data(/r/n) instance of xs:untypedAtomic, data(/r/@renamed) instance of xs:untypedAtomic, sum(/r/values[1]),sum(/r/values[2]),nilled(/r/empty),empty(data(/r/empty)),/r instance of element(*,xs:untyped))").unwrap();
-    for doc in [Document::open(&path).unwrap(), unsafe {
-        Document::open_mapped(&path).unwrap()
-    }] {
+    for doc in [Document::open(&path).unwrap(), common::open_mapped(&path).unwrap()] {
         assert_eq!(doc.metadata().generation, base.metadata().generation + 2);
         assert_eq!(doc.resolve(n), Some(5));
         assert_eq!(doc.resolve(values), Some(7));

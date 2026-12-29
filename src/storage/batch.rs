@@ -439,7 +439,7 @@ impl<'a> Output<'a> {
             }
             Item::Comment(s) => self.builder.comment(s)?,
             Item::Instruction(n, s) => self.builder.processing_instruction(n, s)?,
-            Item::Text(_) => unreachable!(),
+            Item::Text(_) => return Err(Error::InvalidXml),
         };
         self.builder.table.assign_id(pre, id);
         Ok(())

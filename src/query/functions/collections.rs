@@ -204,8 +204,7 @@ pub(super) fn call<'a>(
     args: Vec<Sequence<'a>>,
     ctx: &DynamicContext<'a>,
     col: &Collation,
-    source: &str,
-    offset: usize,
+    (source, offset): (&str, usize),
 ) -> std::result::Result<Sequence<'a>, Error> {
     let err = |(code, msg): Fault| Error::new(source, offset, code, msg);
     let array = |v| Ok(vec![Item::Function(FunctionItem::array(v))]);
@@ -441,11 +440,10 @@ pub(super) fn call<'a>(
                 &args[1..],
                 ctx,
                 col,
-                source,
-                offset,
+                (source, offset),
             )?);
         }
-        _ => unreachable!(),
+        _ => return Err(err(TYPE)),
     }
     array(out)
 }

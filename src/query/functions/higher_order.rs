@@ -5,15 +5,24 @@ use crate::query::{Arc, Bindings, DecimalFormats, Error, ErrorValue, FN, Functio
 use crate::query::ErrorCode::{FOER0000, XPTY0117};
 use std::result::Result as StdResult;
 
+pub(in crate::query) struct CallEnv<'a> {
+    pub collation: &'a Collation,
+    pub namespaces: &'a Arc<Bindings>,
+    pub formats: &'a Arc<DecimalFormats>,
+}
+
 pub(in crate::query) fn invoke<'a>(
     name: &str,
     mut args: Vec<Sequence<'a>>,
     ctx: &DynamicContext<'a>,
-    collation: &Collation,
-    namespaces: &Arc<Bindings>,
-    formats: &Arc<DecimalFormats>,
+    env: CallEnv<'_>,
     (source, offset): (&str, usize),
 ) -> StdResult<Sequence<'a>, Error> {
+    let CallEnv {
+        collation,
+        namespaces,
+        formats,
+    } = env;
     let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
     if signatures::extended(name, args.len()).is_some() {
         let signature = signatures::builtin(name, args.len());
@@ -47,17 +56,17 @@ pub(in crate::query) fn invoke<'a>(
             return Err(e);
         }
         "apply" | "random-number-generator" => {
-            return collections::call(name, args, ctx, collation, source, offset);
+            return collections::call(name, args, ctx, collation, (source, offset));
         }
         n if n.starts_with("map:") || n.starts_with("array:") => {
-            return collections::call(name, args, ctx, collation, source, offset);
+            return collections::call(name, args, ctx, collation, (source, offset));
         }
         n if n.starts_with("format-") => {
             let input = args.remove(0);
             return picture::call(n, input, args, namespaces, formats).map_err(error);
         }
         "parse-json" | "json-to-xml" | "json-doc" => {
-            return data::json::call(name, args, ctx, namespaces, source, offset);
+            return data::json::call(name, args, ctx, namespaces, (source, offset));
         }
         "sort" => return super::library::sort(args, ctx, collation, source, offset),
         "function-lookup" => {
@@ -87,7 +96,11 @@ pub(in crate::query) fn invoke<'a>(
                 return Ok(vec![]);
             }
             return Ok(vec![Item::Function(FunctionItem::new(
-                &q, n, collation, namespaces, formats, ctx,
+                (&q, n),
+                collation,
+                namespaces,
+                formats,
+                ctx,
             ))]);
         }
         "for-each" | "filter" | "for-each-pair" | "fold-left" | "fold-right" => {}
@@ -140,7 +153,7 @@ pub(in crate::query) fn invoke<'a>(
                 out = apply(vec![vec![item], out])?;
             }
         }
-        _ => unreachable!(),
+        _ => return Err(error(TYPE)),
     }
     Ok(out)
 }

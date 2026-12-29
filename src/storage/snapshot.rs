@@ -261,6 +261,13 @@ impl Document {
         )?)
     }
 
+    #[cfg(test)]
+    #[allow(unsafe_code)]
+    pub(crate) fn open_mapped_for_test(path: impl AsRef<Path>) -> io::Result<Self> {
+        // SAFETY: test fixtures are private to the test and only modified via atomic replacement.
+        unsafe { Self::open_mapped(path) }
+    }
+
     fn checked(
         table: NodeTable,
         storage: Storage,

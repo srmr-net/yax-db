@@ -11,8 +11,7 @@ fn bind_copy<'a>(ctx: &mut DynamicContext<'a>, name: &Option<QName>, copy: Node<
     if let Some(name) = name {
         ctx.bind(name.clone(), vec![Item::Node(copy)]);
     } else {
-        ctx.set_focus(Item::Node(copy), 1, 1)
-            .expect("singleton focus");
+        let _ = ctx.set_focus(Item::Node(copy), 1, 1);
     }
 }
 
@@ -311,8 +310,7 @@ fn rebuild_document(
             let mut ids = vec![];
             copy_with_defaults(
                 &mut b,
-                &doc,
-                0,
+                (&doc, 0),
                 CopyNamespaces::default(),
                 Some(&types),
                 Some(&mut ids),

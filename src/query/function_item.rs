@@ -129,8 +129,7 @@ impl<'a> FunctionItem<'a> {
         }
     }
     pub(super) fn new(
-        name: &QName,
-        arity: usize,
+        (name, arity): (&QName, usize),
         collation: &Collation,
         namespaces: &Arc<Bindings>,
         formats: &Arc<DecimalFormats>,
@@ -544,7 +543,16 @@ impl<'a> FunctionItem<'a> {
                 };
                 if name.is_some() && !definition.is_updating() {
                     let out = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
-                        tail::run(query, ctx, definition, args, caller, offset)
+                        tail::run(
+                            query,
+                            ctx,
+                            tail::Call {
+                                definition: definition.clone(),
+                                args,
+                                offset,
+                            },
+                            caller,
+                        )
                     })?;
                     return convert_stream(
                         out,
@@ -642,9 +650,11 @@ impl<'a> FunctionItem<'a> {
                     &functions::signatures::key(name),
                     args,
                     &ctx,
-                    collation,
-                    namespaces,
-                    formats,
+                    functions::CallEnv {
+                        collation,
+                        namespaces,
+                        formats,
+                    },
                     (source, offset),
                 )
             }

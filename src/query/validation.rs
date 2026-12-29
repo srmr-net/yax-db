@@ -138,8 +138,7 @@ impl Mode {
             let fail = |_| (XQDY0027, "cannot apply schema defaults".into());
             construct::copy_with_defaults(
                 &mut b,
-                doc,
-                0,
+                (doc, 0),
                 CopyNamespaces::default(),
                 Some(&types),
                 None,
@@ -368,8 +367,7 @@ impl<'a> crate::schema::Annotations<'a> {
         let mut b = crate::DocumentBuilder::default();
         construct::copy_with_defaults(
             &mut b,
-            doc,
-            0,
+            (doc, 0),
             CopyNamespaces::default(),
             Some(types),
             None,

@@ -1413,8 +1413,7 @@ impl Query {
             }
             Kind::Reference(name, arity) => {
                 return Ok(vec![Item::Function(FunctionItem::new(
-                    name,
-                    *arity,
+                    (name, *arity),
                     &self.collation,
                     &self.namespaces,
                     &self.formats,
@@ -1436,9 +1435,11 @@ impl Query {
                     name,
                     values,
                     ctx,
-                    &self.collation,
-                    &self.namespaces,
-                    &self.formats,
+                    functions::CallEnv {
+                        collation: &self.collation,
+                        namespaces: &self.namespaces,
+                        formats: &self.formats,
+                    },
                     (&self.source, expr.offset),
                 );
             }

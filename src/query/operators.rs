@@ -83,7 +83,7 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
             Atomic::Decimal(n) if n.is_zero() => Atomic::Decimal(Decimal::ZERO),
             Atomic::Decimal(n) => Atomic::Decimal(-n),
             Atomic::Double(f) => Atomic::Double(-f),
-            _ => unreachable!(),
+            _ => return Err(TYPE),
         }
     };
     Ok(vec![Item::Atomic(value)])
@@ -203,8 +203,7 @@ pub(super) fn compare(
     op: &str,
     a: Atomic,
     b: Atomic,
-    general: bool,
-    tz: i16,
+    (general, tz): (bool, i16),
     collation: &Collation,
 ) -> Result<bool> {
     atomic_cmp::compare(
@@ -272,7 +271,7 @@ pub(super) fn binary<'a>(
             };
             match op {
                 "eq" | "ne" | "lt" | "le" | "gt" | "ge" => {
-                    Atomic::Boolean(compare(op, x, y, false, tz, collation)?)
+                    Atomic::Boolean(compare(op, x, y, (false, tz), collation)?)
                 }
                 _ => arithmetic(op, x, y, tz)?,
             }

@@ -87,7 +87,7 @@ impl<R: BufRead> Transcoded<R> {
                         .push(c.map_err(|_| invalid("unpaired UTF-16 surrogate"))?);
                 }
             }
-            Utf8 => unreachable!(),
+            Utf8 => return Ok(()),
         }
         Ok(())
     }

@@ -135,7 +135,7 @@ pub(super) fn call<'a>(
                     });
                     Atomic::String(result.into())
                 }
-                _ => unreachable!(),
+                _ => return Err(TYPE),
             }
         }
     };

@@ -171,7 +171,7 @@ impl Document {
                     start(&mut builder, reader.resolver(), &tag)?;
                     depth += 1;
                 }
-                Event::Empty(_) => unreachable!("empty elements are expanded"),
+                Event::Empty(_) => return Err(Invalid("unexpected unexpanded empty element")),
                 Event::End(_) => {
                     builder.end_element()?;
                     depth -= 1;

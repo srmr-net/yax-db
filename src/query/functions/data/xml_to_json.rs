@@ -111,14 +111,13 @@ fn quote(
 
 fn scalar(
     d: &Document,
-    start: usize,
-    end: usize,
+    range: std::ops::Range<usize>,
     local: &str,
     escaped: bool,
     out: &mut String,
 ) -> Result<()> {
     let mut text = String::new();
-    for p in start..end {
+    for p in range {
         match d.table().records()[p].kind() {
             NodeKind::Value(ValueKind::Text) => text.push_str(d.value(p).ok_or(INVALID)?),
             NodeKind::Value(ValueKind::Comment | ValueKind::ProcessingInstruction(_)) => (),
@@ -247,7 +246,7 @@ pub(super) fn convert(node: &Node<'_>, options: Option<&Sequence<'_>>) -> Result
                 empty: true,
             });
         } else {
-            scalar(d, p, next, name.local, attrs.escaped, &mut out)?;
+            scalar(d, p..next, name.local, attrs.escaped, &mut out)?;
             p = next;
         }
     }

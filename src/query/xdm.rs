@@ -169,8 +169,11 @@ impl<'a> Node<'a> {
     }
     pub(super) fn at(&self, pre: usize) -> Self {
         Self {
+            tree: self.tree.clone(),
+            types: self.types.clone(),
             pre,
-            ..self.clone()
+            stored: self.stored,
+            root: self.root,
         }
     }
     pub fn string_value(&self) -> String {

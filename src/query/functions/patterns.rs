@@ -148,7 +148,7 @@ pub(super) fn call<'a>(
             )]
         }
         "tokenize" => regex.tokenize(&text).map_err(fault)?.map(string).collect(),
-        _ => unreachable!(),
+        _ => return Err(TYPE),
     })
 }
 

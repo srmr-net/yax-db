@@ -157,9 +157,7 @@ impl<'a> UpdateExpr<'a> {
             .into());
         }
         let mut context = context.clone();
-        context
-            .set_focus(Item::Node(update_focus(base, &context)), 1, 1)
-            .expect("singleton focus");
+        let _ = context.set_focus(Item::Node(update_focus(base, &context)), 1, 1);
         let mut list = PendingUpdateList::new(base);
         list.sink.roots[0] = update_focus(base, &context);
         self.collect(&context, &mut list)?;
@@ -425,7 +423,7 @@ impl<'a> Sink<'a> {
                 return Err(UpdateError::SnapshotMismatch);
             }
             sink.roots
-                .push(Node::stored(doc, 0).expect("document root"));
+                .push(Node::stored(doc, 0).ok_or(UpdateError::SnapshotMismatch)?);
         }
         Ok(sink)
     }
@@ -824,9 +822,7 @@ impl Query {
         context: &DynamicContext<'a>,
     ) -> Result<PendingUpdateList<'a>> {
         let mut context = context.clone();
-        context
-            .set_focus(Item::Node(update_focus(base, &context)), 1, 1)
-            .expect("singleton focus");
+        let _ = context.set_focus(Item::Node(update_focus(base, &context)), 1, 1);
         let sink = Sink::new(vec![update_focus(base, &context)]);
         let sink = self.evaluate_updates(context, sink)?;
         Ok(PendingUpdateList { base, sink })
