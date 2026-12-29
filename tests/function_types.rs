@@ -1,18 +1,8 @@
 use yax_db::query::{Atomic, DynamicContext, ErrorCode::*, Item, Query};
 
-fn check(expr: &str, expected: &[&str]) {
-    for q in [Query::xpath(expr), Query::xquery(expr)] {
-        let values = q
-            .unwrap_or_else(|e| panic!("{expr}: {e}"))
-            .evaluate(&DynamicContext::default())
-            .unwrap_or_else(|e| panic!("{expr}: {e}"));
-        assert_eq!(
-            values.iter().map(Item::string_value).collect::<Vec<_>>(),
-            expected,
-            "{expr}"
-        );
-    }
-}
+#[path = "common/eval.rs"]
+mod eval;
+use eval::check;
 
 #[test]
 fn parameter_and_result_variance_and_cardinality() {

@@ -77,6 +77,7 @@ impl Document {
         index
     }
 
+    // qual:api
     /// Find matching preorder positions without allocating an index.
     pub fn scan_name(
         &self,

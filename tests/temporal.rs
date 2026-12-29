@@ -1,15 +1,8 @@
 use yax_db::query::{DynamicContext, ErrorCode::*, Item, Query};
 
-fn check(source: &str, expected: &[&str]) {
-    for query in [Query::xpath(source), Query::xquery(source)] {
-        let items = query.unwrap().evaluate(&DynamicContext::default()).unwrap();
-        assert_eq!(
-            items.iter().map(Item::string_value).collect::<Vec<_>>(),
-            expected,
-            "{source}"
-        );
-    }
-}
+#[path = "common/eval.rs"]
+mod eval;
+use eval::check;
 
 #[test]
 fn local_calendar_shifts_clamp_and_preserve_offsets() {

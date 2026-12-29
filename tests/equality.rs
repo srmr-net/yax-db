@@ -5,19 +5,11 @@ use yax_db::{
 
 const UCA: &str = "http://www.w3.org/2013/collation/UCA";
 
+#[path = "common/eval.rs"]
+mod eval;
+
 fn check(expr: &str, expected: &[&str]) {
-    let expr = expr.replace("UCA?", &format!("{UCA}?"));
-    for q in [Query::xpath(&expr), Query::xquery(&expr)] {
-        let values = q
-            .unwrap()
-            .evaluate(&DynamicContext::default())
-            .unwrap_or_else(|e| panic!("{expr}: {e}"));
-        assert_eq!(
-            values.iter().map(Item::string_value).collect::<Vec<_>>(),
-            expected,
-            "{expr}"
-        );
-    }
+    eval::check(&expr.replace("UCA?", &format!("{UCA}?")), expected);
 }
 
 #[test]

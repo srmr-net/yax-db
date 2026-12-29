@@ -3,16 +3,9 @@ use yax_db::{
     query::{DynamicContext, ErrorCode::*, ErrorPhase, Item, Query},
 };
 
-fn check(source: &str, expected: &[&str]) {
-    for query in [Query::xpath(source), Query::xquery(source)] {
-        let values = query.unwrap().evaluate(&DynamicContext::default()).unwrap();
-        assert_eq!(
-            values.iter().map(Item::string_value).collect::<Vec<_>>(),
-            expected,
-            "{source}"
-        );
-    }
-}
+#[path = "common/eval.rs"]
+mod eval;
+use eval::check;
 
 #[test]
 fn effective_boolean_and_lazy_branches() {

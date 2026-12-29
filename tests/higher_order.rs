@@ -3,19 +3,9 @@ use yax_db::{
     query::{Atomic, DynamicContext, ErrorCode::*, Item, Language, QName, Query, StaticContext},
 };
 
-fn check(source: &str, expected: &[&str]) {
-    for query in [Query::xpath(source), Query::xquery(source)] {
-        let values = query
-            .unwrap_or_else(|e| panic!("{source}: {e}"))
-            .evaluate(&DynamicContext::default())
-            .unwrap_or_else(|e| panic!("{source}: {e}"));
-        assert_eq!(
-            values.iter().map(Item::string_value).collect::<Vec<_>>(),
-            expected,
-            "{source}"
-        );
-    }
-}
+#[path = "common/eval.rs"]
+mod eval;
+use eval::check;
 
 #[test]
 fn lookup_by_expanded_name_and_exact_arity() {

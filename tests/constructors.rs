@@ -5,19 +5,9 @@ use yax_db::{
     },
 };
 
-fn check(source: &str, expected: &[&str]) {
-    for query in [Query::xpath(source), Query::xquery(source)] {
-        let items = query
-            .unwrap()
-            .evaluate(&DynamicContext::default())
-            .unwrap_or_else(|e| panic!("{source}: {e}"));
-        assert_eq!(
-            items.iter().map(Item::string_value).collect::<Vec<_>>(),
-            expected,
-            "{source}"
-        );
-    }
-}
+#[path = "common/eval.rs"]
+mod eval;
+use eval::check;
 
 #[test]
 fn numeric_bounds_conversion_and_promotion() {

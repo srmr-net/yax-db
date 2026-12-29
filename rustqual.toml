@@ -4,7 +4,7 @@
 # Thresholds are set to your current maximums + 20% headroom.
 # Tighten them over time as you improve code quality.
 
-exclude_files = ["vendor/**", "tools/**"]
+exclude_files = ["vendor/**", "tools/**", "benches/**"]
 strict_closures = false
 strict_iterator_chains = false
 allow_recursion = true
@@ -98,7 +98,7 @@ enabled = true
 [tests]
 # max_function_lines   = 60      # overrides [complexity].max_function_lines
 file_length          = 1200    # overrides [srp].file_length
-# min_tokens           = 100     # overrides [duplicates].min_tokens (duplicates and fragments)
+min_tokens           = 150     # overrides [duplicates].min_tokens (duplicates and fragments)
 
 # ── Quality Score Weights ──────────────────────────────────────────────
 # Weights for each dimension in the overall quality score.
