@@ -5,6 +5,10 @@ use std::{
     ffi::{CString, c_char, c_void},
     ptr::NonNull,
 };
+
+const WORDS_BUF_LEN: usize = 1024;
+const DATE_NAME_BUF_LEN: usize = 128;
+const ZONE_NAME_BUF_LEN: usize = 64;
 unsafe extern "C" {
     fn yax_zone(
         id: *const u16,
@@ -100,7 +104,7 @@ pub(super) fn words(lang: &str, n: i64, modifier: &str) -> Option<String> {
         _ => "%spellout-ordinal",
     };
     let rule: Vec<_> = rule.encode_utf16().collect();
-    let mut buf = [0; 1024];
+    let mut buf = [0; WORDS_BUF_LEN];
     let len = unsafe {
         yax_words(
             lang.as_ptr(),
@@ -115,7 +119,7 @@ pub(super) fn words(lang: &str, n: i64, modifier: &str) -> Option<String> {
 }
 pub(super) fn date_name(lang: &str, month: bool, index: u32) -> Option<String> {
     let lang = CString::new(lang).ok()?;
-    let mut buf = [0; 128];
+    let mut buf = [0; DATE_NAME_BUF_LEN];
     // SAFETY: ICU receives a NUL-terminated locale and the capacity in UTF-16 units.
     let len = unsafe {
         yax_date_name(
@@ -136,7 +140,7 @@ pub(super) fn zone(place: &str, instant: i64, offset: i16) -> Option<(i16, Strin
         place.to_owned()
     };
     let id: Vec<u16> = place.encode_utf16().collect();
-    let mut out = [0u16; 64];
+    let mut out = [0u16; ZONE_NAME_BUF_LEN];
     let mut minutes = i32::from(offset);
     // SAFETY: ICU borrows the input and writes at most out.len() UTF-16 units.
     let n = unsafe {

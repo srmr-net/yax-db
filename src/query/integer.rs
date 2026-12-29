@@ -2,6 +2,9 @@
 use super::*;
 use num_traits::{Signed, ToPrimitive};
 
+const DECIMAL_BASE: u32 = 10;
+const DECIMAL_MANTISSA_BITS: u64 = 96;
+
 impl Atomic {
     pub fn from_integer(n: BigInt) -> Self {
         match n.to_i64() {
@@ -39,7 +42,7 @@ pub(super) fn round(n: BigInt, places: u64, even: bool) -> Atomic {
     if places > n.bits() {
         return Atomic::Integer(0);
     }
-    let unit = BigInt::from(10).pow(places as u32);
+    let unit = BigInt::from(DECIMAL_BASE).pow(places as u32);
     let mut q = &n / &unit;
     let twice = (&n % &unit).abs() * 2;
     if twice > unit || (twice == unit && if even { q.bit(0) } else { n.is_positive() }) {
@@ -58,21 +61,21 @@ pub(super) fn aligned(a: &Atomic, b: &Atomic) -> Option<(BigInt, BigInt, u32)> {
     }
     let ((mut x, s), (mut y, t)) = (parts(a)?, parts(b)?);
     if s < t {
-        x *= BigInt::from(10).pow(t - s);
+        x *= BigInt::from(DECIMAL_BASE).pow(t - s);
     }
     if t < s {
-        y *= BigInt::from(10).pow(s - t);
+        y *= BigInt::from(DECIMAL_BASE).pow(s - t);
     }
     Some((x, y, s.max(t)))
 }
 
 // Compute the quotient before applying the bounded xs:decimal result type.
 pub(super) fn quotient(x: BigInt, y: BigInt) -> Option<Decimal> {
-    let mut scaled = x.abs() * BigInt::from(10).pow(Decimal::MAX_SCALE);
+    let mut scaled = x.abs() * BigInt::from(DECIMAL_BASE).pow(Decimal::MAX_SCALE);
     let divisor = y.abs();
     for scale in (0..=Decimal::MAX_SCALE).rev() {
         let mut q = &scaled / &divisor;
-        if q.bits() <= 96 {
+        if q.bits() <= DECIMAL_MANTISSA_BITS {
             let twice = (&scaled % &divisor) * 2;
             if twice > divisor || (twice == divisor && q.bit(0)) {
                 q += 1;
@@ -81,7 +84,7 @@ pub(super) fn quotient(x: BigInt, y: BigInt) -> Option<Decimal> {
                 return Some(if x.sign() == y.sign() { d } else { -d }.normalize());
             }
         }
-        scaled /= 10;
+        scaled /= DECIMAL_BASE;
     }
     None
 }

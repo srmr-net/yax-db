@@ -218,9 +218,10 @@ pub(super) fn call<'a>(
             {
                 // A malformed percent escape is a lexical error, independent
                 // of whether a relative URI has a usable base.
+                const PERCENT_ESCAPE_LEN: usize = 3;
                 if uri.match_indices('%').any(|(i, _)| {
                     !uri.as_bytes()
-                        .get(i + 1..i + 3)
+                        .get(i + 1..i + PERCENT_ESCAPE_LEN)
                         .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
                 }) {
                     return Err((FORG0001, "invalid percent escape in xml:base"));

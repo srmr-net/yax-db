@@ -39,6 +39,8 @@ fn pi_target(body: &str) -> Option<&str> {
     .then_some(target)
 }
 
+const MAX_UTF8_CHAR_LEN: usize = 4;
+
 pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>], no_pi_end: &mut bool) -> bool {
     if let Some(body) = rest.strip_prefix("<?") {
         if *no_pi_end || pi_target(body).is_none() {
@@ -51,7 +53,7 @@ pub(in crate::query) fn starts(rest: &str, out: &[Token<'_>], no_pi_end: &mut bo
     if !rest[1..]
         .chars()
         .next()
-        .is_some_and(|c| c == '!' || ncname(c.encode_utf8(&mut [0; 4])))
+        .is_some_and(|c| c == '!' || ncname(c.encode_utf8(&mut [0; MAX_UTF8_CHAR_LEN])))
     {
         return false;
     }
@@ -170,10 +172,14 @@ impl<'a> Reader<'a, '_> {
         Ok(normalize(text))
     }
     fn node(&mut self, depth: usize) -> Result<Part<Vec<Token<'a>>>, Error> {
-        if depth > 64 {
+        if depth > MAX_PARSE_DEPTH {
             return Err(self.err("XML constructor nesting limit exceeded"));
         }
-        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.node_inner(depth))
+        stacker::maybe_grow(
+            crate::query::STACK_RED_ZONE,
+            crate::query::STACK_GROW_SIZE,
+            || self.node_inner(depth),
+        )
     }
     fn node_inner(&mut self, depth: usize) -> Result<Part<Vec<Token<'a>>>, Error> {
         let offset = self.pos;
@@ -408,9 +414,11 @@ impl<'a> Parser<'a, '_> {
         context: &StaticContext,
         start: usize,
     ) -> Result<Constructor, Error> {
-        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-            self.compile_inner(part, context, start)
-        })
+        stacker::maybe_grow(
+            crate::query::STACK_RED_ZONE,
+            crate::query::STACK_GROW_SIZE,
+            || self.compile_inner(part, context, start),
+        )
     }
     fn compile_inner(
         &mut self,

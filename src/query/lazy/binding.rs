@@ -230,9 +230,11 @@ impl<'a> Stored<'a> {
         let mut state = shared.lock().unwrap();
         if let State::Pending(plan, linear) = &*state {
             let (q, e, ctx) = plan.as_ref();
-            let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-                q.stream(e, ctx, &mut vec![])
-            });
+            let result = stacker::maybe_grow(
+                crate::query::STACK_RED_ZONE,
+                crate::query::STACK_GROW_SIZE,
+                || q.stream(e, ctx, &mut vec![]),
+            );
             if *linear {
                 return match result.map_err(origin)? {
                     Stream::Pull(source) => {

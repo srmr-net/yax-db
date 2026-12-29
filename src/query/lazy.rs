@@ -371,7 +371,7 @@ impl Query {
         let error = |code, msg| Error::new(&self.source, expr.offset, code, msg);
         let fault = |(c, m)| error(c, m);
         match &expr.kind {
-            Kind::Transform(t) => stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+            Kind::Transform(t) => stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                 let transformed = self.transform_context(t, ctx.capture(locals))?;
                 self.stream(&t.result, &transformed, &mut vec![])
             }),
@@ -430,7 +430,7 @@ impl Query {
                     focus: module.focus.clone(),
                     resolving,
                 }));
-                stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                     module.query.stream(init, &global, &mut vec![])
                 })
             }
@@ -673,14 +673,15 @@ impl Query {
                 return single(Atomic::from_integer(count));
             }
             "subsequence" => {
+                const FIRST_POSITION: f64 = 1.0;
                 let params = args
                     .map(|a| a.collect_at(&self.source, offset))
                     .collect::<Result<Vec<_>, _>>()?;
                 let (start, end) = functions::window(&params).map_err(fault)?;
-                if start.is_nan() || end.is_nan() || end <= start.max(1.) {
+                if start.is_nan() || end.is_nan() || end <= start.max(FIRST_POSITION) {
                     return Ok(Stream::items(vec![]));
                 }
-                let offset = BigInt::from_f64(start.max(1.)).unwrap() - 1u8;
+                let offset = BigInt::from_f64(start.max(FIRST_POSITION)).unwrap() - 1u8;
                 let limit = BigInt::from_f64(end).map(|n| n - 1 - &offset);
                 return Ok(input.slice(offset, limit));
             }

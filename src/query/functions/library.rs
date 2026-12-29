@@ -4,6 +4,13 @@ use Atomic::{Boolean, Double, Integer};
 use std::cmp::Ordering;
 use std::fmt::Write;
 
+const ASCII_PRINTABLE_START: u8 = 32;
+const ASCII_VISIBLE_START: u8 = 33;
+const ASCII_PRINTABLE_END: u8 = 126;
+const EXP10_BASE: f64 = 10.0;
+const ONE_F64: f64 = 1.0;
+const NEG_ONE_F64: f64 = -1.0;
+
 pub(super) fn text_type(t: &str, s: String) -> Atomic {
     schema::derived(t, s.clone(), Some(Atomic::String(s)))
 }
@@ -12,8 +19,11 @@ fn escape(name: &str, s: &str) -> String {
     for b in s.bytes() {
         let keep = match name {
             "encode-for-uri" => b.is_ascii_alphanumeric() || b"-_.~".contains(&b),
-            "iri-to-uri" => (33..=126).contains(&b) && !b"\"<>\\^`{|}".contains(&b),
-            _ => (32..=126).contains(&b),
+            "iri-to-uri" => {
+                (ASCII_VISIBLE_START..=ASCII_PRINTABLE_END).contains(&b)
+                    && !b"\"<>\\^`{|}".contains(&b)
+            }
+            _ => (ASCII_PRINTABLE_START..=ASCII_PRINTABLE_END).contains(&b),
         };
         if keep {
             out.push(b as char)
@@ -112,13 +122,13 @@ pub(super) fn call<'a>(
             let y = || double(single(&args[0])?.ok_or(TYPE)?.primitive());
             Double(match n {
                 "math:exp" => x.exp(),
-                "math:exp10" => 10f64.powf(x),
+                "math:exp10" => EXP10_BASE.powf(x),
                 "math:log" => x.ln(),
                 "math:log10" => x.log10(),
                 "math:pow" => {
                     let y = y()?;
-                    if x == 1.0 || x == -1.0 && y.is_infinite() {
-                        1.0
+                    if x == ONE_F64 || x == NEG_ONE_F64 && y.is_infinite() {
+                        ONE_F64
                     } else {
                         x.powf(y)
                     }

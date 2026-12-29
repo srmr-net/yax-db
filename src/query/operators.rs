@@ -101,6 +101,10 @@ pub(super) fn unary<'a>(negative: bool, seq: Sequence<'a>) -> Result<Sequence<'a
     Ok(vec![Item::Atomic(value)])
 }
 
+const ZERO_F32: f32 = 0.0;
+const ZERO_F64: f64 = 0.0;
+const DECIMAL_BASE: u32 = 10;
+
 fn promotes_to_float(a: &Atomic, b: &Atomic) -> bool {
     (a.type_name() == "float" || b.type_name() == "float")
         && !matches!(a.type_name(), "double" | "untypedAtomic")
@@ -122,7 +126,7 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
             "*" => x * y,
             "div" => x / y,
             "mod" => x % y,
-            "idiv" if y == 0.0 => return Err(ZERO),
+            "idiv" if y == ZERO_F32 => return Err(ZERO),
             "idiv" => {
                 return BigInt::from_f32(x / y)
                     .map(Atomic::from_integer)
@@ -150,7 +154,7 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
     }
     if matches!(a, Atomic::Double(_)) || matches!(b, Atomic::Double(_)) {
         let (x, y) = (double(&a)?, double(&b)?);
-        if op == "idiv" && y == 0.0 {
+        if op == "idiv" && y == ZERO_F64 {
             return Err(ZERO);
         }
         return Ok(Atomic::Double(match op {
@@ -193,7 +197,7 @@ pub(super) fn arithmetic(op: &str, a: Atomic, b: Atomic, tz: i16) -> Result<Atom
             return Ok(Atomic::from_integer(result));
         }
         let scale = if op == "*" { scale * 2 } else { scale };
-        return integer::quotient(result, BigInt::from(10).pow(scale))
+        return integer::quotient(result, BigInt::from(DECIMAL_BASE).pow(scale))
             .map(Atomic::Decimal)
             .ok_or(MATH);
     }

@@ -58,7 +58,7 @@ impl Query {
     ) -> Result<Sequence<'a>, Error> {
         let mut builder = DocumentBuilder::fragment();
         let mut annotations = Validated::default();
-        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
             self.emit(part, &ctx.capture(locals), &mut builder, &mut annotations)
         })?;
         let doc = builder.finish().map_err(|_| {
@@ -231,7 +231,7 @@ impl Query {
                 _ => {
                     content.flush(b).map_err(build)?;
                     content.has_child = true;
-                    stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                    stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                         q.emit(part, ctx, b, &mut content.annotations)
                     })?;
                 }

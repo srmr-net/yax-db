@@ -42,7 +42,7 @@ impl Parser<'_, '_> {
     }
 
     pub(super) fn control(&mut self) -> Result<Expr, Error> {
-        if self.depth >= 64 {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.depth += 1;

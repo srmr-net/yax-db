@@ -8,6 +8,10 @@ use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 
 type Cast<T> = Result<T, ErrorCode>;
 const SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+const ZERO_F32: f32 = 0.0;
+const SCIENTIFIC_MIN_F32: f32 = 1e-6;
+const SCIENTIFIC_MAX_F32: f32 = 1e6;
+const MAX_LANGUAGE_SUBTAG_LEN: usize = 8;
 
 fn bounds(name: &str) -> Option<(i128, i128)> {
     Some(match name {
@@ -19,11 +23,11 @@ fn bounds(name: &str) -> Option<(i128, i128)> {
         "long" => (i64::MIN.into(), i64::MAX.into()),
         "int" => (i32::MIN.into(), i32::MAX.into()),
         "short" => (i16::MIN.into(), i16::MAX.into()),
-        "byte" => (-128, 127),
+        "byte" => (i8::MIN.into(), i8::MAX.into()),
         "unsignedLong" => (0, u64::MAX.into()),
         "unsignedInt" => (0, u32::MAX.into()),
-        "unsignedShort" => (0, 65535),
-        "unsignedByte" => (0, 255),
+        "unsignedShort" => (0, u16::MAX.into()),
+        "unsignedByte" => (0, u8::MAX.into()),
         _ => return None,
     })
 }
@@ -156,7 +160,7 @@ pub(super) fn float(f: f32) -> Atomic {
     let value = Atomic::Double(f as f64);
     let lexical = if !f.is_finite() {
         value.string_value()
-    } else if f != 0. && !(1e-6..1e6).contains(&f.abs()) {
+    } else if f != ZERO_F32 && !(SCIENTIFIC_MIN_F32..SCIENTIFIC_MAX_F32).contains(&f.abs()) {
         let s = format!("{f:E}");
         if s.contains('.') {
             s
@@ -183,7 +187,7 @@ fn string_type(name: &str, s: &str) -> Cast<Atomic> {
         "Name" => ncname(&value.replace(':', "_")),
         "NMTOKEN" => !value.is_empty() && ncname(&format!("_{}", value.replace(':', "_"))),
         "language" => value.split('-').enumerate().all(|(i, part)| {
-            (1..=8).contains(&part.len())
+            (1..=MAX_LANGUAGE_SUBTAG_LEN).contains(&part.len())
                 && part
                     .bytes()
                     .all(|c| c.is_ascii_alphabetic() || i > 0 && c.is_ascii_digit())
@@ -253,7 +257,7 @@ pub(super) fn construct(
             Boolean(b) => *b,
             Integer(i) => *i != 0,
             BigInteger(i) => i != &BigInt::ZERO,
-            Double(n) => *n != 0. && !n.is_nan(),
+            Double(n) => *n != crate::query::ZERO_F64 && !n.is_nan(),
             Decimal(n) => !n.is_zero(),
             String(_) | UntypedAtomic(_) => match s {
                 "true" | "1" => true,

@@ -241,6 +241,8 @@ impl SchemaRegistry {
     }
 }
 impl Bindings {
+    const MAX_CAST_DEPTH: usize = 64;
+
     pub(super) fn construct(&self, key: &str, input: Atomic) -> Result<Vec<Atomic>, ErrorCode> {
         let Some(id) = self.schemas.by_key(key) else {
             return schema::construct(key, input, self);
@@ -253,7 +255,7 @@ impl Bindings {
         input: Atomic,
         depth: usize,
     ) -> Result<Vec<Atomic>, ErrorCode> {
-        if depth > 64 {
+        if depth > Self::MAX_CAST_DEPTH {
             return Err(FORG0001);
         }
         let reg = &self.schemas;

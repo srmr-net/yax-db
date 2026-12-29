@@ -97,19 +97,19 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
         "filter" => (n == 2, |_| {
             (vec![any(), callback(vec![item(One)], boolean())], any())
         }),
-        "fold-left" => (n == 3, |_| {
+        "fold-left" => (n == THREE_ARGS, |_| {
             (
                 vec![any(), any(), callback(vec![any(), item(One)], any())],
                 any(),
             )
         }),
-        "fold-right" => (n == 3, |_| {
+        "fold-right" => (n == THREE_ARGS, |_| {
             (
                 vec![any(), any(), callback(vec![item(One), any()], any())],
                 any(),
             )
         }),
-        "for-each-pair" => (n == 3, |_| {
+        "for-each-pair" => (n == THREE_ARGS, |_| {
             (
                 vec![any(), any(), callback(vec![item(One), item(One)], any())],
                 any(),
@@ -147,14 +147,14 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
         "distinct-values" => ((1..=2).contains(&n), |_| {
             (vec![atom(Many), string()], atom(Many))
         }),
-        "deep-equal" => ((2..=3).contains(&n), |_| {
+        "deep-equal" => ((2..=THREE_ARGS).contains(&n), |_| {
             (vec![any(), any(), string()], boolean())
         }),
         "concat" => (n >= 2, |n| (vec![atom(Optional); n], string())),
-        "matches" => ((2..=3).contains(&n), |_| {
+        "matches" => ((2..=THREE_ARGS).contains(&n), |_| {
             (vec![opt_str(), string(), string()], boolean())
         }),
-        "analyze-string" => ((2..=3).contains(&n), |_| {
+        "analyze-string" => ((2..=THREE_ARGS).contains(&n), |_| {
             (
                 vec![opt_str(), string(), string()],
                 SequenceType::Items(
@@ -170,33 +170,33 @@ fn declaration(name: &str, n: usize) -> Option<(bool, Build)> {
                 ),
             )
         }),
-        "replace" => ((3..=4).contains(&n), |_| {
+        "replace" => ((THREE_ARGS..=FOUR_ARGS).contains(&n), |_| {
             (vec![opt_str(), string(), string(), string()], string())
         }),
-        "tokenize" => ((1..=3).contains(&n), |_| {
+        "tokenize" => ((1..=THREE_ARGS).contains(&n), |_| {
             (vec![opt_str(), string(), string()], atomic("string", Many))
         }),
         "remove" => (n == 2, |_| (vec![any(), int()], any())),
-        "insert-before" => (n == 3, |_| (vec![any(), int(), any()], any())),
-        "subsequence" => ((2..=3).contains(&n), |_| {
+        "insert-before" => (n == THREE_ARGS, |_| (vec![any(), int(), any()], any())),
+        "subsequence" => ((2..=THREE_ARGS).contains(&n), |_| {
             (vec![any(), double(), double()], any())
         }),
-        "substring" => ((2..=3).contains(&n), |_| {
+        "substring" => ((2..=THREE_ARGS).contains(&n), |_| {
             (vec![opt_str(), double(), double()], string())
         }),
         "codepoint-equal" => (n == 2, |_| {
             (vec![opt_str(), opt_str()], atomic("boolean", Optional))
         }),
-        "compare" => ((2..=3).contains(&n), |_| {
+        "compare" => ((2..=THREE_ARGS).contains(&n), |_| {
             (
                 vec![opt_str(), opt_str(), string()],
                 atomic("integer", Optional),
             )
         }),
-        "contains" | "starts-with" | "ends-with" => ((2..=3).contains(&n), |_| {
+        "contains" | "starts-with" | "ends-with" => ((2..=THREE_ARGS).contains(&n), |_| {
             (vec![opt_str(), opt_str(), string()], boolean())
         }),
-        "substring-before" | "substring-after" => ((2..=3).contains(&n), |_| {
+        "substring-before" | "substring-after" => ((2..=THREE_ARGS).contains(&n), |_| {
             (vec![opt_str(), opt_str(), string()], string())
         }),
         _ => return extended(name, n),
@@ -311,9 +311,12 @@ pub(in crate::query) fn callable(f: &FunctionItem<'_>) -> Signature {
         result,
     }
 }
+const THREE_ARGS: usize = 3;
+const FOUR_ARGS: usize = 4;
+
 pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
-        "error" => (n <= 3, |_| {
+        "error" => (n <= THREE_ARGS, |_| {
             (
                 vec![atomic("QName", Optional), string(), any()],
                 atomic("error", One),
@@ -330,7 +333,7 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "map:get" => (n == 2, |_| (vec![map(), atom(One)], any())),
         "map:find" => (n == 2, |_| (vec![any(), atom(One)], array())),
         "map:contains" => (n == 2, |_| (vec![map(), atom(One)], boolean())),
-        "map:put" => (n == 3, |_| (vec![map(), atom(One), any()], map())),
+        "map:put" => (n == THREE_ARGS, |_| (vec![map(), atom(One), any()], map())),
         "map:remove" => (n == 2, |_| (vec![map(), atom(Many)], map())),
         "map:keys" => (n == 1, |_| (vec![map()], atom(Many))),
         "map:size" => (n == 1, |_| (vec![map()], int())),
@@ -346,14 +349,16 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "array:head" => (n == 1, |_| (vec![array()], any())),
         "array:tail" | "array:reverse" => (n == 1, |_| (vec![array()], array())),
         "array:append" => (n == 2, |_| (vec![array(), any()], array())),
-        "array:put" | "array:insert-before" => (n == 3, |_| (vec![array(), int(), any()], array())),
+        "array:put" | "array:insert-before" => {
+            (n == THREE_ARGS, |_| (vec![array(), int(), any()], array()))
+        }
         "array:remove" => (n == 2, |_| {
             (vec![array(), atomic("integer", Many)], array())
         }),
         "array:subarray" => (matches!(n, 2 | 3), |_| {
             (vec![array(), int(), int()], array())
         }),
-        "array:sort" => ((1..=3).contains(&n), |_| {
+        "array:sort" => ((1..=THREE_ARGS).contains(&n), |_| {
             (
                 vec![array(), opt_str(), callback(vec![any()], atom(Many))],
                 array(),
@@ -365,13 +370,13 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "array:filter" => (n == 2, |_| {
             (vec![array(), callback(vec![any()], boolean())], array())
         }),
-        "array:for-each-pair" => (n == 3, |_| {
+        "array:for-each-pair" => (n == THREE_ARGS, |_| {
             (
                 vec![array(), array(), callback(vec![any(), any()], any())],
                 array(),
             )
         }),
-        "array:fold-left" | "array:fold-right" => (n == 3, |_| {
+        "array:fold-left" | "array:fold-right" => (n == THREE_ARGS, |_| {
             (
                 vec![array(), any(), callback(vec![any(), any()], any())],
                 any(),
@@ -452,7 +457,7 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "normalize-unicode" => (matches!(n, 1 | 2), |_| {
             (vec![opt_str(), string()], string())
         }),
-        "translate" => (n == 3, |_| (vec![opt_str(), string(), string()], string())),
+        "translate" => (n == THREE_ARGS, |_| (vec![opt_str(), string(), string()], string())),
         "encode-for-uri" | "iri-to-uri" | "escape-html-uri" => {
             (n == 1, |_| (vec![opt_str()], string()))
         }

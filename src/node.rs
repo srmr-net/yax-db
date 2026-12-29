@@ -39,22 +39,32 @@ const _: () = assert!(size_of::<Node32>() == 32);
 
 impl Node32 {
     pub const INLINE_CAPACITY: usize = 15;
-    const INLINE: u8 = 1 << 3;
+    pub(crate) const RECORD_BYTES: usize = 32;
+    pub(crate) const INLINE: u8 = 1 << 3;
+    pub(crate) const INLINE_LEN_SHIFT: u8 = 4;
+    pub(crate) const TAG_MASK: u8 = 0x07;
+    pub(crate) const TAG_DOCUMENT: u8 = 0;
+    pub(crate) const TAG_ELEMENT: u8 = 1;
+    pub(crate) const TAG_TEXT: u8 = 2;
+    pub(crate) const TAG_ATTRIBUTE: u8 = 3;
+    pub(crate) const TAG_COMMENT: u8 = 4;
+    pub(crate) const TAG_PI: u8 = 5;
+    pub(crate) const TAG_NAMESPACE: u8 = 6;
 
     /// Returns None if an inline value exceeds 15 UTF-8 bytes.
     pub fn new(id: u64, dist: u32, kind: ValueKind, value: Value<'_>) -> Option<Self> {
         let (mut meta, name_id) = match kind {
-            ValueKind::Namespace(id) => (6, id),
-            ValueKind::Text => (2, 0),
-            ValueKind::Attribute(name) => (3, name),
-            ValueKind::Comment => (4, 0),
-            ValueKind::ProcessingInstruction(target) => (5, target),
+            ValueKind::Namespace(id) => (Self::TAG_NAMESPACE, id),
+            ValueKind::Text => (Self::TAG_TEXT, 0),
+            ValueKind::Attribute(name) => (Self::TAG_ATTRIBUTE, name),
+            ValueKind::Comment => (Self::TAG_COMMENT, 0),
+            ValueKind::ProcessingInstruction(target) => (Self::TAG_PI, target),
         };
         let mut payload = [0; Self::INLINE_CAPACITY];
         match value {
             Value::Inline(s) => {
                 payload.get_mut(..s.len())?.copy_from_slice(s.as_bytes());
-                meta |= Self::INLINE | ((s.len() as u8) << 4);
+                meta |= Self::INLINE | ((s.len() as u8) << Self::INLINE_LEN_SHIFT);
             }
             Value::External { offset, byte_len } => {
                 payload[..8].copy_from_slice(&offset.to_le_bytes());
@@ -79,8 +89,8 @@ impl Node32 {
         unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
     }
 
-    pub(crate) fn encode(&self) -> [u8; 32] {
-        let mut bytes = [0; 32];
+    pub(crate) fn encode(&self) -> [u8; Self::RECORD_BYTES] {
+        let mut bytes = [0; Self::RECORD_BYTES];
         bytes[..4].copy_from_slice(&self.dist);
         bytes[4..8].copy_from_slice(&self.name_id);
         bytes[8..16].copy_from_slice(&self.id);
@@ -107,8 +117,8 @@ impl Node32 {
             dist: [0; 4],
             name_id: [0; 4],
             id: [0; 8],
-            meta: 0,
-            payload: [0; 15],
+            meta: Self::TAG_DOCUMENT,
+            payload: [0; Self::INLINE_CAPACITY],
         }
     }
 
@@ -117,22 +127,22 @@ impl Node32 {
             dist: dist.to_le_bytes(),
             name_id: name_id.to_le_bytes(),
             id: id.to_le_bytes(),
-            meta: 1,
-            payload: [0; 15],
+            meta: Self::TAG_ELEMENT,
+            payload: [0; Self::INLINE_CAPACITY],
         };
         node.payload[6..8].copy_from_slice(&ns.to_le_bytes());
         node
     }
 
     pub fn kind(&self) -> NodeKind {
-        NodeKind::Value(match self.meta & 7 {
-            0 => return NodeKind::Document,
-            1 => return NodeKind::Element(u32::from_le_bytes(self.name_id)),
-            2 => ValueKind::Text,
-            3 => ValueKind::Attribute(u32::from_le_bytes(self.name_id)),
-            4 => ValueKind::Comment,
-            6 => ValueKind::Namespace(u32::from_le_bytes(self.name_id)),
-            5 => ValueKind::ProcessingInstruction(u32::from_le_bytes(self.name_id)),
+        NodeKind::Value(match self.meta & Self::TAG_MASK {
+            Self::TAG_DOCUMENT => return NodeKind::Document,
+            Self::TAG_ELEMENT => return NodeKind::Element(u32::from_le_bytes(self.name_id)),
+            Self::TAG_TEXT => ValueKind::Text,
+            Self::TAG_ATTRIBUTE => ValueKind::Attribute(u32::from_le_bytes(self.name_id)),
+            Self::TAG_COMMENT => ValueKind::Comment,
+            Self::TAG_NAMESPACE => ValueKind::Namespace(u32::from_le_bytes(self.name_id)),
+            Self::TAG_PI => ValueKind::ProcessingInstruction(u32::from_le_bytes(self.name_id)),
             _ => unreachable!("private node tag"),
         })
     }
@@ -171,7 +181,7 @@ impl Node32 {
             return None;
         }
         Some(if self.meta & Self::INLINE != 0 {
-            let bytes = &self.payload[..usize::from(self.meta >> 4)];
+            let bytes = &self.payload[..usize::from(self.meta >> Self::INLINE_LEN_SHIFT)];
             Value::Inline(std::str::from_utf8(bytes).expect("constructed from str"))
         } else {
             Value::External {

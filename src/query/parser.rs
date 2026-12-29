@@ -148,28 +148,51 @@ enum TypeUse {
     Annotation,
 }
 
-const TYPE_PRECEDENCE: std::ops::RangeInclusive<u8> = 10..=13;
+const PREC_OR: u8 = 1;
+const PREC_AND: u8 = 2;
+const PREC_COMPARE: u8 = 3;
+const PREC_CONCAT: u8 = 4;
+const PREC_RANGE: u8 = 5;
+const PREC_ADDITIVE: u8 = 6;
+const PREC_MULTIPLICATIVE: u8 = 7;
+const PREC_UNION: u8 = 8;
+const PREC_INTERSECT: u8 = 9;
+const PREC_INSTANCE: u8 = 10;
+const PREC_TREAT: u8 = 11;
+const PREC_CASTABLE: u8 = 12;
+const PREC_CAST: u8 = 13;
+const TYPE_PRECEDENCE: std::ops::RangeInclusive<u8> = PREC_INSTANCE..=PREC_CAST;
 const TRANSFORM_PRECEDENCE: u8 = 14;
+const PREC_ARROW: u8 = 15;
 const UNARY_PRECEDENCE: u8 = 16;
+const PREC_MAP: u8 = 17;
+
+const MAX_PARSE_DEPTH: usize = 64;
+const MAX_MODULE_BINDINGS: usize = 64;
+const MAX_OPERATOR_CHAIN: usize = 256;
+const MAX_FLAT_LETS: usize = 256;
+const DEFAULT_DECL_TOKENS: usize = 3;
+const MODIFY_LOOKAHEAD: usize = 3;
+const STRING_CONSTRUCTOR_DELIM_LEN: usize = 3;
 
 fn precedence(s: &str) -> u8 {
     match s {
-        "or" => 1,
-        "and" => 2,
+        "or" => PREC_OR,
+        "and" => PREC_AND,
         "=" | "!=" | "<" | ">" | "<=" | ">=" | "eq" | "ne" | "lt" | "gt" | "le" | "ge" | "is"
-        | "<<" | ">>" => 3,
-        "||" => 4,
-        "to" => 5,
-        "+" | "-" => 6,
-        "*" | "div" | "idiv" | "mod" => 7,
-        "|" | "union" => 8,
-        "intersect" | "except" => 9,
-        "instance" => 10,
-        "treat" => 11,
-        "castable" => 12,
-        "cast" => 13,
-        "=>" => 15,
-        "!" => 17,
+        | "<<" | ">>" => PREC_COMPARE,
+        "||" => PREC_CONCAT,
+        "to" => PREC_RANGE,
+        "+" | "-" => PREC_ADDITIVE,
+        "*" | "div" | "idiv" | "mod" => PREC_MULTIPLICATIVE,
+        "|" | "union" => PREC_UNION,
+        "intersect" | "except" => PREC_INTERSECT,
+        "instance" => PREC_INSTANCE,
+        "treat" => PREC_TREAT,
+        "castable" => PREC_CASTABLE,
+        "cast" => PREC_CAST,
+        "=>" => PREC_ARROW,
+        "!" => PREC_MAP,
         _ => 0,
     }
 }
@@ -532,7 +555,7 @@ pub(super) fn parse(
                 return Err(p.coded(XQST0069, "duplicate default empty order"));
             }
             seen_empty = true;
-            p.pos += 3;
+            p.pos += DEFAULT_DECL_TOKENS;
             if !p.take("empty") {
                 return Err(p.coded(XPST0003, "expected empty"));
             }
@@ -619,7 +642,7 @@ pub(super) fn parse(
                 return Err(p.coded(XQST0066, "duplicate default function namespace"));
             }
             seen_function_namespace = true;
-            p.pos += 3;
+            p.pos += DEFAULT_DECL_TOKENS;
             p.expect("namespace")?;
             let literal = p.peek();
             if !literal.starts_with(['\'', '"']) {
@@ -643,7 +666,7 @@ pub(super) fn parse(
             return Err(p.coded(XQST0038, "duplicate default collation"));
         }
         seen_collation = true;
-        p.pos += 3;
+        p.pos += DEFAULT_DECL_TOKENS;
         let literal = p.peek();
         if !literal.starts_with(['\'', '"']) {
             return Err(p.coded(XPST0003, "expected collation URI"));
@@ -803,7 +826,7 @@ pub(super) fn parse(
                 }
                 continue;
             }
-            if bindings.len() >= 64 {
+            if bindings.len() >= MAX_MODULE_BINDINGS {
                 return Err(p.error("variable declaration limit exceeded"));
             }
             if !p.take("variable") {
@@ -1091,7 +1114,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
     fn update_expr(&mut self) -> Result<Expr, Error> {
         use update::{Placement, Primitive};
-        if self.depth >= 64 {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.depth += 1;
@@ -1146,7 +1169,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         })
     }
     fn transform(&mut self) -> Result<Expr, Error> {
-        if self.depth >= 64 {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.depth += 1;
@@ -1165,7 +1188,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && self.tokens.get(self.pos + 2).is_some_and(|t| {
                     t.text == "("
                         || (ncname(t.text) && t.text != "modify" && precedence(t.text) == 0)
-                        || self.tokens.get(self.pos + 3).is_some_and(|next| {
+                        || self
+                            .tokens
+                            .get(self.pos + MODIFY_LOOKAHEAD)
+                            .is_some_and(|next| {
                             next.text == "("
                                 && t.text != "modify"
                                 && (t.text.contains(':') || t.text.starts_with("Q{"))
@@ -1227,7 +1253,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         ))
     }
     fn updating_invoke(&mut self) -> Result<Expr, Error> {
-        if self.depth >= 64 {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.depth += 1;
@@ -1256,10 +1282,12 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn single(&mut self) -> Result<Expr, Error> {
         if self.language == Language::XQuery && self.peek() == "invoke" && self.next_is("updating")
         {
-            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.updating_invoke());
+            return stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
+                self.updating_invoke()
+            });
         }
         if self.language == Language::XQuery && self.peek() == "copy" && self.next_is("$") {
-            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.transform());
+            return stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || self.transform());
         }
         if self.language == Language::XQuery
             && match self.peek() {
@@ -1269,7 +1297,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 _ => false,
             }
         {
-            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.update_expr());
+            return stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || self.update_expr());
         }
         if self.language == Language::XQuery
             && match self.peek() {
@@ -1278,7 +1306,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 _ => false,
             }
         {
-            return stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.control());
+            return stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || self.control());
         }
         // IfExpr is an ExprSingle. Only the condition admits an unparenthesized
         // sequence, so a comma after the else branch belongs to the caller.
@@ -1298,7 +1326,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             return Ok(expr);
         }
-        if self.depth >= 64 {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.depth += 1;
@@ -1329,10 +1357,10 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
     fn binary(&mut self, min: u8) -> Result<Expr, Error> {
         // Debug builds can exhaust a small worker stack before reaching the nesting guard.
-        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || self.binary_inner(min))
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || self.binary_inner(min))
     }
     fn binary_inner(&mut self, min: u8) -> Result<Expr, Error> {
-        if self.depth >= 64 {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.error("expression nesting limit exceeded"));
         }
         self.depth += 1;
@@ -1350,7 +1378,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             // from its result when another slash follows.
             let mut paths = 0;
             while matches!(self.peek(), "/" | "//") {
-                if paths >= 64 {
+                if paths >= MAX_PARSE_DEPTH {
                     return Err(self.error("path expression nesting limit exceeded"));
                 }
                 paths += 1;
@@ -1388,7 +1416,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             count += 1;
             recursive_ops += usize::from(!matches!(op.text, "+" | "-"));
-            if count > 256 || recursive_ops > 64 {
+            if count > MAX_OPERATOR_CHAIN || recursive_ops > MAX_PARSE_DEPTH {
                 return Err(self.error("operator chain too long"));
             }
             previous = prec;
@@ -1454,7 +1482,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut postfixes = 0;
         while matches!(self.peek(), "[" | "(" | "?") {
             postfixes += 1;
-            if self.depth + postfixes > 64 {
+            if self.depth + postfixes > MAX_PARSE_DEPTH {
                 return Err(self.error("postfix nesting limit exceeded"));
             }
             let offset = self.tokens[self.pos].start;
@@ -1645,7 +1673,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .get(self.pos + 2)
                 .is_some_and(|t| t.text == "element")
         {
-            self.pos += 3;
+            self.pos += DEFAULT_DECL_TOKENS;
             self.expect("namespace")?;
             ""
         } else {
@@ -2097,7 +2125,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 None
             };
             if self.take(":=") {
-                if *depth >= 64 {
+                if *depth >= MAX_PARSE_DEPTH {
                     return Err(self.error("expression nesting limit exceeded"));
                 }
                 *depth += 1;
@@ -2265,11 +2293,11 @@ impl<'a, 'c> Parser<'a, 'c> {
         loop {
             if chain && clause == "let" {
                 flat_lets += 1;
-                if flat_lets > 256 {
+                if flat_lets > MAX_FLAT_LETS {
                     return Err(self.error("too many let bindings"));
                 }
             } else {
-                if depth >= 64 {
+                if depth >= MAX_PARSE_DEPTH {
                     return Err(self.error("expression nesting limit exceeded"));
                 }
                 depth += 1;
@@ -2354,7 +2382,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 )
             {
                 if self.take("count") {
-                    if depth >= 64 {
+                    if depth >= MAX_PARSE_DEPTH {
                         return Err(self.error("expression nesting limit exceeded"));
                     }
                     depth += 1;
@@ -2368,7 +2396,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     self.scope.push(name.clone());
                     bindings.push(Binding::Count(name));
                 } else if self.take("where") {
-                    if depth >= 64 {
+                    if depth >= MAX_PARSE_DEPTH {
                         return Err(self.error("expression nesting limit exceeded"));
                     }
                     depth += 1;
@@ -2454,7 +2482,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn string_constructor(&mut self) -> Result<Kind, Error> {
         let mut parts = vec![];
-        let mut start = self.tokens[self.pos].start + 3;
+        let mut start = self.tokens[self.pos].start + STRING_CONSTRUCTOR_DELIM_LEN;
         self.pos += 1;
         loop {
             let end = self.tokens[self.pos].start;
@@ -2988,7 +3016,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             return Ok(types::ItemType::Function(category));
         }
-        if self.depth >= 64 {
+        if self.depth >= MAX_PARSE_DEPTH {
             return Err(self.error("function type nesting limit exceeded"));
         }
         self.depth += 1;
@@ -3021,7 +3049,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut parens = 0;
         while self.take("(") {
             parens += 1;
-            if parens + self.depth > 64 {
+            if parens + self.depth > MAX_PARSE_DEPTH {
                 return Err(self.error("type nesting limit exceeded"));
             }
         }
@@ -3054,7 +3082,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                             ItemType::Array
                         }
                     } else {
-                        if self.depth >= 64 {
+                        if self.depth >= MAX_PARSE_DEPTH {
                             return Err(self.error("collection type nesting limit exceeded"));
                         }
                         self.depth += 1;

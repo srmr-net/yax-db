@@ -3,6 +3,46 @@ use super::*;
 const OTHER: Fault = (Unsupported, "unsupported formatting picture or locale");
 const INVALID: Fault = (FODF1310, "invalid numeric picture");
 const BAD_DATE: Fault = (FOFD1340, "invalid date/time picture");
+const ASCII_ZERO: u32 = b'0' as u32;
+const ALPHABET_LEN: u8 = 26;
+const MAX_ROMAN: u32 = 3999;
+const ROMAN_NUMERALS: [(u32, &str); 13] = [
+    (1000, "M"),
+    (900, "CM"),
+    (500, "D"),
+    (400, "CD"),
+    (100, "C"),
+    (90, "XC"),
+    (50, "L"),
+    (40, "XL"),
+    (10, "X"),
+    (9, "IX"),
+    (5, "V"),
+    (4, "IV"),
+    (1, "I"),
+];
+const ORDINAL_HUNDRED: u8 = 100;
+const ORDINAL_TEN: u8 = 10;
+const PER_MILLE_SCALE: i32 = 3;
+const DECIMAL_BASE_F64: f64 = 10.0;
+const DECIMAL_BASE_I64: i64 = 10;
+const DECIMAL_RADIX: u32 = 10;
+const MAX_PICTURE_WIDTH: usize = 1_000_000;
+const SECONDS_PER_MINUTE: i64 = 60;
+const SECONDS_PER_HOUR: i64 = 3600;
+const SECONDS_PER_HALF_DAY: i64 = 43_200;
+const SECONDS_PER_DAY: i64 = 86_400;
+const MILLIS_PER_SECOND: i64 = 1000;
+const ISO_THURSDAY_INDEX: i64 = 4;
+const DAYS_PER_WEEK: u32 = 7;
+const HOURS_PER_HALF_DAY: i64 = 12;
+const TWELVE_HOUR_OFFSET: i64 = 11;
+const MILITARY_ZONE_LIMIT: i32 = 12;
+const COMPACT_ZONE_DIGITS: usize = 3;
+const ABBREV_WEEKDAY_LEN: usize = 3;
+const ABBREV_WEEKDAY_MAX: usize = 5;
+const MAX_TRUNCATED_YEAR_DIGITS: usize = 10;
+const PLACE_ARG_INDEX: usize = 3;
 
 use decimal_format::{DecimalFormat, DecimalFormats, zero};
 
@@ -35,7 +75,7 @@ fn digits(s: &str, p: &str) -> Result<String> {
     }
     let s = format!("{s:0>width$}");
     let mut out = String::new();
-    let z = family.unwrap_or(48);
+    let z = family.unwrap_or(ASCII_ZERO);
     let mut groups = separators
         .into_iter()
         .rev()
@@ -106,27 +146,13 @@ fn integer_picture(n: BigInt, p: &str, lang: &str) -> Result<String> {
             v -= 1u8;
             s.insert(
                 0,
-                (p.as_bytes()[0] + u8::try_from(&v % 26u8).unwrap()) as char,
+                (p.as_bytes()[0] + u8::try_from(&v % ALPHABET_LEN).unwrap()) as char,
             );
-            v /= 26u8
+            v /= ALPHABET_LEN
         }
-    } else if matches!(p, "I" | "i") && (1..=3999).contains(&u32::try_from(&v).unwrap_or(0)) {
+    } else if matches!(p, "I" | "i") && (1..=MAX_ROMAN).contains(&u32::try_from(&v).unwrap_or(0)) {
         let mut v = u32::try_from(&v).unwrap();
-        for (value, roman) in [
-            (1000, "M"),
-            (900, "CM"),
-            (500, "D"),
-            (400, "CD"),
-            (100, "C"),
-            (90, "XC"),
-            (50, "L"),
-            (40, "XL"),
-            (10, "X"),
-            (9, "IX"),
-            (5, "V"),
-            (4, "IV"),
-            (1, "I"),
-        ] {
+        for (value, roman) in ROMAN_NUMERALS {
             while v >= value {
                 s.push_str(roman);
                 v -= value
@@ -141,8 +167,8 @@ fn integer_picture(n: BigInt, p: &str, lang: &str) -> Result<String> {
         s = digits(&v.to_string(), p)?
     }
     if ordinal && !matches!(p, "A" | "a" | "I" | "i") {
-        let v = u8::try_from(&v % 100u8).unwrap();
-        s.push_str(match (v % 100, v % 10) {
+        let v = u8::try_from(&v % ORDINAL_HUNDRED).unwrap();
+        s.push_str(match (v % ORDINAL_HUNDRED, v % ORDINAL_TEN) {
             (11..=13, _) => "th",
             (_, 1) => "st",
             (_, 2) => "nd",
@@ -248,7 +274,7 @@ fn number(value: Option<&Atomic>, picture: &str, f: &DecimalFormat) -> Result<St
         let scale = if p.contains(f.percent) {
             2
         } else if p.contains(f.per_mille) {
-            3
+            PER_MILLE_SCALE
         } else {
             0
         };
@@ -272,7 +298,7 @@ fn number(value: Option<&Atomic>, picture: &str, f: &DecimalFormat) -> Result<St
         let (raw, scale) = if let Some(Atomic::Double(d)) = value.map(Atomic::primitive)
             && scale != 0
         {
-            scaled = (d.abs() * 10f64.powi(scale)).to_string();
+            scaled = (d.abs() * DECIMAL_BASE_F64.powi(scale)).to_string();
             (scaled.as_str(), 0)
         } else {
             (raw, scale)
@@ -359,7 +385,7 @@ fn width(s: &str) -> Result<Option<usize>> {
     }
     s.parse()
         .ok()
-        .filter(|n| (1..=1_000_000).contains(n))
+        .filter(|n| (1..=MAX_PICTURE_WIDTH).contains(n))
         .map(Some)
         .ok_or(BAD_DATE)
 }
@@ -376,23 +402,23 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
     let mut short_name = None;
     if !zone.is_empty() && !place.is_empty() {
         let utc = cal.utc_seconds(0).map_err(|_| BAD_DATE)?;
-        let offset = ((cal.seconds - utc).to_i64().ok_or(TYPE)? / 60) as i16;
+        let offset = ((cal.seconds - utc).to_i64().ok_or(TYPE)? / SECONDS_PER_MINUTE) as i16;
         let instant = day
             .and_hms_opt(0, 0, 0)
             .unwrap()
             .and_utc()
             .timestamp_millis()
-            + (time - i64::from(offset) * 60) * 1000;
+            + (time - i64::from(offset) * SECONDS_PER_MINUTE) * MILLIS_PER_SECOND;
         if let Some((target, name)) = icu::zone(place, instant, offset) {
-            time += i64::from(target - offset) * 60;
+            time += i64::from(target - offset) * SECONDS_PER_MINUTE;
             let shifted = day
-                .checked_add_signed(chrono::TimeDelta::days(time.div_euclid(86400)))
+                .checked_add_signed(chrono::TimeDelta::days(time.div_euclid(SECONDS_PER_DAY)))
                 .ok_or(BAD_DATE)?;
             year = year
                 .checked_add(shifted.year() - day.year())
                 .ok_or(BAD_DATE)?;
             day = shifted;
-            time = time.rem_euclid(86400);
+            time = time.rem_euclid(SECONDS_PER_DAY);
             zone = schema::temporal::zone_name(target).into();
             short_name = Some(name);
         } else if place.len() == 2 {
@@ -455,16 +481,16 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
                 // The Thursday determines the month to which an ISO week belongs.
                 let thursday = day
                     .checked_add_signed(chrono::TimeDelta::days(
-                        4 - i64::from(day.weekday().number_from_monday()),
+                        ISO_THURSDAY_INDEX - i64::from(day.weekday().number_from_monday()),
                     ))
                     .ok_or(invalid)?;
-                (thursday.day0() / 7 + 1).into()
+                (thursday.day0() / DAYS_PER_WEEK + 1).into()
             }
             'F' => day.weekday().number_from_monday().into(),
-            'H' => time / 3600,
-            'h' => (time / 3600 + 11) % 12 + 1,
-            'm' => time / 60 % 60,
-            's' => time % 60,
+            'H' => time / SECONDS_PER_HOUR,
+            'h' => (time / SECONDS_PER_HOUR + TWELVE_HOUR_OFFSET) % HOURS_PER_HALF_DAY + 1,
+            'm' => time / SECONDS_PER_MINUTE % SECONDS_PER_MINUTE,
+            's' => time % SECONDS_PER_MINUTE,
             'P' | 'C' | 'E' | 'f' | 'Z' | 'z' => 0,
             _ => return Err(invalid),
         };
@@ -505,8 +531,10 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
             }
             if pic == "Z" && &zone[4..] == "00" {
                 let h = zone[..3].parse::<i32>().map_err(|_| invalid)?;
-                if (-12..=12).contains(&h) {
-                    out.push(b"YXWVUTSRQPONZABCDEFGHIKLM"[(h + 12) as usize] as char);
+                if (-MILITARY_ZONE_LIMIT..=MILITARY_ZONE_LIMIT).contains(&h) {
+                    out.push(
+                        b"YXWVUTSRQPONZABCDEFGHIKLM"[(h + MILITARY_ZONE_LIMIT) as usize] as char,
+                    );
                     continue;
                 }
             }
@@ -519,17 +547,17 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
                 &zone[1..3]
             });
             if count > 2 || count == 0 || &zone[4..] != "00" {
-                if count < 3 {
+                if count < COMPACT_ZONE_DIGITS {
                     body.push(':')
                 } else if let Some(separator) = pic.chars().find(|&c| zero(c).is_none()) {
                     body.push(separator)
                 }
                 body.push_str(&zone[4..])
             }
-            let z = pic.chars().find_map(zero).unwrap_or(48);
+            let z = pic.chars().find_map(zero).unwrap_or(ASCII_ZERO);
             for c in body.chars() {
                 out.push(
-                    c.to_digit(10)
+                    c.to_digit(DECIMAL_RADIX)
                         .and_then(|d| char::from_u32(z + d))
                         .unwrap_or(c),
                 )
@@ -561,14 +589,16 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
                 "{:0<min$}",
                 fraction[..fraction.len().min(max)].trim_end_matches('0')
             );
-            let zero = pic.chars().find_map(zero).unwrap_or(48);
+            let zero = pic.chars().find_map(zero).unwrap_or(ASCII_ZERO);
             let mut chars = s.bytes().peekable();
             for c in pic.chars().chain(std::iter::repeat('0')) {
                 if chars.peek().is_none() {
                     break;
                 }
                 if c == '#' || self::zero(c).is_some() {
-                    out.push(char::from_u32(zero + u32::from(chars.next().unwrap() - 48)).unwrap())
+                    out.push(
+                        char::from_u32(zero + u32::from(chars.next().unwrap() - b'0')).unwrap(),
+                    )
                 } else if !c.is_alphanumeric() {
                     out.push(c)
                 }
@@ -586,7 +616,7 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
                 }
                 'C' => "Gregorian".into(),
                 'E' => if year > 0 { "AD" } else { "BC" }.into(),
-                _ => if time < 43200 { "Am" } else { "Pm" }.into(),
+                _ => if time < SECONDS_PER_HALF_DAY { "Am" } else { "Pm" }.into(),
             };
             let name = match pic {
                 "N" => name.to_uppercase(),
@@ -595,10 +625,10 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
             };
             let limit = if tag == 'F'
                 && lang.starts_with("en")
-                && lo <= 3
-                && hi.is_some_and(|h| (3..=5).contains(&h))
+                && lo <= ABBREV_WEEKDAY_LEN
+                && hi.is_some_and(|h| (ABBREV_WEEKDAY_LEN..=ABBREV_WEEKDAY_MAX).contains(&h))
             {
-                3
+                ABBREV_WEEKDAY_LEN
             } else {
                 hi.unwrap_or(usize::MAX)
             };
@@ -608,9 +638,9 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
         }
         if tag == 'Y'
             && let Some(max) = hi.or_else(|| (fields >= 2).then_some(fields))
-            && max < 10
+            && max < MAX_TRUNCATED_YEAR_DIGITS
         {
-            n %= 10i64.pow(max as u32)
+            n %= DECIMAL_BASE_I64.pow(max as u32)
         }
         let (pic, ordinal) = pic.strip_suffix('o').map_or((pic, false), |p| (p, true));
         let s = if fields > 0 && !ordinal {
@@ -669,7 +699,7 @@ pub(super) fn call<'a>(
                 .transpose()?
                 .unwrap_or_default();
             let place = args
-                .get(3)
+                .get(PLACE_ARG_INDEX)
                 .map(|a| strings::string(a))
                 .transpose()?
                 .unwrap_or_default();

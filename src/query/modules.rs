@@ -3,6 +3,8 @@
 use super::*;
 use std::collections::HashSet;
 
+const MAX_LIBRARY_MODULES: usize = 256;
+
 #[derive(Debug)]
 pub(super) struct Import {
     pub namespace: String,
@@ -95,7 +97,7 @@ impl StaticContext {
                         }
                         continue;
                     }
-                    if libraries.len() >= 256 {
+                    if libraries.len() >= MAX_LIBRARY_MODULES {
                         return Err(Error::at(
                             &source,
                             import.offset,

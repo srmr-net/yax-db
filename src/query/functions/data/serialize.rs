@@ -319,11 +319,12 @@ impl Params {
             if !matches!(number, 4.0 | 4.01 | 5.0) {
                 return Err((SESU0013, "unsupported HTML version"));
             }
-            p.xml.html5 = number == 5.;
+            const HTML5_VERSION: f64 = 5.0;
+            p.xml.html5 = number == HTML5_VERSION;
         }
         p.xml.max_char = match p.get("encoding", "UTF-8").to_ascii_lowercase().as_str() {
-            "us-ascii" | "ascii" => Some(127),
-            "iso-8859-1" => Some(255),
+            "us-ascii" | "ascii" => Some(ASCII_MAX_CODEPOINT),
+            "iso-8859-1" => Some(LATIN1_MAX_CODEPOINT),
             "utf-8" | "utf8" | "utf-16" | "utf-16le" | "utf-16be" => None,
             _ => return Err((SESU0007, "unsupported output encoding")),
         };
@@ -437,8 +438,8 @@ impl Params {
         let part = serde_json::Value::String(s[start..].into()).to_string();
         quoted.push_str(&part[1..].replace('/', "\\/"));
         let max = match self.get("encoding", "").to_ascii_lowercase().as_str() {
-            "iso-8859-1" => 255,
-            "us-ascii" | "ascii" => 127,
+            "iso-8859-1" => LATIN1_MAX_CODEPOINT,
+            "us-ascii" | "ascii" => ASCII_MAX_CODEPOINT,
             _ => return Ok(quoted),
         };
         let mut result = String::new();
@@ -469,7 +470,7 @@ impl Params {
         }
     }
     fn item(&self, x: &Item<'_>, adaptive: bool, depth: usize) -> Result<String> {
-        if depth > 512 {
+        if depth > MAX_JSON_DEPTH {
             return Err(WRITE);
         }
         Ok(match x {
@@ -740,6 +741,11 @@ pub(in crate::query) fn serialize_put(
     encode(input, Params::parse(options)?)
 }
 
+const ASCII_MAX_CODEPOINT: u32 = 127;
+const LATIN1_MAX_CODEPOINT: u32 = 255;
+const MAX_JSON_DEPTH: usize = 512;
+const UTF16_BOM: u16 = 0xfeff;
+
 fn encode(input: &[Item<'_>], p: Params) -> Result<Vec<u8>> {
     let encoding = p.get("encoding", "UTF-8").to_ascii_lowercase();
     let bom = p.get("byte-order-mark", "no") == "yes";
@@ -747,7 +753,7 @@ fn encode(input: &[Item<'_>], p: Params) -> Result<Vec<u8>> {
     match encoding.as_str() {
         "utf-16" | "utf-16be" | "utf-16le" => {
             let little = encoding == "utf-16le";
-            let mark = (bom || encoding == "utf-16").then_some(0xfeff);
+            let mark = (bom || encoding == "utf-16").then_some(UTF16_BOM);
             Ok(mark
                 .into_iter()
                 .chain(s.encode_utf16())
@@ -761,7 +767,11 @@ fn encode(input: &[Item<'_>], p: Params) -> Result<Vec<u8>> {
                 .collect())
         }
         "iso-8859-1" | "ascii" | "us-ascii" => {
-            let max = if encoding == "iso-8859-1" { 255 } else { 127 };
+            let max = if encoding == "iso-8859-1" {
+                LATIN1_MAX_CODEPOINT
+            } else {
+                ASCII_MAX_CODEPOINT
+            };
             s.chars()
                 .map(|c| {
                     if c as u32 <= max {

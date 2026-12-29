@@ -11,6 +11,7 @@ const CODEPOINT: &str = "http://www.w3.org/2005/xpath-functions/collation/codepo
 const ASCII: &str = "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive";
 const UNICODE: &str = "http://www.w3.org/2005/xpath-functions/collation/unicode-case-insensitive";
 const UCA: &str = "http://www.w3.org/2013/collation/UCA";
+const MAX_CACHED_URI_LEN: usize = 4096;
 
 #[derive(Debug, Clone, Default)]
 pub(super) enum Collation {
@@ -68,7 +69,7 @@ impl Collation {
                         return Ok(Self::Locale(order.clone()));
                     }
                     let order = Arc::new(LocaleOrder::new(uri)?);
-                    if uri.len() <= 4096 {
+                    if uri.len() <= MAX_CACHED_URI_LEN {
                         *last = Some(order.clone())
                     }
                     Ok(Self::Locale(order))

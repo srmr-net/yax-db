@@ -2,6 +2,8 @@
 use std::{env, fs, process::Command, time::Instant};
 use yax_db::query::{DynamicContext, Query};
 
+const SHIFTED_SUM_OFFSET: u128 = 3;
+
 fn main() {
     let n: u64 = env::var("YAX_STREAM_ITEMS")
         .unwrap_or_else(|_| "500000".into())
@@ -9,7 +11,7 @@ fn main() {
         .unwrap();
     assert!(n > 0);
     let source = format!("(for $i in 1 to {n} return $i + 1)");
-    let sum = n as u128 * (n as u128 + 3) / 2;
+    let sum = n as u128 * (n as u128 + SHIFTED_SUM_OFFSET) / 2;
     let cases = [
         ("sum", format!("sum({source})"), sum.to_string()),
         (

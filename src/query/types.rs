@@ -80,13 +80,17 @@ impl Signature {
 }
 
 impl Occurrence {
+    const ALLOW_ZERO: u8 = 1 << 0;
+    const ALLOW_ONE: u8 = 1 << 1;
+    const ALLOW_MANY: u8 = 1 << 2;
+
     // Bits indicate permitted lengths: zero, one, and two or more.
     fn lengths(self) -> u8 {
         match self {
-            Self::One => 0b010,
-            Self::Optional => 0b011,
-            Self::Many => 0b111,
-            Self::NonEmpty => 0b110,
+            Self::One => Self::ALLOW_ONE,
+            Self::Optional => Self::ALLOW_ZERO | Self::ALLOW_ONE,
+            Self::Many => Self::ALLOW_ZERO | Self::ALLOW_ONE | Self::ALLOW_MANY,
+            Self::NonEmpty => Self::ALLOW_ONE | Self::ALLOW_MANY,
         }
     }
 }

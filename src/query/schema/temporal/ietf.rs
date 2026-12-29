@@ -1,17 +1,27 @@
 //! XPath parse-ietf-date accepts both email and asctime field order.
 use super::*;
 
+const EDT_OFFSET_HOURS: i16 = -4;
+const EST_CDT_OFFSET_HOURS: i16 = -5;
+const CST_MDT_OFFSET_HOURS: i16 = -6;
+const MST_PDT_OFFSET_HOURS: i16 = -7;
+const PST_OFFSET_HOURS: i16 = -8;
+const MINUTES_PER_HOUR_I16: i16 = 60;
+const MINUTES_PER_HOUR_U32: u32 = 60;
+const MAX_OFFSET_MINUTES_U32: u32 = 840;
+const TWO_DIGIT_YEAR_BASE: u32 = 1900;
+
 fn named_zone(s: &str) -> Option<i16> {
     Some(
         match s {
             "ut" | "utc" | "gmt" => 0,
-            "edt" => -4,
-            "est" | "cdt" => -5,
-            "cst" | "mdt" => -6,
-            "mst" | "pdt" => -7,
-            "pst" => -8,
+            "edt" => EDT_OFFSET_HOURS,
+            "est" | "cdt" => EST_CDT_OFFSET_HOURS,
+            "cst" | "mdt" => CST_MDT_OFFSET_HOURS,
+            "mst" | "pdt" => MST_PDT_OFFSET_HOURS,
+            "pst" => PST_OFFSET_HOURS,
             _ => return None,
-        } * 60,
+        } * MINUTES_PER_HOUR_I16,
     )
 }
 
@@ -47,7 +57,10 @@ fn offset(s: &str) -> Option<i16> {
     }
     let h = digits(h).ok()?;
     let m = pair(m).ok()?;
-    (m < 60 && h <= 14 && h * 60 + m <= 840).then(|| sign * (h * 60 + m) as i16)
+    (m < MINUTES_PER_HOUR_U32
+        && h <= MAX_TIMEZONE_HOURS
+        && h * MINUTES_PER_HOUR_U32 + m <= MAX_OFFSET_MINUTES_U32)
+        .then(|| sign * (h * MINUTES_PER_HOUR_U32 + m) as i16)
 }
 
 pub(super) fn parse(s: &str) -> Option<Atomic> {
@@ -95,7 +108,7 @@ pub(super) fn parse(s: &str) -> Option<Atomic> {
         return None;
     }
     let year = match year.len() {
-        2 => 1900 + digits(year).ok()?,
+        2 => TWO_DIGIT_YEAR_BASE + digits(year).ok()?,
         4 => digits(year).ok()?,
         _ => return None,
     };

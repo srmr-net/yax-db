@@ -4,6 +4,16 @@ use crate::query::map::{Map, string_key};
 use Atomic::{Boolean, Integer};
 use std::hash::{DefaultHasher, Hash, Hasher};
 const BOUNDS: Fault = (FOAY0001, "array position out of bounds");
+const ZERO_F64: f64 = 0.0;
+const SPLITMIX_INCREMENT: u64 = 0x9e3779b97f4a7c15;
+const SPLITMIX_SHIFT_1: u32 = 30;
+const SPLITMIX_MULT_1: u64 = 0xbf58476d1ce4e5b9;
+const SPLITMIX_SHIFT_2: u32 = 27;
+const SPLITMIX_MULT_2: u64 = 0x94d049bb133111eb;
+const SPLITMIX_SHIFT_3: u32 = 31;
+const DOUBLE_SIGNIFICAND_SHIFT: u32 = 11;
+const DOUBLE_SIGNIFICAND_BITS: u32 = 53;
+const SUBARRAY_WITH_LENGTH_ARITY: usize = 3;
 // Map keys must agree on timezone presence. Avoid rounding a decimal key
 // to the nearest double when comparing it to a floating-point key.
 fn same_key(a: &Atomic, b: &Atomic) -> Result<bool> {
@@ -15,13 +25,13 @@ fn same_key(a: &Atomic, b: &Atomic) -> Result<bool> {
             Ok(false)
         }
         (Double(x), Dec(y)) | (Dec(y), Double(x)) => {
-            Ok(Decimal::from_f64_retain(*x) == Some(*y) && (*x == 0.0 || !y.is_zero()))
+            Ok(Decimal::from_f64_retain(*x) == Some(*y) && (*x == ZERO_F64 || !y.is_zero()))
         }
         (Double(x), Atomic::BigInteger(y)) | (Atomic::BigInteger(y), Double(x)) => Ok(x.fract()
-            == 0.0
+            == ZERO_F64
             && <BigInt as num_traits::FromPrimitive>::from_f64(*x).as_ref() == Some(y)),
         (Double(x), Integer(y)) | (Integer(y), Double(x)) => {
-            Ok(Decimal::from_f64_retain(*x) == Some(Decimal::from(*y)) && x.fract() == 0.0)
+            Ok(Decimal::from_f64_retain(*x) == Some(Decimal::from(*y)) && x.fract() == ZERO_F64)
         }
         _ => equality::equal(a, b, &Collation::Codepoint, 0),
     }
@@ -157,11 +167,11 @@ fn find<'a>(input: &[Item<'a>], key: &Atomic) -> Result<Vec<Sequence<'a>>> {
 // SplitMix64. A generator is immutable, so repeated calls to next() agree.
 pub(in crate::query) fn random<'a>(mut seed: u64, input: Option<Sequence<'a>>) -> Sequence<'a> {
     let mut draw = || {
-        seed = seed.wrapping_add(0x9e3779b97f4a7c15);
+        seed = seed.wrapping_add(SPLITMIX_INCREMENT);
         let mut z = seed;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
-        z ^ (z >> 31)
+        z = (z ^ (z >> SPLITMIX_SHIFT_1)).wrapping_mul(SPLITMIX_MULT_1);
+        z = (z ^ (z >> SPLITMIX_SHIFT_2)).wrapping_mul(SPLITMIX_MULT_2);
+        z ^ (z >> SPLITMIX_SHIFT_3)
     };
     if let Some(mut v) = input {
         for i in (1..v.len()).rev() {
@@ -169,7 +179,7 @@ pub(in crate::query) fn random<'a>(mut seed: u64, input: Option<Sequence<'a>>) -
         }
         return v;
     }
-    let n = (draw() >> 11) as f64 / (1u64 << 53) as f64;
+    let n = (draw() >> DOUBLE_SIGNIFICAND_SHIFT) as f64 / (1u64 << DOUBLE_SIGNIFICAND_BITS) as f64;
     vec![Item::Function(FunctionItem::map(vec![
         (
             Atomic::String("number".into()),
@@ -374,7 +384,7 @@ pub(super) fn call<'a>(
         }
         "array:subarray" => {
             let i = index(&args[1], a.len() + 1).map_err(err)?;
-            let len = if args.len() == 3 {
+            let len = if args.len() == SUBARRAY_WITH_LENGTH_ARITY {
                 usize::try_from(integer(&args[2]).map_err(err)?)
                     .map_err(|_| err((FOAY0002, "negative length")))?
             } else {

@@ -74,11 +74,12 @@ impl SchemaRegistry {
         let mut sources = vec![];
         let mut locations = HashMap::new();
         let mut edges = HashMap::new();
+        const MAX_SCHEMA_DEPENDENCIES: usize = 4096;
         while let Some((uri, expected, include)) = queue.pop_front() {
             if !seen.insert((uri.clone(), expected.clone(), include)) {
                 continue;
             }
-            if seen.len() > 4096 {
+            if seen.len() > MAX_SCHEMA_DEPENDENCIES {
                 return Err(Unsupported("schema dependency limit".into()));
             }
             let xml = if let Some(xml) = cache.get(&uri) {

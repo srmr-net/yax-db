@@ -11,6 +11,9 @@ struct Pattern {
     compiled: Rc<Regex>,
 }
 
+const MAX_CACHED_PATTERN_LEN: usize = 4096;
+const PATTERN_CACHE_CAPACITY: usize = 8;
+
 // Reuse repeated patterns in predicates and quantified expressions. Keep
 // the cache small and thread-local because regexml uses non-Send state.
 fn compile(source: &str, flags: &str) -> Result<Rc<Regex>> {
@@ -25,8 +28,8 @@ fn compile(source: &str, flags: &str) -> Result<Rc<Regex>> {
             return Ok(hit.compiled.clone());
         }
         let compiled = Rc::new(Regex::xpath(source, flags).map_err(fault)?);
-        if source.len() + flags.len() <= 4096 {
-            if cache.len() == 8 {
+        if source.len() + flags.len() <= MAX_CACHED_PATTERN_LEN {
+            if cache.len() == PATTERN_CACHE_CAPACITY {
                 cache.remove(0);
             }
             cache.push(Pattern {

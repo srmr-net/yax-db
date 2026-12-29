@@ -23,12 +23,14 @@ pub(in crate::query) fn equal(
 // Keep exact decimal keys for integer and decimal sequences. Mixed numeric
 // equality depends on the pair being compared, so rounded keys are only
 // used to narrow candidates, never to decide equality.
+const ZERO_F32: f32 = 0.0;
+
 pub(in crate::query) fn bucket(n: f64) -> u32 {
     if n.is_nan() {
         return f32::NAN.to_bits();
     }
     let f = n as f32;
-    if f == 0.0 { 0 } else { f.to_bits() }
+    if f == ZERO_F32 { 0 } else { f.to_bits() }
 }
 
 pub(super) fn distinct<'a>(

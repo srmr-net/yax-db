@@ -77,6 +77,9 @@ impl Atomic {
     }
 
     pub fn string_value(&self) -> String {
+        const ZERO_F64: f64 = 0.0;
+        const SCIENTIFIC_MIN: f64 = 1e-6;
+        const SCIENTIFIC_MAX: f64 = 1e6;
         match self {
             Self::String(s) | Self::UntypedAtomic(s) => s.clone(),
             Self::Integer(n) => n.to_string(),
@@ -86,7 +89,11 @@ impl Atomic {
             Self::Double(n) if n.is_infinite() => {
                 if n.is_sign_negative() { "-INF" } else { "INF" }.into()
             }
-            Self::Double(n) if n.is_finite() && *n != 0.0 && !(1e-6..1e6).contains(&n.abs()) => {
+            Self::Double(n)
+                if n.is_finite()
+                    && *n != ZERO_F64
+                    && !(SCIENTIFIC_MIN..SCIENTIFIC_MAX).contains(&n.abs()) =>
+            {
                 let fmt = format!("{n:E}");
                 let (m, e) = fmt.split_once('E').unwrap();
                 format!("{m}{}E{e}", if m.contains('.') { "" } else { ".0" })

@@ -2,6 +2,18 @@ use std::{env, fmt::Write, fs, hint::black_box, time::Instant};
 use yax_db::{Document, NameKind, Value};
 
 const SAMPLES: usize = 9;
+const SHORT_TEXT_INTERVAL: usize = 4;
+const LONG_TEXT_REPEATS: usize = 4;
+const ZERO_MS: f64 = 0.0;
+const MS_PER_SECOND: f64 = 1000.0;
+const US_PER_MS: f64 = 1000.0;
+const TARGET_LOOKUP_WORK: usize = 1_000_000;
+const MAX_LOOKUP_BATCH: usize = 10_000;
+const TEXT_NODES_PER_ROW: usize = 3;
+const ATTRIBUTE_NODES_PER_ROW: usize = 9;
+const REUSED_QUERY_ITERS: usize = 1000;
+const DEBUG_DEFAULT_ROWS: usize = 100;
+const RELEASE_DEFAULT_ROWS: usize = 10_000;
 
 #[derive(Clone, Copy, Debug)]
 enum Workload {
@@ -17,10 +29,10 @@ impl Workload {
             match self {
                 Self::Text => {
                     xml.push('>');
-                    if id % 4 == 0 {
+                    if id % SHORT_TEXT_INTERVAL == 0 {
                         xml.push_str("short café");
                     } else {
-                        for _ in 0..4 {
+                        for _ in 0..LONG_TEXT_REPEATS {
                             xml.push_str("Long UTF-8 text with café, mixed punctuation &amp; escaped markup &lt;here&gt;. ");
                         }
                     }
@@ -40,11 +52,11 @@ impl Workload {
 // outside the timed interval.
 fn median_ms<T>(mut run: impl FnMut() -> T, check: impl Fn(&T)) -> f64 {
     check(&run());
-    let mut times = [0.0; SAMPLES];
+    let mut times = [ZERO_MS; SAMPLES];
     for elapsed in &mut times {
         let start = Instant::now();
         let result = black_box(run());
-        *elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        *elapsed = start.elapsed().as_secs_f64() * MS_PER_SECOND;
         check(&result);
     }
     times.sort_by(f64::total_cmp);
@@ -91,7 +103,7 @@ fn name_lookups(doc: &Document, rows: usize) {
         assert_eq!(positions.len(), expected);
         assert_eq!(positions, indexed());
         let measure = |run: &dyn Fn() -> Vec<usize>, work: usize| {
-            let batch = (1_000_000 / work.max(1)).clamp(1, 10_000);
+            let batch = (TARGET_LOOKUP_WORK / work.max(1)).clamp(1, MAX_LOOKUP_BATCH);
             median_ms(
                 || {
                     for _ in 0..batch {
@@ -99,7 +111,7 @@ fn name_lookups(doc: &Document, rows: usize) {
                     }
                 },
                 |_| {},
-            ) * 1000.0
+            ) * US_PER_MS
                 / batch as f64
         };
         let sequential = measure(&scan, doc.table().records().len());
@@ -117,8 +129,8 @@ fn benchmark(workload: Workload, rows: usize) {
     let records = doc.table().records();
     let nodes = records.len();
     let expected = match workload {
-        Workload::Text => 3,
-        Workload::Attributes => 9,
+        Workload::Text => TEXT_NODES_PER_ROW,
+        Workload::Attributes => ATTRIBUTE_NODES_PER_ROW,
     };
     assert_eq!(nodes, 2 + rows * expected);
     let mut inline = 0;
@@ -164,12 +176,12 @@ fn benchmark(workload: Workload, rows: usize) {
     check(&session.query(&lookup).unwrap());
     let native = median_ms(
         || {
-            for _ in 0..1000 {
+            for _ in 0..REUSED_QUERY_ITERS {
                 black_box(session.query(black_box(&lookup)).unwrap());
             }
         },
         |_| {},
-    ) / 1000.0;
+    ) / REUSED_QUERY_ITERS as f64;
     println!(
         "  ID lookup: one-shot {native_once:.3} ms, first indexed {first:.3} ms, reused {:.3} us",
         native * 1000.0
@@ -185,7 +197,11 @@ fn benchmark(workload: Workload, rows: usize) {
 fn main() {
     let rows = env::var("YAX_BENCH_ROWS")
         .map(|s| s.parse().expect("invalid YAX_BENCH_ROWS"))
-        .unwrap_or(if cfg!(debug_assertions) { 100 } else { 10_000 });
+        .unwrap_or(if cfg!(debug_assertions) {
+            DEBUG_DEFAULT_ROWS
+        } else {
+            RELEASE_DEFAULT_ROWS
+        });
     assert!(rows > 0);
     println!("{rows} items per fixture, median of {SAMPLES} samples after one warm-up");
     for workload in [Workload::Text, Workload::Attributes] {

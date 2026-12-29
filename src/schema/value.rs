@@ -53,11 +53,13 @@ fn normalize(s: &str, mode: &str) -> String {
 }
 
 impl SchemaRegistry {
+    const MAX_SIMPLE_TYPE_DEPTH: usize = 64;
+
     pub(super) fn value(&self, id: TypeId, text: &str, ns: &Ns) -> Result<Value> {
         self.parse_value(id, text, ns, 0)
     }
     fn parse_value(&self, mut id: TypeId, text: &str, ns: &Ns, depth: usize) -> Result<Value> {
-        if depth > 64 {
+        if depth > Self::MAX_SIMPLE_TYPE_DEPTH {
             return Err("simple type nesting limit".into());
         }
         let mut restrictions = Vec::new();

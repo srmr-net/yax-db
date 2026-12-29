@@ -12,10 +12,19 @@ pub struct FunctionItem<'a> {
     libraries: Option<Arc<modules::Libraries<'a>>>,
 }
 
+const NAMED_CALL_LIMIT: usize = 128;
+const INLINE_CALL_LIMIT: usize = 64;
+const COERCED_CALL_LIMIT: usize = 64;
+const UPDATING_CALL_LIMIT: usize = 512;
+
 // Named recursion is stack-guarded like inline functions. Keep a bound
 // on captured environments as well as the native stack.
 fn call_limit(name: &Option<QName>) -> usize {
-    if name.is_some() { 128 } else { 64 }
+    if name.is_some() {
+        NAMED_CALL_LIMIT
+    } else {
+        INLINE_CALL_LIMIT
+    }
 }
 
 enum Binding<'a> {
@@ -466,7 +475,7 @@ impl<'a> FunctionItem<'a> {
                 signature,
                 namespaces,
             } => {
-                if depth >= 64 {
+                if depth >= COERCED_CALL_LIMIT {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }
                 let values = args
@@ -474,7 +483,7 @@ impl<'a> FunctionItem<'a> {
                     .zip(&signature.params)
                     .map(|(arg, ty)| convert_argument(arg, Some(ty), namespaces, caller, offset))
                     .collect::<Result<Vec<_>, _>>()?;
-                let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                let out = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                     target.invoke_with_context(values, depth + 1, caller, offset, updating_context)
                 })?;
                 convert_stream(out, Some(&signature.result), namespaces, caller, offset)
@@ -494,7 +503,7 @@ impl<'a> FunctionItem<'a> {
                 // Named updating calls share one pending list and return no
                 // value stream. Keep a separate bound for recursive updates.
                 let limit = if name.is_some() && definition.is_updating() {
-                    512
+                    UPDATING_CALL_LIMIT
                 } else {
                     call_limit(name)
                 };
@@ -528,7 +537,7 @@ impl<'a> FunctionItem<'a> {
                     ..DynamicContext::default()
                 };
                 if name.is_some() && !definition.is_updating() {
-                    let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                    let out = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                         tail::run(query, ctx, definition, args, caller, offset)
                     })?;
                     return convert_stream(
@@ -550,7 +559,7 @@ impl<'a> FunctionItem<'a> {
                     )?;
                     locals.push((name, value.for_body(name, &definition.body)));
                 }
-                let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                let out = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                     query.stream(&definition.body, &ctx, &mut locals)
                 })?;
                 convert_stream(
@@ -638,7 +647,7 @@ impl<'a> FunctionItem<'a> {
                 signature,
                 namespaces,
             } => {
-                if depth >= 64 {
+                if depth >= COERCED_CALL_LIMIT {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));
                 }
                 // Convert at the wrapper boundary. The target still applies its
@@ -651,7 +660,7 @@ impl<'a> FunctionItem<'a> {
                             .map_err(|code| error(code, "invalid coerced argument"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                let result = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                     target.invoke_checked(values, depth + 1, source, offset)
                 })?;
                 types::convert(result, Some(&signature.result), namespaces)
@@ -713,7 +722,7 @@ impl<'a> FunctionItem<'a> {
                         .map_err(|code| error(code, "invalid function argument"))?;
                     locals.push((name, Stored::items(value)));
                 }
-                let result = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                let result = stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                     query.eval(&definition.body, &ctx, &mut locals)
                 })?;
                 types::convert(result, definition.result.as_ref(), &query.namespaces)

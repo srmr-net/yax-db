@@ -205,9 +205,11 @@ pub(super) fn run<'a>(
                 return Some(item);
             }
             let next = pending.take()?;
-            match stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-                advance(&query, &ctx, next, &query, &mut remaining)
-            }) {
+            match stacker::maybe_grow(
+                crate::query::STACK_RED_ZONE,
+                crate::query::STACK_GROW_SIZE,
+                || advance(&query, &ctx, next, &query, &mut remaining),
+            ) {
                 Ok(pair) => (output, pending) = pair,
                 Err(e) => return Some(Err(e)),
             }

@@ -8,6 +8,12 @@ pub(super) struct Token<'a> {
 }
 
 use super::parser::direct;
+
+const MAX_STRING_CONSTRUCTOR_DEPTH: usize = 64;
+const STRING_CONSTRUCTOR_DELIM_LEN: usize = 3;
+const PRAGMA_DELIMS_LEN: usize = 4;
+const MAX_UTF8_CHAR_LEN: usize = 4;
+
 pub(super) fn lex<'a>(
     source: &'a str,
     mut i: usize,
@@ -24,11 +30,11 @@ pub(super) fn lex<'a>(
         let rest = &source[i..];
         let error = |msg| Error::new(source, start, XPST0003, msg);
         if xquery && rest.starts_with("``[") {
-            if depth >= 64 {
+            if depth >= MAX_STRING_CONSTRUCTOR_DEPTH {
                 return Err(error("string constructor nesting limit exceeded"));
             }
             out.push(Token { text: "``[", start });
-            i += 3;
+            i += STRING_CONSTRUCTOR_DELIM_LEN;
             // Literal spans stay in the source. Only interpolation bodies use query lexing.
             loop {
                 if i == bytes.len() {
@@ -39,7 +45,7 @@ pub(super) fn lex<'a>(
                         text: "]``",
                         start: i,
                     });
-                    i += 3;
+                    i += STRING_CONSTRUCTOR_DELIM_LEN;
                     break;
                 }
                 if bytes[i..].starts_with(b"`{") {
@@ -69,7 +75,7 @@ pub(super) fn lex<'a>(
             let end = rest[2..]
                 .find("#)")
                 .ok_or_else(|| error("unterminated pragma"))?
-                + 4;
+                + PRAGMA_DELIMS_LEN;
             out.push(Token {
                 text: &rest[..end],
                 start,
@@ -127,7 +133,7 @@ pub(super) fn lex<'a>(
             }
             _ if rest.starts_with("Q{")
                 || rest.strip_prefix("*:").is_some_and(|s| {
-                    s.starts_with(|c: char| ncname(c.encode_utf8(&mut [0; 4])))
+                    s.starts_with(|c: char| ncname(c.encode_utf8(&mut [0; MAX_UTF8_CHAR_LEN])))
                 }) =>
             {
                 if rest.starts_with("Q{") {
@@ -206,7 +212,7 @@ pub(super) fn lex<'a>(
                 if source[i..]
                     .chars()
                     .next()
-                    .is_some_and(|c| ncname(c.encode_utf8(&mut [0; 4])))
+                    .is_some_and(|c| ncname(c.encode_utf8(&mut [0; MAX_UTF8_CHAR_LEN])))
                 {
                     return Err(Error::new(
                         source,
@@ -236,7 +242,7 @@ pub(super) fn lex<'a>(
                     // A colon before a map value is not part of the key's QName.
                     if c == ':'
                         && !source[i + 1..].chars().next().is_some_and(|next| {
-                            next == '*' || ncname(next.encode_utf8(&mut [0; 4]))
+                            next == '*' || ncname(next.encode_utf8(&mut [0; MAX_UTF8_CHAR_LEN]))
                         })
                     {
                         break;

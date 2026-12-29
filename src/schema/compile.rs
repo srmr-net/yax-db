@@ -165,6 +165,9 @@ struct Compiler<'a> {
     ids: HashMap<(u64, usize), TypeId>,
     group_budget: std::cell::Cell<usize>,
 }
+const GROUP_EXPANSION_BUDGET: usize = 65536;
+const MAX_GROUP_NESTING_DEPTH: usize = 64;
+
 pub(super) fn compile(
     sources: &[Arc<Source>],
     dependencies: &HashMap<Key, usize>,
@@ -176,7 +179,7 @@ pub(super) fn compile(
         original_bases: plan.bases,
         ids: registry.group_types.clone(),
         registry,
-        group_budget: std::cell::Cell::new(65536),
+        group_budget: std::cell::Cell::new(GROUP_EXPANSION_BUDGET),
     };
     let mut types = vec![];
     for source in sources {
@@ -686,7 +689,7 @@ impl Compiler<'_> {
         let mut work: Vec<_> = body.children().map(|c| (c, 0)).collect();
         work.reverse();
         while let Some((child, depth)) = work.pop() {
-            if depth > 64 {
+            if depth > MAX_GROUP_NESTING_DEPTH {
                 return Err(Invalid("attribute group nesting limit".into()));
             }
             match child.kind()? {
@@ -770,7 +773,7 @@ impl Compiler<'_> {
         })
     }
     fn particle(&self, e: Element, depth: usize) -> Result<Particle> {
-        if depth >= 64 {
+        if depth >= MAX_GROUP_NESTING_DEPTH {
             return Err(Unsupported("nested model group depth".into()));
         }
         let count = |key| {

@@ -701,9 +701,11 @@ impl<'b, 'a> Changes<'b, 'a> {
                         let child = n.at(i);
                         let edits = self.at(&child);
                         edits.insert(Before, &mut content, b)?;
-                        stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
-                            self.emit(&child, b, &mut content, retained)
-                        })?;
+                        stacker::maybe_grow(
+                            crate::query::STACK_RED_ZONE,
+                            crate::query::STACK_GROW_SIZE,
+                            || self.emit(&child, b, &mut content, retained),
+                        )?;
                         edits.insert(After, &mut content, b)?;
                     }
                     e.insert(Into, &mut content, b)?;

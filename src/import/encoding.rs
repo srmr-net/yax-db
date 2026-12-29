@@ -14,6 +14,14 @@ enum Encoding {
 }
 use Encoding::*;
 
+const TRANSCODE_READ_BYTES: usize = 8192;
+const TRANSCODE_BUF_BYTES: usize = TRANSCODE_READ_BYTES + 3;
+const UTF16_HIGH_SURROGATE_START: u16 = 0xd800;
+const UTF16_HIGH_SURROGATE_END: u16 = 0xdbff;
+const BOM_PROBE_LEN: u64 = 4;
+const UTF8_BOM_LEN: usize = 3;
+const XML_DECL_PROBE_LEN: u64 = 6;
+
 fn io_error(e: io::Error) -> ImportError {
     ImportError::Parse(quick_xml::Error::Io(e.into()))
 }
@@ -32,8 +40,8 @@ impl<R: BufRead> Transcoded<R> {
         self.output.clear();
         self.pos = 0;
         // Leave room for a partial code unit and a trailing surrogate pair.
-        let mut bytes = [0u8; 8195];
-        let mut len = self.input.read(&mut bytes[..8192])?;
+        let mut bytes = [0u8; TRANSCODE_BUF_BYTES];
+        let mut len = self.input.read(&mut bytes[..TRANSCODE_READ_BYTES])?;
         if len == 0 {
             return Ok(());
         }
@@ -67,7 +75,9 @@ impl<R: BufRead> Transcoded<R> {
                     complete(&mut bytes[len..len + 1])?;
                     len += 1;
                 }
-                if (0xd800..=0xdbff).contains(&unit([bytes[len - 2], bytes[len - 1]])) {
+                if (UTF16_HIGH_SURROGATE_START..=UTF16_HIGH_SURROGATE_END)
+                    .contains(&unit([bytes[len - 2], bytes[len - 1]]))
+                {
                     complete(&mut bytes[len..len + 2])?;
                     len += 2;
                 }
@@ -156,12 +166,12 @@ pub(super) fn reader<'a>(
     ) {
         return Ok(Box::new(input));
     }
-    let start = prefix(&mut input, 4)?;
+    let start = prefix(&mut input, BOM_PROBE_LEN)?;
     let (physical, bom) = match start.as_slice() {
         [0, 0, 0xfe, 0xff] | [0xff, 0xfe, 0, 0] | [0, 0, 0, b'<'] | [b'<', 0, 0, 0] => {
             return Err(Invalid("UTF-32 XML is unsupported"));
         }
-        [0xef, 0xbb, 0xbf, ..] => (Utf8, 3),
+        [0xef, 0xbb, 0xbf, ..] => (Utf8, UTF8_BOM_LEN),
         [0xfe, 0xff, ..] => (Big, 2),
         [0xff, 0xfe, ..] => (Little, 2),
         // Endian-specific serializer output can omit both the mark and
@@ -177,7 +187,7 @@ pub(super) fn reader<'a>(
     let mut first = Cursor::new(start);
     first.set_position(bom as u64);
     let mut stream = transcode(first.chain(input), physical);
-    let mut header = prefix(&mut stream, 6)?;
+    let mut header = prefix(&mut stream, XML_DECL_PROBE_LEN)?;
     if header.starts_with(b"\xef\xbb\xbf") {
         return Err(Invalid("multiple XML byte order marks"));
     }

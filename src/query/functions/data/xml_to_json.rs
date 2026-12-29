@@ -36,6 +36,14 @@ fn attributes(d: &Document, p: usize) -> Result<Attributes<'_>> {
     }
     Ok(attrs)
 }
+const ASCII_BACKSPACE: u16 = 8;
+const ASCII_TAB: u16 = 9;
+const ASCII_LINE_FEED: u16 = 10;
+const ASCII_FORM_FEED: u16 = 12;
+const ASCII_CARRIAGE_RETURN: u16 = 13;
+const UNICODE_HEX_DIGITS: usize = 4;
+const HEX_RADIX: u32 = 16;
+
 // Keep existing escape spelling in the output. Compare keys as UTF-16
 // units so surrogate pairs and literal supplementary characters agree.
 fn quote(
@@ -53,16 +61,16 @@ fn quote(
             out.push(next);
             let unit = match next {
                 '"' | '/' | '\\' => next as u16,
-                'b' => 8,
-                'f' => 12,
-                'n' => 10,
-                'r' => 13,
-                't' => 9,
+                'b' => ASCII_BACKSPACE,
+                'f' => ASCII_FORM_FEED,
+                'n' => ASCII_LINE_FEED,
+                'r' => ASCII_CARRIAGE_RETURN,
+                't' => ASCII_TAB,
                 'u' => {
                     let mut unit = 0;
-                    for _ in 0..4 {
+                    for _ in 0..UNICODE_HEX_DIGITS {
                         let hex = chars.next().ok_or(ESCAPE)?;
-                        unit = unit * 16 + hex.to_digit(16).ok_or(ESCAPE)? as u16;
+                        unit = unit * HEX_RADIX as u16 + hex.to_digit(HEX_RADIX).ok_or(ESCAPE)? as u16;
                         out.push(hex);
                     }
                     unit

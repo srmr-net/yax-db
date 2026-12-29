@@ -7,6 +7,19 @@ use std::cmp::Ordering;
 const YM: &str = "yearMonthDuration";
 const DT: &str = "dayTimeDuration";
 const DAY: i64 = 86400;
+const DAY_I128: i128 = 86400;
+const HOUR_U32: u32 = 3600;
+const HOUR_I64: i64 = 3600;
+const HOUR_I128: i128 = 3600;
+const MINUTE_U32: u32 = 60;
+const MINUTE_I32: i32 = 60;
+const MINUTE_I64: i64 = 60;
+const MINUTE_I128: i128 = 60;
+const HOURS_PER_DAY_I128: i128 = 24;
+const MONTHS_PER_YEAR_I64: i64 = 12;
+const MAX_TIMEZONE_SECONDS: i64 = 50_400;
+const ZERO_F64: f64 = 0.0;
+const HALF_TENTHS: i64 = 5;
 
 fn kind(v: &SchemaValue) -> &str {
     match v.name.as_str() {
@@ -127,7 +140,7 @@ impl<'a> Calendar<'a> {
         let seconds = Decimal::from_str_exact(&clock[6..])
             .map_err(|_| FODT0001)?
             .checked_add(Decimal::from(
-                pair(&clock[..2])? * 3600 + pair(&clock[3..5])? * 60,
+                pair(&clock[..2])? * HOUR_U32 + pair(&clock[3..5])? * MINUTE_U32,
             ))
             .ok_or(FODT0001)?;
         Ok(Self {
@@ -142,11 +155,11 @@ impl<'a> Calendar<'a> {
             "" => i64::from(tz),
             "Z" => 0,
             z => {
-                let offset = i64::from(pair(&z[1..3])? * 60 + pair(&z[4..])?);
+                let offset = i64::from(pair(&z[1..3])? * MINUTE_U32 + pair(&z[4..])?);
                 if z.starts_with('-') { -offset } else { offset }
             }
         };
-        Ok(self.seconds - Decimal::from(minutes * 60))
+        Ok(self.seconds - Decimal::from(minutes * MINUTE_I64))
     }
 
     fn difference(&self, other: &Self, tz: i16) -> Cast<Decimal> {
@@ -253,7 +266,7 @@ fn scale(v: &SchemaValue, factor: Atomic, divide: bool) -> Cast<Atomic> {
             Err(FODT0002)
         };
     }
-    if divide && factor == 0.0 {
+    if divide && factor == ZERO_F64 {
         return Err(FODT0002);
     }
     // Very large or tiny doubles can have a representable result even
@@ -274,7 +287,7 @@ fn scale(v: &SchemaValue, factor: Atomic, divide: bool) -> Cast<Atomic> {
     .ok_or(FODT0002)?;
     if kind(v) == YM {
         // XPath round resolves ties toward positive infinity.
-        result = if result.fract() == -Decimal::new(5, 1) {
+        result = if result.fract() == -Decimal::new(HALF_TENTHS, 1) {
             result.ceil()
         } else {
             result.round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
@@ -349,7 +362,8 @@ pub(in crate::query) fn component(
 ) -> Cast<Option<Atomic>> {
     use Atomic::Integer;
     if name == "implicit-timezone" {
-        return duration_value(DT, (i64::from(ctx.implicit_timezone) * 60).into()).map(Some);
+        return duration_value(DT, (i64::from(ctx.implicit_timezone) * MINUTE_I64).into())
+            .map(Some);
     }
     if let Some(kind) = name.strip_prefix("current-") {
         let utc = ctx
@@ -357,7 +371,8 @@ pub(in crate::query) fn component(
             .clock
             .get_or_init(|| std::time::SystemTime::now().into());
         let offset =
-            chrono::FixedOffset::east_opt(i32::from(ctx.implicit_timezone) * 60).ok_or(FODT0003)?;
+            chrono::FixedOffset::east_opt(i32::from(ctx.implicit_timezone) * MINUTE_I32)
+                .ok_or(FODT0003)?;
         let dt = utc.with_timezone(&offset);
         let pattern = match kind {
             "date" => "%Y-%m-%d",
@@ -381,12 +396,12 @@ pub(in crate::query) fn component(
         let i = s.trunc().to_i128().ok_or(FODT0002)?;
         let months = m.to_i64().ok_or(FODT0002)?;
         return Ok(Some(match part {
-            "years" => Integer(months / 12),
-            "months" => Integer(months % 12),
-            "days" => Integer((i / 86400) as i64),
-            "hours" => Integer((i / 3600 % 24) as i64),
-            "minutes" => Integer((i / 60 % 60) as i64),
-            _ => Atomic::Decimal(s % Decimal::from(60)),
+            "years" => Integer(months / MONTHS_PER_YEAR_I64),
+            "months" => Integer(months % MONTHS_PER_YEAR_I64),
+            "days" => Integer((i / DAY_I128) as i64),
+            "hours" => Integer((i / HOUR_I128 % HOURS_PER_DAY_I128) as i64),
+            "minutes" => Integer((i / MINUTE_I128 % MINUTE_I128) as i64),
+            _ => Atomic::Decimal(s % Decimal::from(MINUTE_I64)),
         }));
     }
     let mut c = Calendar::parse(v)?;
@@ -413,16 +428,21 @@ pub(in crate::query) fn component(
                 Some([]) => None,
                 Some([Item::Atomic(zone)]) => {
                     let delta = magnitude(as_schema(zone)?)?;
-                    if delta.abs() > Decimal::from(50400) || !(delta % Decimal::from(60)).is_zero()
+                    if delta.abs() > Decimal::from(MAX_TIMEZONE_SECONDS)
+                        || !(delta % Decimal::from(MINUTE_I64)).is_zero()
                     {
                         return Err(FODT0003);
                     }
-                    Some((delta / Decimal::from(60)).to_i16().ok_or(FODT0003)?)
+                    Some(
+                        (delta / Decimal::from(MINUTE_I64))
+                            .to_i16()
+                            .ok_or(FODT0003)?,
+                    )
                 }
                 _ => return Err(XPTY0004),
             };
             let change = if !c.zone.is_empty() && zone.is_some() {
-                Decimal::from(i32::from(zone.unwrap_or_default()) * 60) - off
+                Decimal::from(i32::from(zone.unwrap_or_default()) * MINUTE_I32) - off
             } else {
                 Decimal::ZERO
             };
@@ -433,9 +453,9 @@ pub(in crate::query) fn component(
         "year" => Integer(c.day.year().into()),
         "month" => Integer(c.day.month().into()),
         "day" => Integer(c.day.day().into()),
-        "hours" => Integer(n / 3600),
-        "minutes" => Integer(n / 60 % 60),
-        "seconds" => Atomic::Decimal(c.seconds % Decimal::from(60)),
+        "hours" => Integer(n / HOUR_I64),
+        "minutes" => Integer(n / MINUTE_I64 % MINUTE_I64),
+        "seconds" => Atomic::Decimal(c.seconds % Decimal::from(MINUTE_I64)),
         "timezone" if c.zone.is_empty() => return Ok(None),
         "timezone" => duration_value(DT, off)?,
         _ => return Err(XPTY0004),

@@ -1,10 +1,21 @@
 use super::*;
 use rust_decimal::RoundingStrategy;
 
+const NEG_HALF: f64 = -0.5;
+const DECIMAL_MIN_PRECISION: i64 = -29;
+const DECIMAL_BASE: u128 = 10;
+const DECIMAL_HALF_DIGIT: u32 = 5;
+const DECIMAL_MAX_EXP: u32 = 28;
+const DOUBLE_MAX_PRECISION: i64 = 323;
+const DOUBLE_MIN_PRECISION: i64 = -308;
+const DOUBLE_DECIMAL_BASE: f64 = 10.0;
+const DOUBLE_SIGNIFICAND_BITS: i32 = 52;
+const RANK_DOUBLE: u8 = 3;
+
 pub(super) fn round(n: f64, even: bool) -> f64 {
     if even {
         n.round_ties_even()
-    } else if n.fract() == -0.5 {
+    } else if n.fract() == NEG_HALF {
         n.ceil()
     } else {
         n.round()
@@ -15,7 +26,7 @@ fn rounded_decimal(d: Decimal, p: i64, even: bool) -> Result<Decimal> {
     if p >= d.scale() as i64 {
         return Ok(d);
     }
-    if p < -29 {
+    if p < DECIMAL_MIN_PRECISION {
         return Ok(Decimal::ZERO);
     }
     let strategy = if even {
@@ -28,16 +39,15 @@ fn rounded_decimal(d: Decimal, p: i64, even: bool) -> Result<Decimal> {
     if p >= 0 {
         return Ok(d.round_dp_with_strategy(p as u32, strategy));
     }
-    if p == -29 {
-        return if d.abs() > Decimal::from(5) * Decimal::from(10u128.pow(28))
-            || (!even && d == Decimal::from(5) * Decimal::from(10u128.pow(28)))
-        {
+    if p == DECIMAL_MIN_PRECISION {
+        let midpoint = Decimal::from(DECIMAL_HALF_DIGIT) * Decimal::from(DECIMAL_BASE.pow(DECIMAL_MAX_EXP));
+        return if d.abs() > midpoint || (!even && d == midpoint) {
             Err(MATH)
         } else {
             Ok(Decimal::ZERO)
         };
     }
-    let scale = Decimal::from(10u128.pow((-p) as u32));
+    let scale = Decimal::from(DECIMAL_BASE.pow((-p) as u32));
     (d / scale)
         .round_dp_with_strategy(0, strategy)
         .checked_mul(scale)
@@ -45,18 +55,18 @@ fn rounded_decimal(d: Decimal, p: i64, even: bool) -> Result<Decimal> {
 }
 
 fn rounded_double(n: f64, p: i64, even: bool) -> f64 {
-    if !n.is_finite() || n == 0. || p > 323 {
+    if !n.is_finite() || n == crate::query::ZERO_F64 || p > DOUBLE_MAX_PRECISION {
         return n;
     }
-    if p < -308 {
+    if p < DOUBLE_MIN_PRECISION {
         return 0f64.copysign(n);
     }
-    let scale = 10f64.powi(p.unsigned_abs() as i32);
+    let scale = DOUBLE_DECIMAL_BASE.powi(p.unsigned_abs() as i32);
     if p < 0 {
         return round(n / scale, even) * scale;
     }
     let shifted = n * scale;
-    if !shifted.is_finite() || shifted.abs() >= 2f64.powi(52) {
+    if !shifted.is_finite() || shifted.abs() >= 2f64.powi(DOUBLE_SIGNIFICAND_BITS) {
         n
     } else {
         round(shifted, even) / scale
@@ -174,7 +184,7 @@ impl<'n> Aggregate<'n> {
         }
         let rank = match a.primitive() {
             Atomic::Double(_) if a.type_name() == "float" => 2,
-            Atomic::Double(_) => 3,
+            Atomic::Double(_) => RANK_DOUBLE,
             Atomic::Decimal(_) => 1,
             Atomic::Integer(_) | Atomic::BigInteger(_) => 0,
             _ if matches!(a.type_name(), "yearMonthDuration" | "dayTimeDuration") => 0,

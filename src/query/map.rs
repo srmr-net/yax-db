@@ -5,6 +5,9 @@ use super::{
 
 type Entry<'a> = (Atomic, Sequence<'a>);
 
+const LINEAR_SEARCH_THRESHOLD: usize = 16;
+const MAX_EDIT_CHAIN_DEPTH: usize = 32;
+
 pub(super) fn string_key(key: &Atomic) -> Option<&str> {
     match key.primitive() {
         Atomic::String(s) | Atomic::UntypedAtomic(s) => Some(s),
@@ -73,7 +76,7 @@ impl<'a> Map<'a> {
                 base = e.base.map_data().unwrap();
             }
             let entries = base.entries();
-            if entries.len() < 16 {
+            if entries.len() < LINEAR_SEARCH_THRESHOLD {
                 return Ok(entries
                     .iter()
                     .find(|(k, _)| string_key(k) == Some(s))
@@ -106,7 +109,7 @@ impl<'a> Map<'a> {
             return Ok(base.clone());
         }
         let len = m.len() - usize::from(present) + usize::from(value.is_some());
-        if depth > 32 || m.len() < 16 {
+        if depth > MAX_EDIT_CHAIN_DEPTH || m.len() < LINEAR_SEARCH_THRESHOLD {
             let mut entries = m.entries().to_vec();
             entries.retain(|(k, _)| string_key(k) != string_key(&key));
             if let Some(v) = value {

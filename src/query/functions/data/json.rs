@@ -260,15 +260,21 @@ impl<'de> Visitor<'de> for JsonVisitor {
     }
 }
 
+const UNICODE_HEX_DIGITS: usize = 4;
+const HEX_RADIX: u32 = 16;
+const UNICODE_ESCAPE_LEN: usize = 6;
+const SURROGATE_PAIR_ESCAPE_LEN: usize = 12;
+const ESCAPE_TAIL_CHARS: usize = 5;
+
 // serde_json requires Unicode scalar values. Handle UTF-16 escapes before
 // decoding so a literal backslash can never be mistaken for a surrogate.
 fn unicode_escapes(input: &str, preserve: bool) -> std::borrow::Cow<'_, str> {
     fn unit(s: &[u8]) -> Option<u16> {
-        let hex = s.strip_prefix(b"\\u")?.get(..4)?;
+        let hex = s.strip_prefix(b"\\u")?.get(..UNICODE_HEX_DIGITS)?;
         if !hex.iter().all(u8::is_ascii_hexdigit) {
             return None;
         }
-        u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+        u16::from_str_radix(std::str::from_utf8(hex).ok()?, HEX_RADIX).ok()
     }
     let bytes = input.as_bytes();
     let mut out = String::new();
@@ -279,21 +285,21 @@ fn unicode_escapes(input: &str, preserve: bool) -> std::borrow::Cow<'_, str> {
             continue;
         }
         let (size, replacement) = match unit(&bytes[pos..]) {
-            Some(0xd800..=0xdbff) if matches!(unit(&bytes[pos + 6..]), Some(0xdc00..=0xdfff)) => {
-                pos += 12;
+            Some(0xd800..=0xdbff) if matches!(unit(&bytes[pos + UNICODE_ESCAPE_LEN..]), Some(0xdc00..=0xdfff)) => {
+                pos += SURROGATE_PAIR_ESCAPE_LEN;
                 continue;
             }
             Some(0xd800..=0xdfff) if preserve => {
                 out.push_str(&input[start..pos]);
                 out.push('\\');
                 start = pos;
-                pos += 6;
+                pos += UNICODE_ESCAPE_LEN;
                 continue;
             }
-            Some(0xd800..=0xdfff) => (6, "\u{fffd}"),
+            Some(0xd800..=0xdfff) => (UNICODE_ESCAPE_LEN, "\u{fffd}"),
             // When preserving escapes, literal backslashes must remain doubled
             // while the unpaired code units above keep one backslash.
-            Some(0x5c) if preserve => (6, r"\\\\"),
+            Some(0x5c) if preserve => (UNICODE_ESCAPE_LEN, r"\\\\"),
             None if preserve && bytes.get(pos + 1) == Some(&b'\\') => (2, r"\\\\"),
             _ => {
                 pos += 2;
@@ -326,7 +332,9 @@ fn substitute(
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\' && chars.next_if_eq(&'\\').is_none() {
-            let escape = std::iter::once(c).chain(chars.by_ref().take(5)).collect();
+            let escape = std::iter::once(c)
+                .chain(chars.by_ref().take(ESCAPE_TAIL_CHARS))
+                .collect();
             out.push_str(&apply(escape)?);
         } else if crate::import::invalid_xml_char(c) {
             out.push_str(&apply(format!("\\u{:04X}", c as u32))?);

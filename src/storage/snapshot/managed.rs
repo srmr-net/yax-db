@@ -63,6 +63,9 @@ struct Locked {
 const SAFE: OFlags = OFlags::NOFOLLOW
     .union(OFlags::CLOEXEC)
     .union(OFlags::NONBLOCK);
+const OWNER_RW_MODE: u32 = 0o600;
+const DISALLOWED_TMP_MODE_BITS: u32 = 0o7177;
+const MAGIC_LEN: usize = MAGIC.len();
 
 fn regular(file: &File) -> io::Result<()> {
     let meta = file.metadata()?;
@@ -80,7 +83,7 @@ fn open(dir: &File, name: &OsStr, flags: OFlags) -> io::Result<File> {
         dir,
         name,
         flags | SAFE,
-        Mode::from_raw_mode(0o600),
+        Mode::from_raw_mode(OWNER_RW_MODE),
     )?);
     regular(&file)?;
     Ok(file)
@@ -155,7 +158,9 @@ impl Locked {
         }
         let file = open(&self.dir, &self.temporary, OFlags::PATH)?;
         let meta = file.metadata()?;
-        if meta.uid() != self.guard.metadata()?.uid() || meta.mode() & 0o7177 != 0 {
+        if meta.uid() != self.guard.metadata()?.uid()
+            || meta.mode() & DISALLOWED_TMP_MODE_BITS != 0
+        {
             return Err(invalid("unexpected owner or permissions on temporary file"));
         }
         fs::unlinkat(&self.dir, &self.temporary, AtFlags::empty())?;
@@ -347,7 +352,7 @@ pub(crate) fn write_atomic(
     let lock = Locked::acquire(path, true)?;
     let existing = lock.existing()?;
     if let Some(mut file) = existing.as_ref() {
-        let mut magic = [0; 8];
+        let mut magic = [0; MAGIC_LEN];
         match file.read_exact(&mut magic) {
             Ok(()) if &magic == MAGIC => {
                 return Err(io::Error::new(

@@ -200,6 +200,7 @@ type DefaultsMap = HashMap<usize, Vec<(QName, Vec<Atomic>)>>;
 type Tuple = Vec<Vec<Atomic>>;
 // Bucket common string, numeric and QName keys. Always compare the full
 // typed tuple, including values such as dates with equivalent time zones.
+const ZERO_F32: f32 = 0.0;
 fn bucket(row: &Tuple) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -215,7 +216,7 @@ fn bucket(row: &Tuple) -> u64 {
                 | Atomic::Decimal(_)
                 | Atomic::Double(_) => {
                     if let Ok(v) = atom.string_value().parse::<f32>()
-                        && v != 0.0
+                        && v != ZERO_F32
                         && v.is_finite()
                     {
                         v.to_bits().hash(&mut hash);

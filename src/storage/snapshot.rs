@@ -16,6 +16,11 @@ const MAGIC: &[u8; 8] = b"YAXDB\0\x02\0";
 const TYPED_MAGIC: &[u8; 8] = b"YAXDB\0\x02\x01";
 const HEADER_LEN: usize = 64;
 const DIGEST_LEN: usize = 32;
+const UUID_LEN: usize = 16;
+const MAX_UUID_VERSION: usize = 8;
+const U32_BYTES: usize = 4;
+const U64_BYTES: usize = 8;
+const INLINE_CAPACITY_U32: u32 = Node32::INLINE_CAPACITY as u32;
 // A zero declaration count escapes to an extended namespace group.
 // Older readers reject that sentinel instead of silently losing XDM scope.
 const ISOLATED: u8 = 1;
@@ -304,7 +309,11 @@ pub(crate) struct Mapping {
 
 impl Mapping {
     pub(crate) fn records(&self) -> &[Node32] {
-        Node32::validated_records(&self.map[HEADER_LEN..].as_chunks::<32>().0[..self.count])
+        Node32::validated_records(
+            &self.map[HEADER_LEN..]
+                .as_chunks::<{ Node32::RECORD_BYTES }>()
+                .0[..self.count],
+        )
     }
     pub(crate) fn blobs(&self) -> &[u8] {
         &self.map[self.blob_start..self.blob_end]
@@ -339,11 +348,11 @@ impl<'a> Parsed<'a> {
         let blob_len =
             usize::try_from(input.u64()?).map_err(|_| invalid("blob length overflow"))?;
         let mut storage = Storage::default();
-        let database_uuid = Uuid::from_bytes(input.take(16)?.try_into().unwrap());
+        let database_uuid = Uuid::from_bytes(input.take(UUID_LEN)?.try_into().unwrap());
         let generation = input.u64()?;
         let next_id = input.u64()?;
         if database_uuid.get_variant() != uuid::Variant::RFC4122
-            || !(1..=8).contains(&database_uuid.get_version_num())
+            || !(1..=MAX_UUID_VERSION).contains(&database_uuid.get_version_num())
             || generation == 0
             || next_id < count as u64
         {
@@ -360,7 +369,7 @@ impl<'a> Parsed<'a> {
         };
         let raw = input.take(
             count
-                .checked_mul(32)
+                .checked_mul(Node32::RECORD_BYTES)
                 .ok_or_else(|| invalid("table length overflow"))?,
         )?;
         for index in 0..names {
@@ -424,7 +433,7 @@ impl<'a> Parsed<'a> {
             return Err(invalid("trailing snapshot data"));
         }
         let blobs = utf8(blobs)?;
-        let records = raw.as_chunks::<32>().0;
+        let records = raw.as_chunks::<{ Node32::RECORD_BYTES }>().0;
         validate(records, &storage.names, blobs, &mut identity)?;
         let records = Node32::validated_records(records);
         let mut extra = Input(section);
@@ -457,10 +466,10 @@ impl<'a> Input<'a> {
             .ok_or_else(|| invalid("truncated snapshot"))
     }
     fn u32(&mut self) -> io::Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.take(U32_BYTES)?.try_into().unwrap()))
     }
     fn u64(&mut self) -> io::Result<u64> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        Ok(u64::from_le_bytes(self.take(U64_BYTES)?.try_into().unwrap()))
     }
     fn string(&mut self) -> io::Result<&'a str> {
         let len = self.u32()?;
@@ -498,13 +507,14 @@ fn validate(
             return Err(invalid("duplicate or unallocated node ID"));
         }
         let meta = bytes[16];
-        if (meta & 7 == 3) != (pre < children) {
+        let tag = meta & Node32::TAG_MASK;
+        if (tag == Node32::TAG_ATTRIBUTE) != (pre < children) {
             return Err(invalid("attribute count or position mismatch"));
         }
         let mut payload = Input(&bytes[17..]);
         let named = || names.resolve(id).ok_or_else(|| invalid("unknown name ID"));
-        let kind = match meta & 7 {
-            1 => {
+        let kind = match tag {
+            Node32::TAG_ELEMENT => {
                 let (uri, _) = named()?;
                 let size = payload.u32()? as usize;
                 if parent == 0 {
@@ -526,13 +536,13 @@ fn validate(
                 stack.push((pre, pre + size, pre + 1 + attrs as usize));
                 continue;
             }
-            2 if parent != 0 => ValueKind::Text,
-            3 => {
+            Node32::TAG_TEXT if parent != 0 => ValueKind::Text,
+            Node32::TAG_ATTRIBUTE => {
                 named()?;
                 ValueKind::Attribute(id)
             }
-            4 => ValueKind::Comment,
-            5 => {
+            Node32::TAG_COMMENT => ValueKind::Comment,
+            Node32::TAG_PI => {
                 if !named()?.0.is_empty() {
                     return Err(invalid("namespaced PI target"));
                 }
@@ -540,13 +550,13 @@ fn validate(
             }
             _ => return Err(invalid("invalid node tag")),
         };
-        let value = if meta & 8 != 0 {
-            Value::Inline(utf8(payload.take((meta >> 4) as usize)?)?)
+        let value = if meta & Node32::INLINE != 0 {
+            Value::Inline(utf8(payload.take((meta >> Node32::INLINE_LEN_SHIFT) as usize)?)?)
         } else {
             let offset = payload.u64()?;
             let byte_len = payload.u32()?;
             if offset != blob_end
-                || byte_len <= 15
+                || byte_len <= INLINE_CAPACITY_U32
                 || byte_len as usize > blobs.len() - blob_end as usize
                 || !blobs.is_char_boundary(blob_end as usize + byte_len as usize)
             {

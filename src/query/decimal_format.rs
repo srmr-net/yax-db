@@ -2,6 +2,8 @@
 use super::*;
 use std::collections::HashSet;
 
+const DECIMAL_DIGIT_COUNT: u32 = 10;
+
 #[derive(Debug, Clone)]
 pub(super) struct DecimalFormat {
     pub decimal: char,
@@ -90,7 +92,7 @@ impl DecimalFormat {
     }
 
     pub fn is_digit(&self, c: char) -> bool {
-        (self.zero as u32..self.zero as u32 + 10).contains(&(c as u32))
+        (self.zero as u32..self.zero as u32 + DECIMAL_DIGIT_COUNT).contains(&(c as u32))
     }
 
     pub fn output(&self, c: char) -> char {
@@ -154,5 +156,5 @@ pub(super) fn zero(c: char) -> Option<u32> {
     while char::from_u32(start - 1).is_some_and(decimal) {
         start -= 1
     }
-    Some(c as u32 - (c as u32 - start) % 10)
+    Some(c as u32 - (c as u32 - start) % DECIMAL_DIGIT_COUNT)
 }

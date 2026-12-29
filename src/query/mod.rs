@@ -42,6 +42,10 @@ const MATH_NS: &str = "http://www.w3.org/2005/xpath-functions/math";
 const MAP_NS: &str = "http://www.w3.org/2005/xpath-functions/map";
 const ARRAY_NS: &str = "http://www.w3.org/2005/xpath-functions/array";
 const FN: &str = "http://www.w3.org/2005/xpath-functions";
+pub(super) const STACK_RED_ZONE: usize = 512 * 1024;
+pub(super) const STACK_GROW_SIZE: usize = 2 * 1024 * 1024;
+const MAX_TIMEZONE_MINUTES: i16 = 840;
+const ZERO_F64: f64 = 0.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Language {
@@ -801,7 +805,7 @@ impl<'a> DynamicContext<'a> {
     /// Set the offset in minutes east of UTC for timezone-less comparisons
     /// and subtraction. The default is UTC.
     pub fn set_implicit_timezone(&mut self, minutes: i16) -> Result<(), &'static str> {
-        if !(-840..=840).contains(&minutes) {
+        if !(-MAX_TIMEZONE_MINUTES..=MAX_TIMEZONE_MINUTES).contains(&minutes) {
             return Err("timezone must be within ±14 hours");
         }
         self.implicit_timezone = minutes;
@@ -1344,7 +1348,7 @@ pub fn effective_boolean(items: &[Item<'_>]) -> Option<bool> {
             Atomic::Integer(n) => *n != 0,
             Atomic::BigInteger(n) => n != &BigInt::ZERO,
             Atomic::Decimal(n) => !n.is_zero(),
-            Atomic::Double(n) => *n != 0.0 && !n.is_nan(),
+            Atomic::Double(n) => *n != ZERO_F64 && !n.is_nan(),
             Atomic::QName(_) | Atomic::Schema(_) => return None,
         },
         _ => return None,
