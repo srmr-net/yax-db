@@ -295,7 +295,7 @@ fn temporal<'a>(
         .collect())
 }
 
-pub(super) fn compare_keys(
+pub(crate) fn compare_keys(
     a: &[Atomic],
     b: &[Atomic],
     tz: i16,
@@ -378,10 +378,10 @@ pub(super) fn sorted<'a>(
         .collect())
 }
 
-pub(in crate::query) fn stable_order(
+pub(crate) fn stable_order<E>(
     len: usize,
-    mut compare: impl FnMut(usize, usize) -> std::result::Result<Ordering, Error>,
-) -> std::result::Result<Vec<usize>, Error> {
+    mut compare: impl FnMut(usize, usize) -> std::result::Result<Ordering, E>,
+) -> std::result::Result<Vec<usize>, E> {
     // Pairwise XPath numeric promotion can make equality non-transitive.
     // Merge bounded runs of indices instead of passing a partial order to
     // slice::sort_by. Keep the left item on ties and propagate comparison errors.

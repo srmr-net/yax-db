@@ -229,6 +229,13 @@ pub(in crate::query) fn available(name: &QName, arity: usize) -> Option<bool> {
 }
 
 pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
+    if name.uri == FN && n == 0 && matches!(name.local.as_str(), "current-group" | "current-grouping-key") {
+        return Signature {
+            category: types::Category::Simple,
+            params: vec![],
+            result: if name.local == "current-group" { any() } else { atom(Many) },
+        };
+    }
     if name.uri == XS {
         let result = match name.local.as_str() {
             "IDREFS" => atomic("IDREF", Many),

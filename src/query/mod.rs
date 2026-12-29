@@ -1,6 +1,7 @@
 //! Experimental shared XPath and XQuery subset. Unsupported expressions
 //! return diagnostics. Use [Document::query] for native XPath string results.
 mod axes;
+mod streamability;
 mod collation;
 mod construct;
 mod decimal_format;
@@ -10,7 +11,9 @@ mod eval;
 mod icu;
 use crate::atomic::{CastError, construct as schema, integer};
 mod lazy;
-use collation::Collation;
+pub(crate) use collation::Collation;
+pub(crate) use dynamic_context::Group;
+pub(crate) use functions::{atomic_equal, compare_keys, group_bucket, stable_order};
 use decimal_format::DecimalFormats;
 use lazy::Stored;
 pub use num_bigint::BigInt;

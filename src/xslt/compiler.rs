@@ -80,6 +80,7 @@ impl<'a> Element<'a> {
     }
     fn context(self) -> Result<StaticContext> {
         let mut sc = StaticContext::default();
+        sc.xslt = true;
         let mut seen = std::collections::HashSet::new();
         for (p, u) in self.doc.namespace_scope(self.pre) {
             if !p.is_empty() && seen.insert(p) {
@@ -228,10 +229,10 @@ impl<'a> Element<'a> {
             init,
         })
     }
-    fn arguments(self, depth: usize) -> Result<Vec<Binding>> {
+    fn arguments(self, depth: usize, skip: usize) -> Result<Vec<Binding>> {
         let mut args = vec![];
         let mut names = std::collections::HashSet::new();
-        for pre in self.content() {
+        for pre in self.content().skip(skip) {
             if self
                 .doc
                 .name(pre)
@@ -296,12 +297,15 @@ impl<'a> Element<'a> {
     }
 
     fn body(self, depth: usize) -> Result<Vec<Instruction>> {
+        self.body_after(depth, 0)
+    }
+    fn body_after(self, depth: usize, skip: usize) -> Result<Vec<Instruction>> {
         if depth > 128 {
             return Err(unsupported("stylesheet nesting limit"));
         }
         let mut out = vec![];
         let mut params = std::collections::HashSet::new();
-        for pre in self.content() {
+        for pre in self.content().skip(skip) {
             let e = Self { pre, ..self };
             let Some(n) = self.doc.name(pre) else {
                 out.push(self.text(self.doc.value(pre).unwrap())?);
@@ -353,10 +357,8 @@ impl<'a> Element<'a> {
                         let test = xpath(&sc, e.require("test")?)?;
                         Instruction::Choose(vec![(test, e.body(depth + 1)?)], vec![])
                     }
-                    "for-each" => {
-                        e.check(&["select"])?;
-                        Instruction::ForEach(xpath(&sc, e.require("select")?)?, e.body(depth + 1)?)
-                    }
+                    "for-each" | "for-each-group" | "perform-sort" => e.iteration(depth, &sc)?,
+                    "sort" => return Err(error("XTSE0010", "misplaced xsl:sort")),
                     "sequence" => {
                         e.check(&["select"])?;
                         e.empty()?;
@@ -368,10 +370,12 @@ impl<'a> Element<'a> {
                             "#current" => None,
                             s => Some(e.mode(s)?),
                         };
+                        let (sorts, skip) = e.sorts(depth)?;
                         Instruction::Apply(
                             e.attr("select").map(|s| xpath(&sc, s)).transpose()?,
                             mode,
-                            e.arguments(depth)?,
+                            e.arguments(depth, skip)?,
+                            sorts,
                         )
                     }
                     "value-of" => {
@@ -401,7 +405,7 @@ impl<'a> Element<'a> {
                     "call-template" => {
                         e.check(&["name"])?;
                         let name = e.qname(e.require("name")?)?;
-                        Instruction::Call(name, e.arguments(depth)?)
+                        Instruction::Call(name, e.arguments(depth, 0)?)
                     }
                     _ => return Err(unsupported(format!("xsl:{}", n.local))),
                 }
@@ -412,6 +416,7 @@ impl<'a> Element<'a> {
 }
 
 mod declarations;
+mod iteration;
 
 impl Compiler {
     /// Resolve template names and compile match patterns and XPath expressions.
@@ -486,7 +491,8 @@ impl Compiler {
                     exe.globals.push(b);
                 }
                 "mode" => {
-                    e.check(&["name", "on-no-match", "on-multiple-match"])?;
+                    e.check(&["name", "on-no-match", "on-multiple-match", "streamable"])?;
+                    e.flag("streamable")?;
                     e.empty()?;
                     let mode = e.attr("name").map(|s| e.qname(s)).transpose()?;
                     if !declarations.insert(mode.clone()) {

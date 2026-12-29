@@ -90,7 +90,29 @@ impl Scope {
         }
     }
     fn binding(&mut self, b: &Binding, exe: &Executable) -> Result<()> {
-        match &b.init {
+        self.initializer(&b.init, exe)
+    }
+    fn sorts(&mut self, sorts: &[Sort], exe: &Executable) -> Result<()> {
+        for sort in sorts {
+            self.initializer(&sort.key, exe)?;
+            self.segments(&sort.order);
+            for parts in [
+                &sort.lang,
+                &sort.data_type,
+                &sort.case_order,
+                &sort.collation,
+                &sort.stable,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.segments(parts);
+            }
+        }
+        Ok(())
+    }
+    fn initializer(&mut self, init: &Initializer, exe: &Executable) -> Result<()> {
+        match init {
             Initializer::Select(q) => self.query(q),
             Initializer::Body(body) => self.body(body, exe)?,
             Initializer::Empty | Initializer::Constant(_) => (),
@@ -110,7 +132,39 @@ impl Scope {
                     }
                     self.body(fallback, exe)?;
                 }
-                Instruction::ForEach(select, body) => {
+                Instruction::PerformSort(input, sorts) => {
+                    self.initializer(input, exe)?;
+                    self.sorts(sorts, exe)?;
+                }
+                Instruction::ForEach(select, sorts, body)
+                | Instruction::Group(select, _, sorts, body) => {
+                    self.sorts(sorts, exe)?;
+                    if let Instruction::Group(_, group, _, _) = ins {
+                        match group.as_ref() {
+                            Grouping::Key {
+                                query, collation, ..
+                            } => {
+                                self.query(query);
+                                if let Some(v) = collation {
+                                    self.segments(v);
+                                }
+                            }
+                            Grouping::Pattern {
+                                patterns,
+                                predicates,
+                                ..
+                            } => {
+                                for q in predicates {
+                                    self.query(q);
+                                }
+                                for name in patterns.iter().flat_map(|p| p.variables()) {
+                                    if !self.locals.contains(name) {
+                                        self.free.insert(name.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
                     self.query(select);
                     self.body(body, exe)?;
                 }
@@ -128,7 +182,8 @@ impl Scope {
                     }
                     self.body(body, exe)?;
                 }
-                Instruction::Apply(select, _, args) => {
+                Instruction::Apply(select, _, args, sorts) => {
+                    self.sorts(sorts, exe)?;
                     if let Some(q) = select {
                         self.query(q);
                     }

@@ -4,6 +4,35 @@ use crate::query::{Atomic, BindingType, Sequence};
 use bindings::{Binding, Initializer};
 mod compiler;
 mod execute;
+use crate::query::{Collation, Group};
+
+#[derive(Debug)]
+struct Sort {
+    key: Initializer,
+    order: Vec<Segment>,
+    data_type: Option<Vec<Segment>>,
+    collation: Option<Vec<Segment>>,
+    default: Collation,
+    lang: Option<Vec<Segment>>,
+    case_order: Option<Vec<Segment>>,
+    stable: Option<Vec<Segment>>,
+}
+#[derive(Debug)]
+enum Grouping {
+    Key {
+        query: Query,
+        adjacent: bool,
+        composite: bool,
+        collation: Option<Vec<Segment>>,
+        default: Collation,
+    },
+    Pattern {
+        predicates: Vec<Query>,
+        patterns: Vec<patterns::Pattern>,
+        ending: bool,
+    },
+}
+
 mod output;
 mod patterns;
 mod serialization;
@@ -80,8 +109,10 @@ enum Instruction {
     Bind(Box<Binding>),
     Sequence(Query),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
-    ForEach(Query, Vec<Instruction>),
-    Apply(Option<Query>, Option<Mode>, Vec<Binding>), // None retains the current mode
+    ForEach(Query, Vec<Sort>, Vec<Instruction>),
+    PerformSort(Initializer, Vec<Sort>),
+    Group(Query, Box<Grouping>, Vec<Sort>, Vec<Instruction>),
+    Apply(Option<Query>, Option<Mode>, Vec<Binding>, Vec<Sort>), // None retains the current mode
     Call(QName, Vec<Binding>),
     Literal(Tag, Vec<(Tag, Vec<Segment>)>, Vec<Instruction>),
 }

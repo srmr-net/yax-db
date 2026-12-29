@@ -1,10 +1,13 @@
 use super::*;
+mod iteration;
+mod reader;
 use output::Output;
 use std::sync::Arc;
 use templates::Policy;
 type Values<'a> = HashMap<QName, Sequence<'a>>;
 #[derive(Default, Clone)]
 struct Passed<'a> {
+    group: Option<Arc<Group<'a>>>,
     ordinary: Arc<Values<'a>>,
     tunnel: Arc<Values<'a>>,
 }
@@ -81,6 +84,15 @@ impl<'s, 'a> Globals<'s, 'a> {
         mut ctx: DynamicContext<'a>,
         locals: Option<&Values<'a>>,
     ) -> Result<Sequence<'a>> {
+        self.bind(q, &mut ctx, locals)?;
+        evaluate(q, &ctx)
+    }
+    fn bind(
+        &self,
+        q: &Query,
+        ctx: &mut DynamicContext<'a>,
+        locals: Option<&Values<'a>>,
+    ) -> Result<()> {
         for name in q.external_names() {
             let value = match locals.and_then(|m| m.get(name)) {
                 Some(v) => v,
@@ -88,18 +100,25 @@ impl<'s, 'a> Globals<'s, 'a> {
             };
             ctx.bind(name.clone(), value.clone());
         }
-        evaluate(q, &ctx)
+        Ok(())
     }
 }
 impl<'a> Focus<'a> {
     fn evaluate(&self, q: &Query, globals: &Globals<'_, 'a>) -> Result<Sequence<'a>> {
+        let ctx = self.context(q, globals)?;
+        evaluate(q, &ctx)
+    }
+    fn context(&self, q: &Query, globals: &Globals<'_, 'a>) -> Result<DynamicContext<'a>> {
         let mut ctx = DynamicContext::default();
+        ctx.group = self.passed.group.clone();
+        ctx.current = self.item.clone();
         ctx.use_indexes(!globals.scan);
         if let Some(item) = &self.item {
             ctx.set_focus(item.clone(), self.pos, self.size)
                 .expect("valid selected position");
         }
-        globals.evaluate(q, ctx, Some(&self.locals))
+        globals.bind(q, &mut ctx, Some(&self.locals))?;
+        Ok(ctx)
     }
 }
 #[derive(Clone)]
@@ -114,7 +133,10 @@ struct Focus<'a> {
 }
 enum Frame<'s, 'a> {
     Dispatch(Focus<'a>),
-    Iterate(&'s [Instruction], Focus<'a>, std::vec::IntoIter<Item<'a>>),
+    Iterate(
+        &'s [Instruction],
+        Box<dyn Iterator<Item = Result<Focus<'a>>> + 's>,
+    ),
     Body(&'s [Instruction], Focus<'a>),
     End,
 }
@@ -236,6 +258,7 @@ impl Executable {
         }
         let globals = Globals::new(self, global_focus, params.global, options.scan)?;
         initial.passed = Passed {
+            group: None,
             ordinary: Arc::new(params.template),
             tunnel: Arc::new(params.tunnel),
         };
@@ -314,6 +337,7 @@ impl Executable {
         let mut passed = Passed {
             ordinary: Default::default(),
             tunnel: f.passed.tunnel.clone(),
+            group: f.passed.group.clone(),
         };
         for b in args {
             let v = self.binding_value(b, f, globals, None)?;
@@ -333,20 +357,24 @@ impl Executable {
         globals: &Globals<'_, 'a>,
         raw: bool,
     ) -> Result<Output<'a>> {
-        let mut stack = vec![initial];
         let mut output = Output::new(raw);
+        self.render_into(initial, globals, &mut output)?;
+        Ok(output)
+    }
+    fn render_into<'a, 's>(
+        &'s self,
+        initial: Frame<'s, 'a>,
+        globals: &Globals<'_, 'a>,
+        output: &mut Output<'a>,
+    ) -> Result<()> {
+        let mut stack = vec![initial];
         while let Some(frame) = stack.pop() {
             match frame {
                 Frame::End => output.end()?,
-                Frame::Iterate(body, outer, mut items) => {
-                    // Keep one continuation per loop, sharing the enclosing lexical scope.
-                    if let Some(item) = items.next() {
-                        let mut current = outer.clone();
-                        current.item = Some(item);
-                        current.pos = current.size - items.len();
-                        if items.len() != 0 {
-                            stack.push(Frame::Iterate(body, outer, items));
-                        }
+                Frame::Iterate(body, mut items) => {
+                    if let Some(next) = items.next() {
+                        let current = next?;
+                        stack.push(Frame::Iterate(body, items));
                         stack.push(Frame::Body(body, current));
                     }
                 }
@@ -425,10 +453,45 @@ impl Executable {
                             }
                             stack.push(Frame::Body(selected, f));
                         }
-                        Instruction::ForEach(select, body) => {
-                            let values = f.evaluate(select, globals)?;
-                            f.size = values.len();
-                            stack.push(Frame::Iterate(body, f, values.into_iter()));
+                        Instruction::ForEach(select, sorts, body) => {
+                            if sorts.is_empty() && !iteration::needs_size(body) {
+                                let ctx = f.context(select, globals)?;
+                                let iter =
+                                    select
+                                        .evaluate_iter(&ctx)
+                                        .enumerate()
+                                        .map(move |(i, item)| {
+                                            let item = item.map_err(|e| query_error(e, None))?;
+                                            Ok(f.at(item, i + 1, i + 1))
+                                        });
+                                stack.push(Frame::Iterate(body, Box::new(iter)));
+                            } else if sorts.is_empty() {
+                                // Only the items need buffering for last(). Construct
+                                // each iteration's focus when its body is about to run.
+                                let items = f.evaluate(select, globals)?;
+                                let size = items.len();
+                                let rows = items
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(move |(i, item)| Ok(f.at(item, i + 1, size)));
+                                stack.push(Frame::Iterate(body, Box::new(rows)));
+                            } else {
+                                let items = f.evaluate(select, globals)?;
+                                let rows = self.sorted(items, sorts, &f, globals)?;
+                                stack
+                                    .push(Frame::Iterate(body, Box::new(rows.into_iter().map(Ok))));
+                            }
+                        }
+                        Instruction::PerformSort(input, sorts) => {
+                            let items = self.construct(input, &f, globals)?;
+                            let rows = self.sorted(items, sorts, &f, globals)?;
+                            output.sequence(rows.into_iter().filter_map(|r| r.item).collect())?;
+                        }
+                        Instruction::Group(select, group, sorts, body) => {
+                            let items = f.evaluate(select, globals)?;
+                            let mut rows = iteration::groups(items, group, &f, globals)?;
+                            self.sort_rows(&mut rows, sorts, &f, globals)?;
+                            stack.push(Frame::Iterate(body, Box::new(rows.into_iter().map(Ok))));
                         }
                         Instruction::Sequence(q) => output.sequence(f.evaluate(q, globals)?)?,
                         Instruction::Text(parts) => output.text(&expand(parts, &f, globals)?)?,
@@ -445,7 +508,7 @@ impl Executable {
                             }
                             stack.push(Frame::Body(&self.bodies[self.named[name]], f));
                         }
-                        Instruction::Apply(q, mode, args) => {
+                        Instruction::Apply(q, mode, args, sorts) => {
                             let nodes = match q {
                                 None => match &f.item {
                                     Some(Item::Node(n)) => select_children(n),
@@ -459,6 +522,22 @@ impl Executable {
                                         _ => Err(unsupported("apply-templates on non-node items")),
                                     })
                                     .collect::<Result<Vec<_>>>()?,
+                            };
+                            let nodes = if sorts.is_empty() {
+                                nodes
+                            } else {
+                                self.sorted(
+                                    nodes.into_iter().map(Item::Node).collect(),
+                                    sorts,
+                                    &f,
+                                    globals,
+                                )?
+                                .into_iter()
+                                .map(|row| match row.item {
+                                    Some(Item::Node(n)) => n,
+                                    _ => unreachable!(),
+                                })
+                                .collect()
                             };
                             apply(
                                 &mut stack,
@@ -482,6 +561,6 @@ impl Executable {
                 }
             }
         }
-        Ok(output)
+        Ok(())
     }
 }

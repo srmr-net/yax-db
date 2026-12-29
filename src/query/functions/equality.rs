@@ -5,7 +5,7 @@ use crate::{Document, NodeKind, ValueKind};
 use rust_decimal::Decimal;
 use std::collections::HashSet;
 
-pub(in crate::query) fn equal(
+pub(crate) fn equal(
     a: &Atomic,
     b: &Atomic,
     collation: &Collation,

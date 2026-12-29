@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **3,378 passed (25.06%)**. Indexed and scan-only runs produced identical
+in scope, **3,548 passed (26.32%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 3,378 | 2,832 result assertions and expected errors during compilation (131), transformation (401) and serialization (14) |
-| FAIL | 376 | 296 unexpected compiler errors, 17 unexpected dynamic errors and 63 result mismatches |
-| UNSUPPORTED | 3,686 | Missing language features or unsupported catalog setup |
+| PASS | 3,548 | 2,969 result assertions and expected errors during compilation (143), transformation (422) and serialization (14) |
+| FAIL | 347 | 268 unexpected compiler errors, 20 unexpected dynamic errors and 59 result mismatches |
+| UNSUPPORTED | 3,545 | Missing language features or unsupported catalog setup |
 | SKIP | 6,041 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -36,15 +36,25 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Control flow and iteration](xslt-design.md#control-flow-and-iteration)
-added 1,506 passes and exposed 55 failures in previously unsupported cases.
-All 1,872 previous passes remain green. The new failures include 26
-`XPST0017` errors, 21 assertion mismatches, four `XTSE0340` errors and four
-`FOUT1190` errors. The `choose` set has 50 passes and five cases blocked by
-`xsl:strip-space` or `xsl:element`.
+[Sorting and grouping](xslt-design.md#sorting-and-grouping), XSLT focus
+functions and an XML assertion fix added 170 passes. All 3,378 previous
+passes remain green. Of the new passes, 137 were previously unsupported
+and 33 were failures. Seven newly executed cases fail. Three former
+failures now reach unsupported instructions.
+
+The `sort` set has 60 passes, 17 unsupported cases and three failures
+involving stylesheet functions. The `for-each-group` set has 32 passes,
+45 unsupported cases, three skips, four out of scope and one failure
+(`for-each-group-084`). XML assertions ignore whitespace between the XML
+declaration and document element while preserving text inside the root.
+
+The [XML reader](xslt-design.md#streaming-xml-input) has a bounded input
+path for independent child records and adjacent groups. The catalog's
+general streaming capability remains disabled. Reader tests compare the
+incremental path with tree execution and check early termination.
 
 The largest unsupported groups are catalog packages (326), `xsl:copy-of`
-(235), `xsl:strip-space` (204) and `xsl:element` (204).
+(263), `xsl:strip-space` (204) and `xsl:element` (204).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

@@ -335,7 +335,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .parse::<usize>()
                 .map_err(|_| self.coded(FOAR0002, "function arity out of range"))?;
             self.pos += 1;
-            self.validate_function(&name, arity, start, false)?;
+            if !(self.context.xslt && name.uri == FN && arity == 0
+                && matches!(name.local.as_str(), "current-group" | "current-grouping-key"))
+            {
+                self.validate_function(&name, arity, start, false)?;
+            }
             return Ok(Kind::Reference(name, arity));
         }
         if self.function_call() {
@@ -345,6 +349,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             let start = self.tokens[self.pos].start;
             let name = self.name(&self.context.function_namespace)?;
             let args = self.arguments()?;
+            if self.context.xslt && name.uri == FN && args.is_empty()
+                && matches!(name.local.as_str(), "current" | "current-group" | "current-grouping-key")
+            {
+                return Ok(Kind::Call(name.local, vec![]));
+            }
             self.validate_function(&name, args.len(), start, args.iter().all(Option::is_some))?;
             if user_namespace(&name)
                 || (name.uri == FN && name.local == "put")

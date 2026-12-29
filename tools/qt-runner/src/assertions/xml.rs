@@ -43,6 +43,7 @@ fn parts(s: &str, ignore: bool, normalize_space: bool) -> Option<Vec<Part>> {
     let mut out = vec![];
     let mut text = String::new();
     let mut depth = 0usize;
+    let mut declaration = false;
     loop {
         let event = reader.read_event().ok()?;
         match event {
@@ -65,6 +66,15 @@ fn parts(s: &str, ignore: bool, normalize_space: bool) -> Option<Vec<Part>> {
             _ => (),
         }
         if !text.is_empty() {
+            // Whitespace between an XML declaration and the document
+            // element belongs to the prolog, outside the XDM text content.
+            if declaration
+                && out.is_empty()
+                && matches!(event, Event::Start(_))
+                && text.trim_matches([' ', '\t', '\n', '\r']).is_empty()
+            {
+                text.clear();
+            }
             if normalize_space {
                 text = normalize(&text)
             }
@@ -110,7 +120,7 @@ fn parts(s: &str, ignore: bool, normalize_space: bool) -> Option<Vec<Part>> {
                     .replace("\r\n", "\n")
                     .replace('\r', "\n"),
             )),
-            Event::Decl(_) if out.is_empty() => (),
+            Event::Decl(_) if out.is_empty() => declaration = true,
             Event::Eof => return (depth == 0).then_some(out),
             _ => return None,
         }
@@ -181,6 +191,15 @@ mod tests {
             .unwrap();
         assert!(matches(&items, "\n<out> a </out>\n", false, false).unwrap());
         assert!(!matches(&items, "<out>a</out>", false, false).unwrap());
+        assert!(
+            matches(
+                &items,
+                "<?xml version='1.0'?>\r\n<out> a </out>",
+                false,
+                false
+            )
+            .unwrap()
+        );
         let siblings = Query::xquery("<a/>,<b/>")
             .unwrap()
             .evaluate(&DynamicContext::default())

@@ -731,3 +731,217 @@ fn choice_preserves_branch_whitespace_and_inherits_collation() {
     );
     assert_eq!(Compiler::compile(&bad).unwrap_err().code, "XTSE0125");
 }
+
+#[test]
+fn sort_keys_are_stable_and_use_unsorted_focus() {
+    check(
+        r#"<x:template match="/"><x:variable name="direction" select="'descending'"/>
+        <x:apply-templates select="r/a">
+            <x:sort select="@n" data-type="number" order="{$direction}" stable="yes"/>
+            <x:sort select="@id"/>
+        </x:apply-templates>
+    </x:template><x:template match="a"><v p="{position()}" n="{last()}"><x:value-of select="."/></v></x:template>"#,
+        r#"<r><a n="2" id="b">1</a><a n="10">2</a><a n="2" id="a">3</a><a n="2" id="a">4</a></r>"#,
+        r#"<v p="1" n="4">2</v><v p="2" n="4">3</v><v p="3" n="4">4</v><v p="4" n="4">1</v>"#,
+    );
+    assert_eq!(serialized(r#"<x:output method="adaptive" item-separator="|"/>
+      <x:template match="/"><x:perform-sort><x:sort><x:sequence select="last()-position()"/></x:sort>
+      <x:sequence select="(10,5,3)"/></x:perform-sort></x:template>"#).unwrap(),"3|5|10");
+}
+
+#[test]
+fn group_membership_keys_order_and_dynamic_scope() {
+    check(
+        r#"<x:template match="/">
+        <x:for-each-group select="r/a" group-by="(@k, @other)">
+            <x:sort select="count(current-group())" order="descending"/>
+            <g key="{current-grouping-key()}" p="{position()}" size="{last()}">
+                <x:call-template name="members"/>
+                <x:for-each-group select="current-group()" group-adjacent="string(@k)">
+                    <k><x:value-of select="current-grouping-key()"/></k>
+                </x:for-each-group>
+                <x:value-of select="current-grouping-key()"/>
+            </g>
+        </x:for-each-group>
+    </x:template>
+    <x:template name="members"><x:value-of select="current-group()" separator=","/></x:template>"#,
+        r#"<r><a k="b" other="a">1</a><a k="a" other="a">2</a><a>3</a></r>"#,
+        r#"<g key="a" p="1" size="2">1,2<k>b</k><k>a</k>a</g><g key="b" p="2" size="2">1<k>b</k>b</g>"#,
+    );
+}
+
+#[test]
+fn adjacent_composite_and_pattern_groups() {
+    check(
+        r#"<x:template match="/">
+        <x:for-each-group select="r/*" group-adjacent="(@a,@b)" composite="yes">
+            <g n="{count(current-group())}"><x:value-of select="current-grouping-key()"/></g>
+        </x:for-each-group>
+        <x:for-each-group select="r/*" group-starting-with="b"><s n="{count(current-group())}"/></x:for-each-group>
+        <x:for-each-group select="1 to 5" group-ending-with=".[. mod 2 = 0]"><e><x:value-of select="current-group()"/></e></x:for-each-group>
+    </x:template>"#,
+        r#"<r><a/><a/><b a="1" b="2"/><a/></r>"#,
+        r#"<g n="2"/><g n="1">1 2</g><g n="1"/><s n="2"/><s n="2"/><e>1 2</e><e>3 4</e><e>5</e>"#,
+    );
+}
+
+#[test]
+fn grouping_collation_and_nan() {
+    check(
+        r#"<x:template match="/">
+        <x:for-each-group select="('A','a','b',number('NaN'),number('NaN'))" group-by="."
+        collation="http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive">
+        <g n="{count(current-group())}" k="{current-grouping-key()}"/>
+        </x:for-each-group>
+    </x:template>"#,
+        "<r/>",
+        r#"<g n="2" k="A"/><g n="1" k="b"/><g n="2" k="NaN"/>"#,
+    );
+}
+
+#[test]
+fn sort_and_group_errors() {
+    for (body, code) in [
+        ("<x:sort/>", "XTSE0010"),
+        (
+            "<x:perform-sort select='1'><x:sort select='.'>x</x:sort></x:perform-sort>",
+            "XTSE1015",
+        ),
+        (
+            "<x:perform-sort select='1'><x:sort/><x:sort stable='no'/></x:perform-sort>",
+            "XTSE1017",
+        ),
+        (
+            "<x:perform-sort select='1'><x:sort/>x</x:perform-sort>",
+            "XTSE1040",
+        ),
+        (
+            "<x:for-each-group select='1' group-by='.' group-adjacent='.'/>",
+            "XTSE1080",
+        ),
+        (
+            "<x:for-each-group select='1' group-adjacent='()'/>",
+            "XTTE1100",
+        ),
+        (
+            "<x:for-each select='1 to 2'><x:sort select='(1,2)'/></x:for-each>",
+            "XTTE1020",
+        ),
+        ("<x:sequence select='current-group()'/>", "XTDE1061"),
+        ("<x:sequence select='current-grouping-key()'/>", "XTDE1071"),
+    ] {
+        let body = format!("<x:template match='/'>{body}</x:template>");
+        assert_eq!(serialized(&body).unwrap_err().code, code, "{body}");
+    }
+    assert!(yax_db::query::Query::xpath("current-group()").is_err());
+}
+
+#[test]
+fn reader_streams_independent_subtrees_and_falls_back_for_last() {
+    let body = r#"<x:mode streamable="yes"/><x:template match="/"><out>
+        <x:for-each select="/r/p:a"><v n="{position()}" id="{@id}"><x:value-of select="p:t"/></v></x:for-each>
+    </out></x:template>"#;
+    let xml = r#"<r xmlns:p="urn:input"><p:a id="1"><p:t>é&amp;a</p:t></p:a><b/><p:a xmlns:p="urn:else"/><p:a id="3"><p:t>end</p:t></p:a></r>"#;
+    for (input, stream) in [
+        (body.to_owned(), true),
+        (body.replace("position()", "last()"), false),
+    ] {
+        let exe = Compiler::compile(&sheet(&input)).unwrap();
+        assert_eq!(exe.streams_input(&Options::default()), stream);
+        let expected = run(&exe, &Document::from_xml(xml).unwrap(), Options::default());
+        let reader = std::io::BufReader::with_capacity(3, xml.as_bytes());
+        let result = exe.transform_reader(reader, Options::default()).unwrap();
+        let mut actual = Vec::new();
+        result.write_xml(&mut actual).unwrap();
+        assert_eq!(String::from_utf8(actual).unwrap(), expected);
+    }
+    let exe = Compiler::compile(&sheet(body)).unwrap();
+    assert!(
+        exe.transform_reader("<r><a/></r><r/>".as_bytes(), Options::default())
+            .is_err()
+    );
+    assert!(
+        exe.transform_reader("<r><a/></bad>".as_bytes(), Options::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn streamed_adjacent_groups_flush_at_boundaries_and_eof() {
+    let body = r#"<x:template match="/"><groups><x:for-each-group select="r/a" group-adjacent="@k">
+       <g k="{current-grouping-key()}" n="{position()}"><x:value-of select="current-group()" separator=","/></g>
+    </x:for-each-group></groups></x:template>"#;
+    let exe = Compiler::compile(&sheet(body)).unwrap();
+    let options = Options::default();
+    assert!(exe.streams_input(&options));
+    let input = r#"<r><a k="a">1</a><b/><a k="a">2</a><a k="b">3</a><a k="a">4</a></r>"#;
+    let expected = run(&exe, &Document::from_xml(input).unwrap(), options.clone());
+    let result = exe.transform_reader(input.as_bytes(), options).unwrap();
+    let mut bytes = vec![];
+    result.write_xml(&mut bytes).unwrap();
+    assert_eq!(String::from_utf8(bytes).unwrap(), expected);
+    assert_eq!(
+        expected,
+        r#"<groups><g k="a" n="1">1,2</g><g k="b" n="2">3</g><g k="a" n="3">4</g></groups>"#
+    );
+}
+
+#[test]
+fn streaming_stops_at_the_first_body_error() {
+    let exe=Compiler::compile(&sheet(r#"<x:template match="/"><x:for-each select="r/a"><x:sequence select="error()"/></x:for-each></x:template>"#)).unwrap();
+    assert!(exe.streams_input(&Options::default()));
+    // The malformed tail would fail first if the reader built the entire tree.
+    assert_eq!(
+        exe.transform_reader(b"<r><a/><broken></r>".as_slice(), Options::default())
+            .unwrap_err()
+            .code,
+        "FOER0000"
+    );
+    assert_eq!(serialized(r#"<x:template match="/"><x:for-each select="1 to 1000000000000"><x:sequence select="error()"/></x:for-each></x:template>"#).unwrap_err().code,"FOER0000");
+}
+
+#[test]
+fn reader_respects_encodings_and_cross_record_dependencies() {
+    let body = r#"<x:template match="/"><out><x:for-each select="r/a"><x:value-of select="."/></x:for-each></out></x:template>"#;
+    let exe = Compiler::compile(&sheet(body)).unwrap();
+    let xml = "<r><a>α</a><a>é</a></r>";
+    let bytes: Vec<_> = std::iter::once(0xfeffu16)
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let result = exe
+        .transform_reader(bytes.as_slice(), Options::default())
+        .unwrap();
+    let mut serialized = vec![];
+    result.write_xml(&mut serialized).unwrap();
+    assert_eq!(String::from_utf8(serialized).unwrap(), "<out>αé</out>");
+    for select in ["count(preceding-sibling::a)", "count(/r/a)", "last()"] {
+        let dependent = body.replace(r#"select=".""#, &format!(r#"select="{select}""#));
+        let exe = Compiler::compile(&sheet(&dependent)).unwrap();
+        assert!(!exe.streams_input(&Options::default()), "{select}");
+        let doc = Document::from_xml(xml).unwrap();
+        let result = exe
+            .transform_reader(xml.as_bytes(), Options::default())
+            .unwrap();
+        let mut serialized = vec![];
+        result.write_xml(&mut serialized).unwrap();
+        assert_eq!(
+            String::from_utf8(serialized).unwrap(),
+            run(&exe, &doc, Options::default())
+        );
+    }
+}
+
+#[test]
+fn sort_and_group_collation_attributes_are_evaluated_in_the_caller() {
+    check(
+        r#"<x:template match="/"><x:variable name="col" select="'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive'"/>
+        <x:for-each-group select="('b','a','B','A')" group-by="." collation="{$col}">
+            <x:sort select="current-grouping-key()" collation="{$col}"/>
+            <g key="{current-grouping-key()}"><x:value-of select="current-group()"/></g>
+        </x:for-each-group>
+    </x:template>"#,
+        "<r/>",
+        r#"<g key="a">a A</g><g key="b">b B</g>"#,
+    );
+}

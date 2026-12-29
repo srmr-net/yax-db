@@ -14,7 +14,7 @@ const UCA: &str = "http://www.w3.org/2013/collation/UCA";
 const MAX_CACHED_URI_LEN: usize = 4096;
 
 #[derive(Debug, Clone, Default)]
-pub(super) enum Collation {
+pub(crate) enum Collation {
     #[default]
     Codepoint,
     AsciiInsensitive,
@@ -23,7 +23,7 @@ pub(super) enum Collation {
 }
 
 #[derive(Debug)]
-pub(super) struct LocaleOrder {
+pub(crate) struct LocaleOrder {
     uri: String,
     collator: Collator,
 }
@@ -48,7 +48,7 @@ impl Collation {
         let uri = super::functions::resolve_uri(uri, base).map_err(|_| FOCH0002)?;
         Self::resolve(&uri)
     }
-    pub(super) fn resolve(uri: &str) -> Result<Self, ErrorCode> {
+    pub(crate) fn resolve(uri: &str) -> Result<Self, ErrorCode> {
         match uri {
             CODEPOINT => Ok(Self::Codepoint),
             // The FOTS catalog defines this URI for ASCII letters only.
@@ -78,13 +78,13 @@ impl Collation {
             _ => Err(FOCH0002),
         }
     }
-    pub(super) fn compare(&self, a: &str, b: &str) -> Ordering {
+    pub(crate) fn compare(&self, a: &str, b: &str) -> Ordering {
         match self {
             Self::Locale(order) => order.collator.compare(a, b),
             _ => self.key(a).cmp(&self.key(b)),
         }
     }
-    pub(super) fn sort_key(&self, s: &str) -> Vec<u8> {
+    pub(crate) fn sort_key(&self, s: &str) -> Vec<u8> {
         match self {
             Self::Locale(order) => order.collator.key(s),
             _ => self.key(s).as_bytes().to_vec(),

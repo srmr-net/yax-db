@@ -35,6 +35,12 @@ impl Rules {
             body,
         });
     }
+    pub fn sole_document_rule(&self) -> Option<usize> {
+        match self.general.as_slice() {
+            [rule] if rule.pattern.document_only() => Some(rule.body),
+            _ => None,
+        }
+    }
     pub fn select<'a>(
         &self,
         n: &Node<'a>,

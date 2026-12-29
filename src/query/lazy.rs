@@ -330,6 +330,10 @@ pub(super) fn handles(name: &str) -> bool {
 }
 
 impl Query {
+    pub(crate) fn needs_focus_size(&self) -> bool {
+        !self.record_local() && needs_size(&self.expr)
+    }
+
     // qual:api
     /// Pull result items on demand. Dropping the iterator stops evaluation.
     /// Dynamic errors are yielded once, then iteration ends.

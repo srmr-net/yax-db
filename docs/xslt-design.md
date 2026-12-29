@@ -1,6 +1,6 @@
 # Native XSLT design
 
-**Status — initial implementation.** The [native compiler](../src/xslt/) supports a non-schema-aware, non-streaming subset of
+**Status — initial implementation.** The [native compiler](../src/xslt/) supports a non-schema-aware subset of
 [XSLT 3.0](https://www.w3.org/TR/xslt-30/) using the native XPath 3.1 evaluator.
 Compile a stylesheet once and run it against many YAX-DB snapshots. Keep
 the [XSLT roadmap](../TODO.md#native-xslt-30-and-future-40-support) as the
@@ -73,8 +73,63 @@ local scope. XPath expressions inherit the first supported URI in the nearest
 order, including atomic values, nodes, maps, arrays and functions. Each
 iteration starts with the enclosing bindings and sets its own context item,
 `position()` and `last()`. Nested loops restore the outer focus on exit.
-The executor materializes the selected sequence and keeps one continuation
-per active loop. Sorting, grouping and streaming remain pending.
+Unsorted loops pull from the native XPath iterator when the body cannot
+observe the total size. The executor buffers selections for sorting and
+when focus size may be needed, including indirect template calls.
+
+## Sorting and grouping
+
+Use leading `xsl:sort` instructions on `xsl:for-each`, `xsl:apply-templates`,
+`xsl:for-each-group` or `xsl:perform-sort`. Keys see the original position
+and size. Bodies see the sorted positions. The shared stable merge sort
+preserves input order on ties and supports multiple keys, numeric and text
+conversion, ascending or descending order, language and case preferences,
+and explicit collations. Sort keys and populations are buffered in memory.
+
+`xsl:for-each-group` supports `group-by`, `group-adjacent`,
+`group-starting-with` and `group-ending-with`. Key-based grouping accepts
+composite keys. A non-composite `group-by` item can join several groups but
+appears only once per key. Group sort keys and bodies see the first member,
+`current-group()` and, for key-based groups, `current-grouping-key()`.
+Nested groups restore the enclosing group on exit. The grouping functions
+are scoped to XSLT. Boundary patterns support the native node patterns and
+item predicates such as `.[. instance of xs:string]`.
+
+## Streaming XML input
+
+Use `Executable::transform_reader` with a buffered XML reader. Check
+`streams_input(&options)` before opening the input if bounded source memory
+is required. For example, this template qualifies.
+
+```xml
+<xsl:template match="/" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <rows>
+    <xsl:for-each select="catalog/book">
+      <row id="{@id}"><xsl:value-of select="title"/></row>
+    </xsl:for-each>
+  </rows>
+</xsl:template>
+```
+
+The reader builds a temporary document around each direct child using the
+original root and namespace bindings. An eligible unsorted loop retains
+one child subtree. Adjacent grouping retains the current group plus one
+lookahead record. The result tree stays in memory. A single large group
+can therefore require memory proportional to the entire source.
+
+The planner accepts a document rule with a two-step child selection,
+optional literal wrappers with constant attributes, and record-local
+expressions. Global bindings, sorting, `last()`, sibling or root access
+inside the loop, and other unproven cases use the complete document path.
+`xsl:mode streamable="yes"` is accepted as a request. The processor does
+not claim W3C guaranteed streamability or advertise the catalog streaming
+feature.
+
+In a Linux debug-build check, filtering 10,000 and 100,000 rejected
+`<a keep="no">abcdefghij</a>` records followed by one retained record
+produced the same small result. Process peak RSS from `/proc/self/status`
+was 14,136 and 14,332 KiB with the reader, compared with 17,088 and
+40,948 KiB when importing the entire document first.
 
 ## Variables and parameters
 
@@ -264,13 +319,13 @@ cross-run stylesheet cache.
    `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
    namespace aliases in source prefixes, empty selections, `position()`
    and `last()`. Require identical indexed and scan results and diagnostics.
-3. **Core language.** Add conditionals, iteration, copying, stylesheet functions,
-   includes, imports, grouping, sorting and keys. Test static and dynamic
+3. **Core language.** Add copying, stylesheet functions, includes, imports
+   and keys. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add secondary outputs, packages, accumulators,
    `xsl:iterate`, `xsl:merge`, schema awareness and dynamic evaluation.
-   Treat formal streamability analysis and streamed input as a separate
-   milestone with peak-memory tests.
+   Extend streamability analysis beyond independent child records and
+   test peak memory with large adjacent groups and result sequences.
 
 For each milestone, compare against the preceding XSLT baseline and run
 the [existing regression profiles](qt-conformance.md#2-run-and-compare).

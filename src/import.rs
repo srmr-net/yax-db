@@ -137,6 +137,24 @@ impl Document {
 
     // Only transient XDM document nodes may contain arbitrary fragments.
     pub(crate) fn read_xml(input: impl BufRead, fragment: bool) -> Result<Self, ImportError> {
+        Self::read_parts(input, fragment, None)
+    }
+
+    // Give the consumer a complete document with the original root and
+    // one child element. Returning false stops before the next record.
+    pub(crate) fn read_records(
+        input: impl BufRead,
+        visit: &mut dyn FnMut(Document) -> bool,
+    ) -> Result<(), ImportError> {
+        Self::read_parts(encoding::reader(input, false)?, false, Some(visit)).map(drop)
+    }
+
+    fn read_parts(
+        input: impl BufRead,
+        fragment: bool,
+        mut visit: Option<&mut dyn FnMut(Document) -> bool>,
+    ) -> Result<Self, ImportError> {
+        let mut root = None;
         let mut reader = NsReader::from_reader(input);
         reader.config_mut().enable_all_checks(true);
         reader.config_mut().expand_empty_elements = true;
@@ -160,13 +178,18 @@ impl Document {
                 )
             {
                 valid_chars(&text)?;
-                builder.text(&text)?;
+                if visit.is_none() || depth > 1 {
+                    builder.text(&text)?;
+                }
                 text.clear();
             }
             match event {
                 Event::Start(tag) => {
                     if depth >= MAX_DEPTH {
                         return Err(Invalid("XML nesting limit exceeded"));
+                    }
+                    if depth == 0 && visit.is_some() {
+                        root = Some((reader.resolver().clone(), tag.to_owned()));
                     }
                     start(&mut builder, reader.resolver(), &tag)?;
                     depth += 1;
@@ -175,6 +198,19 @@ impl Document {
                 Event::End(_) => {
                     builder.end_element()?;
                     depth -= 1;
+                    if depth == 1
+                        && let Some(consume) = &mut visit
+                    {
+                        builder.end_element()?;
+                        let record = std::mem::take(&mut builder).finish()?;
+                        let (resolver, tag) =
+                            root.as_ref().ok_or(Invalid("missing document element"))?;
+                        start(&mut builder, resolver, tag)?;
+                        if !consume(record) {
+                            builder.end_element()?;
+                            return Ok(builder.finish()?);
+                        }
+                    }
                 }
                 Event::Text(t) => {
                     let s = t.xml10_content();
@@ -203,7 +239,9 @@ impl Document {
                 Event::Comment(c) => {
                     let s = c.xml10_content();
                     valid_chars(&s)?;
-                    builder.comment(&s)?;
+                    if visit.is_none() || depth > 1 {
+                        builder.comment(&s)?;
+                    }
                 }
                 Event::PI(pi) => {
                     if !ncname(pi.target()) || pi.target().eq_ignore_ascii_case("xml") {
@@ -211,10 +249,12 @@ impl Document {
                     }
                     let data = pi.content().trim_start_matches(SPACE);
                     valid_chars(data)?;
-                    builder.processing_instruction(
-                        pi.target(),
-                        &data.replace("\r\n", "\n").replace('\r', "\n"),
-                    )?;
+                    if visit.is_none() || depth > 1 {
+                        builder.processing_instruction(
+                            pi.target(),
+                            &data.replace("\r\n", "\n").replace('\r', "\n"),
+                        )?;
+                    }
                 }
                 Event::Decl(d) => {
                     if fragment && (d.encoding().is_none() || d.standalone().is_some()) {

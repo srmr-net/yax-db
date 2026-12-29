@@ -1,0 +1,346 @@
+use super::*;
+use crate::query::{atomic_equal, compare_keys, stable_order};
+
+// A call may transfer the current focus to a named template. Buffer whenever
+// the body can inspect its size, including indirect calls and closures.
+pub(super) fn needs_size(body: &[Instruction]) -> bool {
+    let parts = |v: &[Segment]| {
+        v.iter()
+            .any(|s| matches!(s, Segment::Expression(q) if q.needs_focus_size()))
+    };
+    body.iter().any(|ins| match ins {
+        Instruction::Sequence(q) => q.needs_focus_size(),
+        Instruction::Text(v) => parts(v),
+        Instruction::Value(q, sep) => q.needs_focus_size() || parts(sep),
+        Instruction::Literal(_, attrs, body) => {
+            attrs.iter().any(|(_, v)| parts(v)) || needs_size(body)
+        }
+        Instruction::Choose(branches, other) => {
+            branches
+                .iter()
+                .any(|(q, b)| q.needs_focus_size() || needs_size(b))
+                || needs_size(other)
+        }
+        Instruction::Bind(b) => match &b.init {
+            Initializer::Select(q) => q.needs_focus_size(),
+            Initializer::Body(b) => needs_size(b),
+            _ => false,
+        },
+        Instruction::ForEach(q, sorts, _) if sorts.is_empty() => q.needs_focus_size(),
+        _ => true,
+    })
+}
+
+impl<'a> Focus<'a> {
+    pub(super) fn at(&self, item: Item<'a>, pos: usize, size: usize) -> Self {
+        Self {
+            item: Some(item),
+            pos,
+            size,
+            ..self.clone()
+        }
+    }
+}
+pub(super) fn atomize(items: Sequence<'_>) -> Result<Vec<Atomic>> {
+    let mut keys = vec![];
+    for item in items {
+        for value in item
+            .atomized_values()
+            .map_err(|code| error(code.to_string(), "cannot atomize key"))?
+        {
+            keys.push(match value {
+                Atomic::UntypedAtomic(s) => Atomic::String(s),
+                v => v,
+            });
+        }
+    }
+    Ok(keys)
+}
+fn explicit_collation<'a>(
+    parts: &[Segment],
+    f: &Focus<'a>,
+    g: &Globals<'_, 'a>,
+) -> Result<Collation> {
+    let uri = expand(parts, f, g)?;
+    Collation::resolve(uri.trim()).map_err(|_| error("XTDE1035", uri))
+}
+struct Order {
+    descending: bool,
+    collation: Collation,
+    data_type: Option<String>,
+}
+impl Sort {
+    fn resolve<'a>(&self, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<Order> {
+        let attr = |parts: &Option<Vec<Segment>>| {
+            parts
+                .as_ref()
+                .map(|v| expand(v, f, g).map(|s| s.trim().to_owned()))
+                .transpose()
+        };
+        let descending = match expand(&self.order, f, g)?.trim() {
+            "ascending" => false,
+            "descending" => true,
+            _ => return Err(error("XTDE0030", "invalid sort order")),
+        };
+        if let Some(stable) = attr(&self.stable)?
+            && !matches!(stable.as_str(), "yes" | "no" | "true" | "false" | "0" | "1")
+        {
+            return Err(error("XTDE0030", "invalid stable value"));
+        }
+        let data_type = attr(&self.data_type)?;
+        if let Some(t) = &data_type
+            && !matches!(t.as_str(), "text" | "number")
+        {
+            return Err(error("XTDE0030", "invalid sort data type"));
+        }
+        let collation = if let Some(parts) = &self.collation {
+            explicit_collation(parts, f, g)?
+        } else {
+            let lang = attr(&self.lang)?.unwrap_or_default();
+            if !lang.is_empty() && lang.parse::<icu_locid::Locale>().is_err() {
+                return Err(error("XTDE0030", "invalid sort language"));
+            }
+            let case = attr(&self.case_order)?.unwrap_or_else(|| "#default".into());
+            if lang.is_empty() && case == "#default" {
+                self.default.clone()
+            } else {
+                let mut uri = "http://www.w3.org/2013/collation/UCA?".to_string();
+                if !lang.is_empty() {
+                    uri.push_str(&format!("lang={lang};"));
+                }
+                match case.as_str() {
+                    "upper-first" => uri.push_str("caseFirst=upper"),
+                    "lower-first" => uri.push_str("caseFirst=lower"),
+                    "#default" => uri.push_str("caseFirst=off"),
+                    _ => return Err(error("XTDE0030", "invalid case order")),
+                }
+                Collation::resolve(&uri).map_err(|_| error("XTDE0030", "invalid sort language"))?
+            }
+        };
+        Ok(Order {
+            descending,
+            collation,
+            data_type,
+        })
+    }
+}
+impl Executable {
+    pub(super) fn construct<'a>(
+        &self,
+        input: &Initializer,
+        f: &Focus<'a>,
+        g: &Globals<'_, 'a>,
+    ) -> Result<Sequence<'a>> {
+        match input {
+            Initializer::Select(q) => f.evaluate(q, g),
+            Initializer::Body(body) => {
+                let mut nested = f.clone();
+                nested.depth += 1;
+                if nested.depth > 4096 {
+                    return Err(unsupported("template depth limit"));
+                }
+                stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+                    self.render(Frame::Body(body, nested), g, true)?.value()
+                })
+            }
+            _ => unreachable!(),
+        }
+    }
+    pub(super) fn sorted<'a>(
+        &self,
+        items: Sequence<'a>,
+        sorts: &[Sort],
+        f: &Focus<'a>,
+        g: &Globals<'_, 'a>,
+    ) -> Result<Vec<Focus<'a>>> {
+        let size = items.len();
+        let mut rows = items
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| f.at(item, i + 1, size))
+            .collect();
+        self.sort_rows(&mut rows, sorts, f, g)?;
+        Ok(rows)
+    }
+    pub(super) fn sort_rows<'a>(
+        &self,
+        rows: &mut Vec<Focus<'a>>,
+        sorts: &[Sort],
+        f: &Focus<'a>,
+        g: &Globals<'_, 'a>,
+    ) -> Result<()> {
+        if sorts.is_empty() {
+            return Ok(());
+        }
+        let mut columns = vec![];
+        for sort in sorts {
+            let order = sort.resolve(f, g)?;
+            let mut keys = Vec::with_capacity(rows.len());
+            for row in rows.iter() {
+                let mut key = atomize(self.construct(&sort.key, row, g)?)?;
+                if key.len() > 1 {
+                    return Err(error("XTTE1020", "sort key must be a singleton or empty"));
+                }
+                if let Some(t) = &order.data_type {
+                    let s = key.first().map(Atomic::string_value).unwrap_or_default();
+                    key = vec![if t == "text" {
+                        Atomic::String(s)
+                    } else {
+                        Atomic::Double(s.trim().parse().unwrap_or(f64::NAN))
+                    }];
+                }
+                keys.push(key);
+            }
+            columns.push((order, keys));
+        }
+        let permutation = stable_order(rows.len(), |i, j| -> Result<_> {
+            for (order, keys) in &columns {
+                let cmp = compare_keys(&keys[i], &keys[j], 0, &order.collation)
+                    .map_err(|_| error("XTDE1030", "incomparable sort keys"))?;
+                if !cmp.is_eq() {
+                    return Ok(if order.descending { cmp.reverse() } else { cmp });
+                }
+            }
+            Ok(std::cmp::Ordering::Equal)
+        })?;
+        let mut old: Vec<_> = std::mem::take(rows).into_iter().map(Some).collect();
+        for index in permutation {
+            let mut row = old[index].take().unwrap();
+            row.pos = rows.len() + 1;
+            rows.push(row);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn same(a: &[Atomic], b: &[Atomic], col: &Collation) -> Result<bool> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    for (x, y) in a.iter().zip(b) {
+        if !atomic_equal(x, y, col, 0).map_err(|(code, msg)| error(code.to_string(), msg))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+pub(super) fn groups<'a>(
+    items: Sequence<'a>,
+    group: &Grouping,
+    f: &Focus<'a>,
+    g: &Globals<'_, 'a>,
+) -> Result<Vec<Focus<'a>>> {
+    let size = items.len();
+    let mut groups: Vec<Group<'a>> = vec![];
+    match group {
+        Grouping::Pattern {
+            patterns,
+            predicates,
+            ending,
+        } => {
+            let mut start = true;
+            for item in items {
+                let mut matched = false;
+                if let Item::Node(n) = &item {
+                    for p in patterns {
+                        if p.matches_in(n, g, Some(&f.locals))? {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if !matched {
+                    for q in predicates {
+                        if !f.at(item.clone(), 1, 1).evaluate(q, g)?.is_empty() {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if start || (!ending && matched) {
+                    groups.push(Group {
+                        members: vec![],
+                        key: None,
+                    });
+                }
+                groups.last_mut().unwrap().members.push(item);
+                start = *ending && matched;
+            }
+        }
+        Grouping::Key {
+            query,
+            adjacent,
+            composite,
+            collation,
+            default,
+        } => {
+            let col = match collation {
+                Some(v) => {
+                    let uri = expand(v, f, g)?;
+                    Collation::resolve(uri.trim()).map_err(|_| error("XTDE1110", uri))?
+                }
+                None => default.clone(),
+            };
+            // Narrow string keys with collation keys. Verify equality within
+            // each bucket to preserve XPath numeric promotion and NaN equality.
+            let mut buckets: HashMap<Vec<Vec<u8>>, Vec<usize>> = HashMap::new();
+            for (pos, item) in items.into_iter().enumerate() {
+                let key = atomize(f.at(item.clone(), pos + 1, size).evaluate(query, g)?)?;
+                if *adjacent && !composite && key.len() != 1 {
+                    return Err(error("XTTE1100", "group-adjacent requires one key"));
+                }
+                let keys = if *composite {
+                    vec![key]
+                } else {
+                    key.into_iter().map(|v| vec![v]).collect()
+                };
+                let mut assigned = std::collections::HashSet::new();
+                for key in keys {
+                    let mut index = None;
+                    if *adjacent {
+                        if let Some(last) = groups.last()
+                            && same(last.key.as_ref().unwrap(), &key, &col)?
+                        {
+                            index = Some(groups.len() - 1);
+                        }
+                    } else {
+                        let bucket = key
+                            .iter()
+                            .map(|a| crate::query::group_bucket(a, &col))
+                            .collect();
+                        let candidates = buckets.entry(bucket).or_default();
+                        for &i in candidates.iter() {
+                            if same(groups[i].key.as_ref().unwrap(), &key, &col)? {
+                                index = Some(i);
+                                break;
+                            }
+                        }
+                        if index.is_none() {
+                            candidates.push(groups.len());
+                        }
+                    }
+                    let i = index.unwrap_or_else(|| {
+                        groups.push(Group {
+                            members: vec![],
+                            key: Some(key),
+                        });
+                        groups.len() - 1
+                    });
+                    if assigned.insert(i) {
+                        groups[i].members.push(item.clone());
+                    }
+                }
+            }
+        }
+    }
+    let size = groups.len();
+    Ok(groups
+        .into_iter()
+        .enumerate()
+        .map(|(i, group)| {
+            let mut row = f.at(group.members[0].clone(), i + 1, size);
+            row.passed.group = Some(Arc::new(group));
+            row
+        })
+        .collect())
+}

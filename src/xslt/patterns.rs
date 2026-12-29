@@ -153,6 +153,9 @@ impl Pattern {
         Ok((Self { anchored, steps }, priority))
     }
 
+    pub fn document_only(&self) -> bool {
+        self.steps.is_empty()
+    }
     pub fn key(&self) -> Option<(bool, QName)> {
         match &self.steps.last()?.test {
             Test::Name {
@@ -177,6 +180,14 @@ impl Pattern {
             .flat_map(Query::external_names)
     }
     pub fn matches<'a>(&self, node: &Node<'a>, globals: &execute::Globals<'_, 'a>) -> Result<bool> {
+        self.matches_in(node, globals, None)
+    }
+    pub fn matches_in<'a>(
+        &self,
+        node: &Node<'a>,
+        globals: &execute::Globals<'_, 'a>,
+        locals: Option<&HashMap<QName, Sequence<'a>>>,
+    ) -> Result<bool> {
         if self.steps.is_empty() {
             return Ok(node.kind() == NodeKind::Document);
         }
@@ -194,7 +205,7 @@ impl Pattern {
             if let Some(q) = &step.filter {
                 let Some(p) = parent(&n) else { continue };
                 if !globals
-                    .evaluate(q, focus(&n.at(p), 1, 1, globals.scan), None)?
+                    .evaluate(q, focus(&n.at(p), 1, 1, globals.scan), locals)?
                     .iter()
                     .any(|v| matches!(v,Item::Node(x) if x==&n))
                 {

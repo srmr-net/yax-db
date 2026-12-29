@@ -45,6 +45,7 @@ impl std::ops::Deref for Bindings {
 }
 #[derive(Clone)]
 pub struct StaticContext {
+    pub(crate) xslt: bool,
     pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
     pub(super) schema_resolver: Option<Arc<TextResolver>>,
     pub(super) schema_sources: Arc<std::collections::BTreeMap<String, (String, Arc<str>)>>,
@@ -54,13 +55,14 @@ pub struct StaticContext {
     pub(super) empty_greatest: bool,
     pub(super) copy_namespaces: CopyNamespaces,
     pub(super) base_uri: Option<Arc<str>>,
-    pub(super) collation: Collation,
+    pub(crate) collation: Collation,
     pub(super) formats: Arc<DecimalFormats>,
     pub(super) namespaces: HashMap<String, String>,
 }
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            xslt: false,
             schemas: default_schemas(),
             schema_sources: Arc::default(),
             schema_resolver: None,

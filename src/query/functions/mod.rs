@@ -8,10 +8,21 @@ pub(crate) use collections::flatten as flatten_arrays;
 pub(crate) use data::Serialization;
 pub(super) use data::{output_option, serialize_bytes, serialize_put, serialize_query};
 mod equality;
-pub(super) use equality::{bucket as numeric_bucket, equal as atomic_equal};
+pub(super) use equality::bucket as numeric_bucket;
+
+pub(crate) fn group_bucket(value: &Atomic, collation: &Collation) -> Vec<u8> {
+    match value.primitive() {
+        Atomic::String(s) | Atomic::UntypedAtomic(s) => collation.sort_key(s),
+        n @ (Atomic::Integer(_) | Atomic::BigInteger(_) | Atomic::Decimal(_) | Atomic::Double(_)) =>
+            double(n).map(|n| numeric_bucket(n).to_be_bytes().to_vec()).unwrap_or_default(),
+        Atomic::QName(q) => q.local.as_bytes().to_vec(),
+        _ => vec![],
+    }
+}
+pub(crate) use equality::equal as atomic_equal;
 mod higher_order;
 mod library;
-pub(super) use library::stable_order;
+pub(crate) use library::{stable_order, compare_keys};
 pub(super) mod nodes;
 mod numbers;
 pub(super) use numbers::Aggregate;
@@ -133,6 +144,13 @@ fn call<'a>(
         "error" => return Err((FOER0000, "explicit error")),
         "true" | "false" => Boolean(name == "true"),
         "default-collation" => String(default.uri().into()),
+        "current" => return ctx.current.clone().map(|item| vec![item])
+            .ok_or((crate::query::ErrorCode::XTDE1360, "absent current item")),
+        "current-group" => return ctx.group.as_ref().map(|g| g.members.clone())
+            .ok_or((crate::query::ErrorCode::XTDE1061, "absent current group")),
+        "current-grouping-key" => return ctx.group.as_ref().and_then(|g| g.key.as_ref())
+            .map(|k| k.iter().cloned().map(Item::Atomic).collect())
+            .ok_or((crate::query::ErrorCode::XTDE1071, "absent grouping key")),
         "position" => Integer(focus()?.1 as i64),
         "last" => Integer(focus()?.2 as i64),
         "QName" => {

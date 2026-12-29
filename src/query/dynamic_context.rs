@@ -18,6 +18,8 @@ pub(super) struct Module<'a> {
 
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
+    pub(crate) current: Option<Item<'a>>,
+    pub(crate) group: Option<Arc<Group<'a>>>,
     pub(super) updates: Option<Arc<std::sync::Mutex<update::Sink<'a>>>>,
     pub(super) module: Option<Arc<Module<'a>>>,
     pub(super) base_uri: Option<Arc<str>>,
@@ -29,6 +31,11 @@ pub struct DynamicContext<'a> {
     pub(super) implicit_timezone: i16,
     pub(super) evaluation: Arc<Evaluation<'a>>,
     pub(super) call_depth: usize,
+}
+#[derive(Debug)]
+pub(crate) struct Group<'a> {
+    pub members: Sequence<'a>,
+    pub key: Option<Vec<Atomic>>,
 }
 type DocumentResolver = dyn Fn(&str) -> Result<Document, ErrorCode> + Send + Sync;
 pub(super) type TextResolver = dyn Fn(&str) -> Result<String, ErrorCode> + Send + Sync;
