@@ -4,3 +4,6 @@
 [submodule "tests/suites/qt4"]
 	path = tests/suites/qt4
 	url = https://github.com/qt4cg/qt4tests.git
+[submodule "tests/suites/xslt30"]
+	path = tests/suites/xslt30
+	url = https://github.com/w3c/xslt30-test.git

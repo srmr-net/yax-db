@@ -232,7 +232,7 @@ shares private copy construction and update application with
 ### XQuery 3.1 on QT3 and QT4
 
 The [full runs](qt-conformance.md#xquery-31-checkpoint) passed
-30,953 of 31,549 QT3 cases and 31,075 of 33,108 QT4 cases. Indexed and
+30,962 of 31,549 QT3 cases and 31,084 of 33,108 QT4 cases. Indexed and
 scan-only reports matched exactly. All 318 in-scope JSONTestSuite cases
 pass in each catalog. URI, namespace and related parser changes
 added 114 QT3 passes and 116 QT4 passes. All in-scope base URI declaration,
@@ -247,7 +247,7 @@ constructor sets. Counts exclude out-of-scope cases.
 
 | QT3 set or group | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Direct constructors | 642 | 640 | 0 | 1 | 1 | 0 |
+| Direct constructors | 642 | 641 | 0 | 1 | 0 | 0 |
 | Computed constructors | 454 | 454 | 0 | 0 | 0 | 0 |
 | `prod-CopyNamespacesDecl` | 36 | 36 | 0 | 0 | 0 | 0 |
 | `prod-ModuleImport` | 112 | 109 | 0 | 3 | 0 | 0 |
@@ -287,8 +287,8 @@ reports matched case by case. The catalogs overlap, so report them separately.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported at runtime | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 22,480 | 21,983 (97.79%) | 0 | 495 | 1 | 1 |
-| QT4 | 23,232 | 21,979 (94.61%) | 3 | 1,243 | 1 | 6 |
+| QT3 | 22,480 | 21,986 (97.80%) | 0 | 493 | 0 | 1 |
+| QT4 | 23,232 | 21,982 (94.62%) | 3 | 1,241 | 0 | 6 |
 
 Streaming comparisons gained four QT4 passes with no lost passes in either
 catalog. `RangeExpr-408i`, `408j`, `410i` and `410j` exercise reversed ranges

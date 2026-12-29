@@ -153,8 +153,11 @@ Follow the [query engine design](docs/query-engine.md). Compare indexed and scan
 
 ### Native XSLT 3.0 and future 4.0 support
 
+See the [native XSLT design](docs/xslt-design.md) for architecture and acceptance criteria.
+
 - [ ] Share XPath evaluation, XDM types, XML construction and serialization with XQuery.
-- [ ] Add the W3C XSLT 3.0 test suite as a Git submodule. Extend the conformance runner and record a baseline.
+- [x] Pin the W3C XSLT 3.0 suite and record the [runner inventory baseline](docs/xslt-conformance.md).
+- [ ] Connect the native stylesheet compiler to the runner and record a separate execution baseline.
 - [ ] Compile stylesheets with explicit language versions. Implement match patterns, template priorities, modes, `xsl:apply-templates` and `xsl:value-of`.
 - [ ] Run compiled stylesheets directly against stored and memory-mapped documents through `fn:transform()`. Compare indexed and scan-only results.
 - [ ] Add variables, parameters, grouping, sorting, keys and secondary result documents.

@@ -2,7 +2,8 @@
 
 The [Rust runner](../tools/qt-runner/src/main.rs) uses the native typed
 evaluator. [Tracked baselines](#2-run-and-compare) cover XPath and XQuery
-3.1 on both pinned catalogs.
+3.1 on both pinned catalogs. See the [XSLT runner guide](xslt-conformance.md)
+for stylesheet tests and the separate XSLT inventory.
 The separate XQuery Update profile uses QT4 only. Version 4.0 evaluation is
 still planned.
 
@@ -116,6 +117,11 @@ no registered correction to the expected result.
 
 ## Current state
 
+At `4110dc0`, streaming string construction and tail-call optimization added
+three XPath and nine XQuery passes per catalog. Neither 3.1 profile reported
+an `UNSUPPORTED` result. All five profiles retained every previous pass,
+and indexed and scan-only diagnostics matched case by case.
+
 At `9c5129e`, the [audit fixes](qt3-audit.md) added 107 XPath and 122 XQuery
 passes on QT3, and 106 XPath and 121 XQuery passes on QT4. No profile lost
 a pass. Indexed and scan-only results matched, including diagnostics.
@@ -127,12 +133,12 @@ The QT4 Update baseline was unchanged.
 | Discovered cases | 31,821 | 50,891 |
 | Excluded by specification version | 9,341 | 27,659 |
 | In scope | 22,480 | 23,232 |
-| Passed | 21,983 | 21,979 |
+| Passed | 21,986 | 21,982 |
 | Compilation rejected | 0 | 3 |
-| Unverified or skipped | 495 | 1,243 |
-| Unsupported during evaluation | 1 | 1 |
+| Unverified or skipped | 493 | 1,241 |
+| Unsupported during evaluation | 0 | 0 |
 | Explicit mismatches | 1 | 6 |
-| Passes / in scope | 97.79% | 94.61% |
+| Passes / in scope | 97.80% | 94.62% |
 
 At `108afe0`, each XPath catalog gained 27 passes over the reports from
 `537a5d2`. Fifteen former compile rejections, nine skips and three mismatches
@@ -153,8 +159,8 @@ timed out or panicked.
 
 | Catalog | In scope | Passed | Rejected | Skipped | Unsupported | Mismatches |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QT3 | 31,549 | 30,953 (98.11%) | 0 | 589 | 6 | 1 |
-| QT4 | 33,108 | 31,075 (93.86%) | 0 | 2,019 | 6 | 8 |
+| QT3 | 31,549 | 30,962 (98.14%) | 0 | 586 | 0 | 1 |
+| QT4 | 33,108 | 31,084 (93.89%) | 0 | 2,016 | 0 | 8 |
 
 The `prod-DirectConstructor` set passes all 91 QT3 and 93 QT4 cases.
 For `Constr-pi-content-9`, the XQuery lexer recognizes the complete
@@ -426,8 +432,8 @@ the suite revision, language, ordered case digest and per-case outcomes.
 
 | Pinned suite | XPath 3.1 | XQuery 3.1 |
 | --- | --- | --- |
-| QT3 | [21,983 passes](../tests/baselines/xpath-31.json) | [30,953 passes](../tests/baselines/xquery-31.json) |
-| QT4 | [21,979 passes](../tests/baselines/qt4-xpath-31.json) | [31,075 passes](../tests/baselines/qt4-xquery-31.json) |
+| QT3 | [21,986 passes](../tests/baselines/xpath-31.json) | [30,962 passes](../tests/baselines/xquery-31.json) |
+| QT4 | [21,982 passes](../tests/baselines/qt4-xpath-31.json) | [31,084 passes](../tests/baselines/qt4-xquery-31.json) |
 
 Run the [CI check](../.github/workflows/qt-regression.yml) from the repository
 root after initializing both submodules. The larger stack accommodates

@@ -1,68 +1,65 @@
-# Managing QT3 and QT4 as Git submodules
+# Managing QT3, QT4 and XSLT 3.0 as Git submodules
 
-YAX-DB can pin the [W3C QT3](https://github.com/w3c/qt3tests) and
-[QT4CG QT4](https://github.com/qt4cg/qt4tests) test suites to specific
-commits. Git stores the repository URLs in `.gitmodules` and records each
-suite's commit in the parent repository. Upstream changes only affect
-the [conformance baseline](qt-conformance.md) when we update those pins.
+| Suite | Checkout | Purpose |
+| --- | --- | --- |
+| [W3C QT3](https://github.com/w3c/qt3tests) | `tests/suites/qt3` | XPath and XQuery 3.1 |
+| [QT4CG QT4](https://github.com/qt4cg/qt4tests) | `tests/suites/qt4` | XPath, XQuery and XQuery Update |
+| [W3C XSLT 3.0](https://github.com/w3c/xslt30-test) | `tests/suites/xslt30` | [Native XSLT conformance](xslt-design.md#delivery-and-acceptance) |
+
+Git stores each URL in `.gitmodules`. The parent repository records the
+exact suite commit in a separate entry at the checkout path. Both are
+required to reproduce a checkout. Each suite has a top-level `catalog.xml`.
+The [XSLT runner](xslt-conformance.md) tracks its own inventory baseline.
 
 Run these commands from the YAX-DB repository root unless cloning a new
-checkout. Ordinary `cargo test` runs do not require either suite.
+checkout. Ordinary `cargo test` runs do not require any of the suites.
 
 ## Register the suites once
 
-Maintainers only need to do this once. If `git submodule status` already
-lists both paths, skip to [populating a checkout](#populate-a-checkout).
-If you already have standalone clones at these paths, check their remotes,
-revisions and local changes first. Git can reuse an existing checkout.
+Check `git submodule status` first. Run only the command for a missing
+path. If all three are listed, skip to [populating a checkout](#populate-a-checkout).
+If a standalone clone already exists at the path, check its remote,
+revision and local changes before reusing it.
 
 ```sh
 git submodule add https://github.com/w3c/qt3tests.git tests/suites/qt3
 git submodule add https://github.com/qt4cg/qt4tests.git tests/suites/qt4
+git submodule add https://github.com/w3c/xslt30-test.git tests/suites/xslt30
 ```
 
-HTTPS lets contributors fetch both public suites without GitHub SSH keys.
-Git stages the two paths and generates these entries in `.gitmodules`.
-
-```ini
-[submodule "tests/suites/qt3"]
-    path = tests/suites/qt3
-    url = https://github.com/w3c/qt3tests.git
-[submodule "tests/suites/qt4"]
-    path = tests/suites/qt4
-    url = https://github.com/qt4cg/qt4tests.git
-```
-
-Review the staged changes and commit only the submodule files and pins.
-The push example assumes you are publishing from `master`.
+Git stages the URL mapping and the new pin. For XSLT, verify that the
+index entry has mode `160000` and the same commit as the suite checkout.
 
 ```sh
-git status
-git submodule status
+git ls-files --stage tests/suites/xslt30
+git -C tests/suites/xslt30 rev-parse HEAD
+test -f tests/suites/xslt30/catalog.xml
 git diff --cached --submodule=log
-git commit -m "Add QT3 and QT4 conformance test suites as submodules" \
-    -- .gitmodules tests/suites/qt3 tests/suites/qt4
-git push origin master
+git commit -m "Add W3C XSLT 3.0 test suite" -- .gitmodules tests/suites/xslt30
 ```
 
 ## Populate a checkout
 
-To clone YAX-DB with both suites, run this from the parent directory.
+To clone YAX-DB with all three suites, run this from the parent directory.
 
 ```sh
 git clone --recurse-submodules git@github.com:srmr-net/yax-db.git
 ```
 
 A plain `git clone` leaves the suites unpopulated. In an existing checkout,
-initialize both suites and check out the recorded revisions with
+initialize all three suites and check out the recorded revisions with
 
 ```sh
 git submodule update --init --recursive
 ```
 
-To fetch only QT3, use `git submodule update --init tests/suites/qt3`.
-The catalogs live at `tests/suites/qt3/catalog.xml` and
-`tests/suites/qt4/catalog.xml`.
+To fetch only the XSLT suite, run the following commands. Substitute a
+different checkout path from the table to fetch only QT3 or QT4.
+
+```sh
+git submodule update --init --recursive -- tests/suites/xslt30
+git submodule status -- tests/suites/xslt30
+```
 
 ## Follow changes to YAX-DB
 
@@ -97,7 +94,11 @@ git commit -m "Update QT3 test suite revision" -- tests/suites/qt3
 git push
 ```
 
-Substitute `tests/suites/qt4` to update QT4. To update every registered
+Substitute `tests/suites/qt4` for QT4 or `tests/suites/xslt30` for XSLT.
+For XSLT, review changes to `catalog.xml` and the test sets under `tests/`
+within the suite. Track XSLT results separately from the QT profiles.
+
+To update every registered
 submodule together, run `git submodule update --remote` and review all
 changed pins. Keep CI on the recorded revisions.
 

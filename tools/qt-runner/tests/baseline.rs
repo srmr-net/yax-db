@@ -141,3 +141,56 @@ fn qt4_xpath31_baseline() {
 fn qt4_xquery31_baseline() {
     compare("qt4", "xquery");
 }
+
+#[test]
+fn xslt30_inventory_snapshot() {
+    let snapshot = read(&repo().join("tests/baselines/xslt-30.json"));
+    assert_eq!(snapshot["config"]["inventory"], true);
+    assert_eq!(snapshot["config"]["profile"], "xslt30");
+    let sets = snapshot["sets"].as_object().unwrap();
+    assert_eq!(sets.len(), 234);
+    let statuses: String = sets.values().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(statuses.len(), 14601);
+    assert!(statuses.chars().all(|s| matches!(s, 'N' | 'S' | 'U')));
+    for status in ["NA", "SKIP", "UNSUPPORTED"] {
+        assert_eq!(
+            snapshot["counts"][status],
+            statuses.matches(status.chars().next().unwrap()).count()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned XSLT 3.0 submodule"]
+fn xslt30_catalog_inventory() {
+    let dir = repo().join("target/qt-regression");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("xslt30-inventory.json");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_qt-runner"))
+            .current_dir(repo())
+            .args([
+                "--suite",
+                "xslt30",
+                "--compare-baseline",
+                "tests/baselines/xslt-30.json",
+                "--report"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let report = read(&path);
+    let cases = report["cases"].as_object().unwrap();
+    let details = report["xslt"].as_object().unwrap();
+    assert_eq!(cases.len(), 14601);
+    assert!(cases.keys().eq(details.keys()));
+    let copy = &details["copy-of/copy-of-001"];
+    assert_eq!(copy["environment"], "copy-of-01");
+    assert_eq!(copy["stylesheet"], "copy-of-001.xsl");
+    assert_eq!(
+        details["apply-templates/apply-templates-001"]["entry"]["name"],
+        "initial-template"
+    );
+}

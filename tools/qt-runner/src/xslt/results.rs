@@ -1,0 +1,183 @@
+//! Keep processor errors, unsupported assertions and invalid protocol data distinct.
+use super::*;
+use yax_db::{
+    Document,
+    query::{Atomic, DynamicContext, Item, QName, StaticContext},
+};
+
+fn compare(set: &execute::Set<'_>, case: &Element, a: &Element, value: &Value) -> Check<bool> {
+    let kind = a.name.as_str();
+    match kind {
+        "result" | "all-of" | "any-of" => {
+            if a.children.is_empty() {
+                return Err(fail("empty result assertion"));
+            }
+            let any = kind == "any-of";
+            let mut unknown = None;
+            for child in &a.children {
+                match compare(set, case, child, value) {
+                    Ok(b) if b == any => return Ok(any),
+                    Err(("SKIP", why)) => unknown = Some(skip(why)),
+                    Err(e) => return Err(e),
+                    _ => (),
+                }
+            }
+            return unknown.map_or(Ok(!any), Err);
+        }
+        "not" if a.children.len() == 1 => return Ok(!compare(set, case, &a.children[0], value)?),
+        "assert-result-document" => {
+            let Some(doc) = value.get("documents").and_then(|v| v.get(a.get("uri"))) else {
+                return Ok(false);
+            };
+            return nested(set, case, a, doc);
+        }
+        "assert-message" => {
+            let mut unknown = None;
+            for message in value
+                .get("messages")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                match nested(set, case, a, message) {
+                    Ok(true) => return Ok(true),
+                    Err(("SKIP", why)) => unknown = Some(skip(why)),
+                    Err(e) => return Err(e),
+                    _ => (),
+                }
+            }
+            return unknown.map_or(Ok(false), Err);
+        }
+        "assert-warning" => return Err(skip("assert-warning")),
+        _ => (),
+    }
+    if let Some(code) = value["error"].as_str() {
+        return Ok(kind == "error" && (a.get("code") == "*" || a.get("code") == code));
+    }
+    if kind == "error" {
+        return Ok(false);
+    }
+    let output = if let Some(code) = value["serialization_error"].as_str() {
+        Some(Err(code))
+    } else {
+        value["serialized"].as_str().map(Ok)
+    };
+    let mut sc = StaticContext::default();
+    for el in [set.set, case, case.child("result").unwrap_or(a), a] {
+        for (key, uri) in &el.attributes {
+            if let Some(prefix) = key.strip_prefix("xmlns:") {
+                sc.namespace(prefix, uri);
+            }
+        }
+    }
+    let doc;
+    let mut ctx = DynamicContext::default();
+    ctx.use_indexes(!set.scan);
+    let items = if let Some(xml) = value["xml"].as_str() {
+        doc = Document::from_xml(xml).map_err(|e| fail(format!("invalid result XML: {e}")))?;
+        vec![Item::Node(yax_db::query::Node::stored(&doc, 0).unwrap())]
+    } else if let Some(text) = value["string"].as_str() {
+        vec![Item::Atomic(Atomic::String(text.into()))]
+    } else if value["empty"] == true || assertions::needs_output(a) {
+        vec![]
+    } else {
+        return Err(skip("processor supplied no XDM value"));
+    };
+    if let [item] = items.as_slice() {
+        ctx.set_focus(item.clone(), 1, 1).map_err(fail)?;
+    }
+    ctx.bind(
+        QName {
+            uri: String::new(),
+            local: "result".into(),
+        },
+        items.clone(),
+    );
+    assertions::check(
+        &sc,
+        output,
+        a,
+        &items,
+        &|file| {
+            let path = fixture(set.root, set.dir, file)?;
+            fs::read(path).map_err(|_| skip(format!("unreadable assertion {file}")))
+        },
+        &mut |expr| {
+            sc.compile(Language::XPath, expr)
+                .and_then(|q| q.evaluate(&ctx))
+                .map_err(|e| skip(format!("unverified XPath assertion: {e}")))
+        },
+    )
+}
+
+fn nested(set: &execute::Set<'_>, case: &Element, a: &Element, value: &Value) -> Check<bool> {
+    if a.children.len() != 1 {
+        return Err(skip(format!("complex {}", a.name)));
+    }
+    compare(set, case, &a.children[0], value)
+}
+
+pub(super) fn verify(
+    set: &execute::Set<'_>,
+    case: &Element,
+    result: &Element,
+    response: &Value,
+) -> Check<()> {
+    if let Some(reason) = response["unsupported"].as_str() {
+        return Err(("UNSUPPORTED", reason.to_owned()));
+    }
+    validate(response)?;
+    if compare(set, case, result, response)? {
+        Ok(())
+    } else if let Some(code) = response["error"].as_str() {
+        Err(fail(format!("unexpected transformation error {code}")))
+    } else {
+        Err(fail("XSLT result did not match assertion"))
+    }
+}
+
+// Validate the whole response before any-of or not can mask protocol errors.
+fn validate(value: &Value) -> Check<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| fail("expected result object"))?;
+    let mut primary = 0;
+    let mut output = 0;
+    for (key, v) in object {
+        match key.as_str() {
+            "xml" | "string" if v.is_string() => primary += 1,
+            "empty" if v == true => primary += 1,
+            "serialized" if v.is_string() => output += 1,
+            "error" | "serialization_error"
+                if v.as_str().is_some_and(|s| {
+                    !s.is_empty() && s != "*" && !s.contains(char::is_whitespace)
+                }) =>
+            {
+                if key == "error" {
+                    primary += 1
+                } else {
+                    output += 1
+                }
+            }
+            "documents" if v.is_object() => {
+                for doc in v.as_object().unwrap().values() {
+                    validate(doc)?;
+                }
+            }
+            "messages" if v.is_array() => {
+                for message in v.as_array().unwrap() {
+                    validate(message)?;
+                }
+            }
+            _ => return Err(fail(format!("invalid processor field {key}"))),
+        }
+    }
+    if primary + output == 0
+        || primary > 1
+        || output > 1
+        || (output > 0 && object.contains_key("error"))
+    {
+        return Err(fail("missing or conflicting processor results"));
+    }
+    Ok(())
+}

@@ -1,0 +1,179 @@
+# Native XSLT design
+
+**Status — proposal.** Start with a non-schema-aware, non-streaming subset of
+[XSLT 3.0](https://www.w3.org/TR/xslt-30/) using the native XPath 3.1 evaluator.
+Compile a stylesheet once and run it against many YAX-DB snapshots. Keep
+the [XSLT roadmap](../TODO.md#native-xslt-30-and-future-40-support) as the
+implementation checklist.
+
+## First executable transformation
+
+Transform `<catalog><book title="A"/><book title="B"/></catalog>` into
+`<titles><title>A</title><title>B</title></titles>` with this stylesheet.
+
+```xml
+<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/">
+    <titles><xsl:apply-templates select="catalog/book"/></titles>
+  </xsl:template>
+  <xsl:template match="book">
+    <title><xsl:value-of select="@title"/></title>
+  </xsl:template>
+</xsl:stylesheet>
+```
+
+Compile both XPath expressions once. Start at the source document node,
+select the two books in document order and invoke the second rule twice.
+Compare the result as XML, including expanded names and child order.
+Run the same executable against another document with a different name
+dictionary, then against a read-only mapped snapshot. Neither execution
+should serialize and reparse the source.
+
+## Boundaries and ownership
+
+Add a sibling `src/xslt/` module. Keep stylesheet syntax and execution there.
+Expose narrow crate-private operations from the [query engine](query-engine.md)
+where the public API lacks the necessary access.
+
+| Proposed component | Responsibility |
+| --- | --- |
+| `compiler.rs` | Load stylesheet modules, resolve static contexts and compile declarations into an immutable `Executable`. |
+| `patterns.rs` | Compile match patterns and test candidate items. |
+| `templates.rs` | Index rules by mode and node test, resolve conflicts and select built-in rules. |
+| `instructions.rs` | Represent sequence constructors, literal result elements and calls with source locations. |
+| `execute.rs` | Own per-run state, dispatch templates and evaluate compiled XPath. |
+| `output.rs` | Construct result trees, handle result destinations and invoke shared serialization. |
+| `error.rs` | Preserve standard error names, phases, locations and nested XPath diagnostics. |
+
+The proposed Rust entry point is `xslt::Compiler::compile`, returning an
+`xslt::Executable`. Its `transform` method takes a source `query::Node` and
+run options. The first convenience API returns an owned principal `Document`.
+Internally, instructions produce XDM sequences. Keep the document adapter
+separate so later raw results can retain source node identity and lifetimes.
+
+An executable owns compiled instructions, expanded QNames, XPath plans and
+module locations. It never owns a source snapshot, caller focus or a
+document-local name ID. Each run owns its globals, key tables, output
+destinations and evaluation state. Borrow source nodes for the duration of
+the run and respect the snapshot's reader lifetime. Transformation does
+not edit or publish the source.
+
+## Compilation
+
+1. Decode XML with the existing importer. Identify XSLT instructions by
+   namespace URI. Retain module URI and source spans through parsing so
+   diagnostics can identify an attribute expression within the stylesheet.
+   The stored node table alone does not provide lexical source locations.
+2. Build the static context at each instruction. Track in-scope namespaces,
+   effective base URI, `xpath-default-namespace`, default collation, version
+   and whitespace rules. The default namespace of a literal result element
+   does not implicitly become the XPath default element namespace.
+3. Register declarations before linking references. Compile XPath attributes
+   with [`StaticContext::compile`](../src/query/static_context.rs) and
+   `Language::XPath`. Validate variable visibility against stylesheet scope.
+   Add host-language hooks for stylesheet functions and `current()` as needed.
+4. Compile patterns separately from selection expressions. Compile each
+   attribute value template into literal and expression segments, respecting
+   escaped braces and XPath quoting. Keep explicit text, stylesheet
+   whitespace stripping and source whitespace stripping distinct.
+
+Initially accept explicit version `3.0` and report unsupported language
+modes separately. Keep the selected processor profile independent of
+the stylesheet's effective version. Add compatibility and forwards-compatible
+processing deliberately. Isolate future 4.0 grammar and behavior behind
+profile checks and separate baselines.
+
+## Matching and execution
+
+Begin with `/`, element and attribute names, wildcards, `text()` and
+`node()`. Extend to unions, paths and predicates with tests for sibling
+position and ancestor context. A pattern asks whether a given item matches.
+Evaluating the same text as a relative XPath from that item can select
+its children instead.
+
+For each mode, shortlist rules by node kind and expanded name. Include
+wildcard and general patterns. Test candidates, then rank matches by import
+precedence and explicit or computed priority. Resolve remaining ties using
+the mode's `on-multiple-match` policy, normally the last declaration.
+Keep ordered alternatives for future `xsl:next-match` and `xsl:apply-imports`.
+When no rule matches, implement the default `text-only-copy` behavior first.
+Test other `on-no-match` policies independently.
+
+Use an explicit stack of execution frames. Each frame holds its instruction
+position, lexical bindings, focus, current mode and rule, parameters and
+output destination. Use [`DynamicContext::set_focus`](../src/query/dynamic_context.rs)
+for the item, one-based position and size of the selected sequence.
+Preserve the item at XPath expression entry for `current()` when predicates
+change the focus. A named template call preserves focus. Applying templates
+establishes a new focus for each selected item.
+
+Replace a frame for a tail call only when no result checks, pending output
+or cleanup remain. Keep continuations for remaining siblings and closing
+elements. Reuse the query engine's pull iterators where practical. Buffer
+when sorting or determining an unknown sequence size requires it. Lazy
+iteration over an existing tree does not establish XSLT streamability.
+
+## Results and integration
+
+Use [`DocumentBuilder`](../src/storage.rs) for constructed trees. Share
+namespace fixup, node copying and adjacent-text handling with XQuery where
+their rules agree. Keep `xsl:sequence` values intact until a construction
+boundary. Implement `xsl:value-of` atomization and separators explicitly.
+Extract a shared serializer entry point accepting a sequence and resolved
+output parameters from [the existing serializer](../src/query/functions/data/serialize.rs).
+Test serialized bytes separately from tree equality.
+
+The [current transform adapter](../src/query/functions/data.rs) accepts
+`stylesheet-location` and `source-node`, invokes a registered Rust function
+and returns a map containing `output`. Preserve `query::Stylesheet` and
+`bind_stylesheet`. Add a separate compiled-stylesheet registration method
+backed by a shared registry of callbacks or immutable executables. Define
+replacement by URI consistently for both registration methods.
+
+Route the Rust API and [`fn:transform()`](https://www.w3.org/TR/xpath-functions-31/#func-transform)
+through the same executor. Start with the two existing options and document
+delivery. Add stylesheet text and node sources, initial modes and templates,
+parameters, raw and serialized delivery, then secondary results. Test option
+conflicts and output map keys before widening the runner's capability gates.
+
+Require explicit host resolvers for stylesheet modules and external inputs.
+Resolve relative references against the referring module's base URI.
+Reject include cycles and disallowed access. Collect secondary outputs by
+absolute URI, reject duplicate destinations and leave file publication to
+the host. No query or stylesheet should gain implicit filesystem or network
+access.
+
+## Database integration
+
+Use existing XPath indexes for selection. Template dispatch indexes rules,
+while `xsl:key` indexes values computed for a particular source tree.
+Build key tables on demand per transformation, keyed by tree identity and
+expanded key name. Respect the key's collation, multiple values, uniqueness
+of returned nodes and document order. Never reuse node positions across
+generations. Benchmark before introducing persistent key indexes or a
+cross-run stylesheet cache.
+
+## Delivery and acceptance
+
+1. **Runner.** The [XSLT catalog adapter](xslt-conformance.md) tracks the
+   pinned suite inventory. Connect the native compiler and record a separate
+   execution baseline with processor capabilities and per-case outcomes.
+2. **First transformation.** Run the example above through Rust and
+   `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
+   namespace aliases in source prefixes, empty selections, `position()`
+   and `last()`. Require identical indexed and scan results and diagnostics.
+3. **Core language.** Add variables, parameters, named templates, conditionals,
+   iteration, copying, attribute value templates, stylesheet functions,
+   includes, imports, grouping, sorting and keys. Test static and dynamic
+   errors by QName and phase. Record implementation gaps separately.
+4. **Advanced features.** Add secondary outputs, packages, accumulators,
+   `xsl:iterate`, `xsl:merge`, schema awareness and dynamic evaluation.
+   Treat formal streamability analysis and streamed input as a separate
+   milestone with peak-memory tests.
+
+For each milestone, compare against the preceding XSLT baseline and run
+the [existing regression profiles](qt-conformance.md#2-run-and-compare).
+Measure cold compilation separately from repeated execution, result
+construction and serialization. Include deep trees, many competing rules
+and large sibling sequences. Track peak memory and verify that execution
+leaves stored inputs unchanged.

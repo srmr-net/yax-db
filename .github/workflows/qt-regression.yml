@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Install ICU development files
         run: sudo apt-get update && sudo apt-get install -y libicu-dev
-      - name: Compare XPath and XQuery 3.1 with pinned QT3 and QT4 results
+      - name: Check QT3 and QT4 regressions and the XSLT 3.0 inventory
         run: |
           ulimit -s 65536
           cargo test --release --locked -p qt-runner --test baseline -- --include-ignored --test-threads=4
