@@ -1,6 +1,7 @@
 //! Callable XDM values own their lexical environment independently of the caller.
 use super::*;
 use lazy::Stream;
+mod tail;
 use types::{SequenceType, Signature};
 
 #[derive(Clone)]
@@ -526,6 +527,18 @@ impl<'a> FunctionItem<'a> {
                     call_depth: depth + 1,
                     ..DynamicContext::default()
                 };
+                if name.is_some() && !definition.is_updating() {
+                    let out = stacker::maybe_grow(512 * 1024, 2 * 1024 * 1024, || {
+                        tail::run(query, ctx, definition, args, caller, offset)
+                    })?;
+                    return convert_stream(
+                        out,
+                        definition.result.as_ref(),
+                        &query.namespaces,
+                        caller,
+                        offset,
+                    );
+                }
                 let mut locals = Vec::with_capacity(args.len());
                 for ((name, annotation), arg) in definition.params.iter().zip(args) {
                     let value = convert_argument(
@@ -669,6 +682,16 @@ impl<'a> FunctionItem<'a> {
                         XUDY0038,
                         "dynamic invocation of an updating function",
                     ));
+                }
+                if name.is_some() {
+                    return self
+                        .invoke_stream(
+                            args.into_iter().map(Stored::items).collect(),
+                            depth,
+                            query,
+                            offset,
+                        )?
+                        .collect_at(source, offset);
                 }
                 if depth >= call_limit(name) {
                     return Err(error(Unsupported, "function call nesting limit exceeded"));

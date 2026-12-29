@@ -140,10 +140,13 @@ impl<'a> Stored<'a> {
         Self::Items(Arc::new(v))
     }
     pub(in crate::query) fn from_stream(stream: Stream<'a>) -> Self {
-        Self::Deferred(
-            Arc::new(Mutex::new(State::ready(stream))),
-            EPOCH.load(Ordering::Relaxed),
-        )
+        match stream {
+            Stream::Items(items) if items.len() <= 1 => Self::items(items.collect()),
+            stream => Self::Deferred(
+                Arc::new(Mutex::new(State::ready(stream))),
+                EPOCH.load(Ordering::Relaxed),
+            ),
+        }
     }
     pub(in crate::query) fn defer(
         q: &Query,
@@ -151,6 +154,9 @@ impl<'a> Stored<'a> {
         ctx: &DynamicContext<'a>,
         locals: &Locals<'_, 'a>,
     ) -> Self {
+        if let Kind::Literal(value) = &e.kind {
+            return Self::items(vec![Item::Atomic(value.clone())]);
+        }
         if let Kind::Variable(name) = &e.kind
             && let Some(value) = locals
                 .iter()

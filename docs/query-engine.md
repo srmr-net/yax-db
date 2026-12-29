@@ -239,8 +239,26 @@ differ. Use a custom namespace or `declare default function namespace "urn:app";
 to define your own names. After changing the default, qualify standard
 functions with `fn:`.
 
-Functions can call later declarations and recurse mutually. Ordinary named calls
-allow 128 nested levels and named updating calls allow 512. Deeper calls return `Unsupported`.
+Functions can call later declarations and recurse mutually. The evaluator
+reuses the current frame for direct tail calls between non-updating named
+functions in the same module with equivalent result types. It follows
+`if` branches, `let` bodies and parentheses. For unrestricted or `*` results,
+a final call in a comma expression can yield earlier items before continuing.
+For example, `head(local:down(1000000))` only requests the first item from
+this function.
+
+```xquery
+declare function local:down($n as xs:integer) as xs:integer* {
+  if ($n eq 0) then () else ($n, local:down($n - 1))
+};
+head(local:down(1000000))
+```
+
+The evaluator limits a run to one million function body evaluations between
+output items. Calls with no arguments, dynamic calls and calls with work
+remaining after the result returns use ordinary nesting rules. Named calls
+allow 128 nested levels and named updating calls allow 512. Exceeding a limit
+returns `Unsupported`. Deferred arguments can still retain earlier bindings.
 Functions see module globals and their parameters. They start without the
 caller's focus or local bindings. Type annotations use the same conversions
 as inline functions. Named references, partial application, arrow calls and

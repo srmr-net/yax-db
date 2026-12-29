@@ -155,3 +155,72 @@ fn invalid_calls_fail_without_borrowing_caller_focus_or_locals() {
         assert_eq!(err.code, code, "{source}: {err}");
     }
 }
+
+#[test]
+fn tail_calls_reuse_frames_for_accumulators_and_mutual_recursion() {
+    check(
+        "declare function local:sum($n, $total) {
+            if ($n eq 0) then $total else local:sum($n - 1, $total + $n)
+        }; local:sum(10000, 0)",
+        "50005000",
+    );
+    check(
+        "declare function local:even($n as xs:integer) as xs:boolean {
+            let $next := $n - 1
+            return if ($n eq 0) then true() else $next => local:odd()
+         };
+         declare function local:odd($n as xs:integer) as xs:boolean {
+            if ($n eq 0) then false() else local:even($n - 1)
+         };
+         for-each((1000,1001), local:even#1)",
+        "true false",
+    );
+}
+
+#[test]
+fn tail_sequence_prefixes_are_lazy_and_preserve_result_types() {
+    check(
+        "declare function local:down($n as xs:integer) as xs:integer* {
+            if ($n eq 0) then () else ($n, local:down($n - 1))
+         };
+         (sum(local:down(1000)), head(local:down(1000000000)))",
+        "500500 1000000000",
+    );
+    check(
+        "declare function local:prefix($n as xs:integer) {
+            ($n, local:prefix(error()))
+         }; head(local:prefix(42))",
+        "42",
+    );
+    for source in [
+        "declare function local:f($x as xs:integer){local:f('wrong')}; local:f(1)",
+        "declare function local:f($n) as xs:integer {
+            if ($n eq 0) then 'bad' else local:f($n - 1)
+         }; local:f(500)",
+        "declare function local:f($n) as xs:integer {local:g($n)};
+         declare function local:g($n) {'bad'}; local:f(1)",
+    ] {
+        assert_eq!(
+            Query::xquery(source)
+                .unwrap()
+                .evaluate(&DynamicContext::default())
+                .unwrap_err()
+                .code,
+            XPTY0004
+        );
+    }
+}
+
+#[test]
+fn non_tail_calls_keep_the_recursion_guard() {
+    let q = Query::xquery(
+        "declare function local:f($n as xs:integer) {
+            if ($n eq 0) then 0 else 1 + local:f($n - 1)
+        }; local:f(500)",
+    )
+    .unwrap();
+    assert_eq!(
+        q.evaluate(&DynamicContext::default()).unwrap_err().code,
+        Unsupported
+    );
+}

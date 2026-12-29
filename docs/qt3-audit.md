@@ -41,7 +41,7 @@ Each test appears once. Profile columns show **probe passes / affected results**
 | Numbering | 7 | 1/7 | 1/7 | Advertise individual numbering sequences only after verifying output. |
 | Numeric errors | 7 | 0/7 | 0/7 | Return a valid result or the permitted FOAR0002 or FOCA0006. |
 | Normalization | 7 | 5/7 | 5/7 | Check NFD, NFKD and NFKC separately from FULLY-NORMALIZED. |
-| Call depth | 5 | — | 0/5 | Inspect Axes089, numberformat121/122 and random generator 21/22 for iterative execution. |
+| Call depth | 5 | — | 0/5 | Resolved after the audit. Tail-call optimization enabled Axes089, numberformat121/122 and random generator 21/22 on both catalogs. |
 | Compatibility | 5 | 0/5 | — | Keep XPath 1.0 compatibility mode separate from default evaluation. |
 | Unicode version | 5 | 0/2 | 0/5 | Match character tables to the requested Unicode release. |
 | JSON spec | 5 | 0/5 | 0/5 | Check treatment of the unrecognized RFC4627 option against the 3.1 assertions. |
