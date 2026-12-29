@@ -37,6 +37,10 @@ fn function() -> SequenceType {
     SequenceType::Items(ItemType::Function(types::Category::Allowed), One)
 }
 
+pub(super) fn json_fallback() -> SequenceType {
+    callback(vec![string()], string())
+}
+
 fn callback(params: Vec<SequenceType>, result: SequenceType) -> SequenceType {
     SequenceType::Items(
         ItemType::Typed(Arc::new(Signature {

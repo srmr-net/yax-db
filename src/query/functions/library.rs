@@ -53,10 +53,7 @@ pub(super) fn call<'a>(
         | "unparsed-text"
         | "unparsed-text-lines"
         | "unparsed-text-available"
-        | "json-doc"
-        | "json-to-xml"
         | "xml-to-json"
-        | "parse-json"
         | "serialize" => return data::call(name, input, args, ctx),
         "parse-xml" | "parse-xml-fragment" => {
             if input.is_empty() {

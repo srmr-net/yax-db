@@ -54,6 +54,9 @@ pub(in crate::query) fn invoke<'a>(
             let input = args.remove(0);
             return picture::call(n, input, args, namespaces, formats).map_err(error);
         }
+        "parse-json" | "json-to-xml" | "json-doc" => {
+            return data::json::call(name, args, ctx, namespaces, source, offset);
+        }
         "sort" => return super::library::sort(args, ctx, collation, source, offset),
         "function-lookup" => {
             let q = match single(&args[0]).map_err(error)?.map(Atomic::into_primitive) {

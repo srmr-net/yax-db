@@ -1,7 +1,7 @@
 //! Host-bound resources, JSON conversion and sequence serialization.
 use super::*;
 use crate::{BuildError, DocumentBuilder, Name, NodeKind, ValueKind};
-mod json;
+pub(super) mod json;
 mod serialize;
 mod xml_to_json;
 use serialize::serialize;
@@ -49,7 +49,7 @@ pub(super) fn call<'a>(
         )]))]);
     }
     let mut uri = strings::string(&input)?;
-    if !input.is_empty() && !matches!(name, "parse-json" | "json-to-xml" | "load-xquery-module") {
+    if !input.is_empty() && name != "load-xquery-module" {
         match resolve_uri(&uri, ctx.base_uri.as_deref()) {
             Ok(u) => uri = u,
             Err((FONS0005, _)) => (),
@@ -69,39 +69,8 @@ pub(super) fn call<'a>(
     } else {
         None
     };
-    let read_text = || -> Result<std::borrow::Cow<'_, str>> {
-        if uri.contains('#') {
-            return Err((FOUT1170, "text URI contains a fragment"));
-        }
-        let binding = r.texts.get(&uri);
-        if !matches!(binding, Some(TextResource::Bytes(..)))
-            && encoding
-                .as_ref()
-                .is_some_and(|s| !s.eq_ignore_ascii_case("utf-8"))
-        {
-            return Err((FOUT1190, "expected UTF-8"));
-        }
-        if let Some(text) = binding {
-            return text
-                .decode(encoding.as_deref())
-                .map_err(|code| (code, "cannot decode text resource"));
-        }
-        let resolve = r
-            .text_resolver
-            .as_ref()
-            .ok_or((FOUT1170, "text resource not bound"))?;
-        resolve(&uri).map(Into::into).map_err(|code| {
-            // The resolver assumes UTF-8. An explicit encoding changes
-            // which decoding error unparsed-text reports.
-            let code = match code {
-                FOUT1200 if name.starts_with("unparsed-text") && !args.is_empty() => FOUT1190,
-                other => other,
-            };
-            (code, "cannot resolve text resource")
-        })
-    };
     let unparsed = || {
-        let text = read_text()?;
+        let text = read_text(r, &uri, encoding.as_deref())?;
         if text.contains(crate::import::invalid_xml_char) {
             return Err((
                 if encoding.is_some() {
@@ -179,24 +148,51 @@ pub(super) fn call<'a>(
         "doc" => return Ok(vec![doc(&uri)?]),
         _ => (),
     }
-    let text = if matches!(name, "parse-json" | "json-to-xml") {
-        std::borrow::Cow::Borrowed(uri.as_str())
-    } else if name.starts_with("unparsed-text") {
-        unparsed()?
-    } else {
-        read_text()?
-    };
+    let text = unparsed()?;
     let s = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    if name.starts_with("unparsed-text") {
-        if name == "unparsed-text-lines" {
-            return Ok(s
-                .replace("\r\n", "\n")
-                .replace('\r', "\n")
-                .lines()
-                .map(|s| Item::Atomic(Atomic::String(s.into())))
-                .collect());
-        }
-        return scalar(Atomic::String(s.into()));
+    if name == "unparsed-text-lines" {
+        return Ok(s
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .lines()
+            .map(|s| Item::Atomic(Atomic::String(s.into())))
+            .collect());
     }
-    json::parse(s, name == "json-to-xml", ctx.base_uri.clone(), args.first())
+    scalar(Atomic::String(s.into()))
+}
+
+fn read_text<'r>(
+    r: &'r Resources<'_>,
+    uri: &str,
+    encoding: Option<&str>,
+) -> Result<std::borrow::Cow<'r, str>> {
+    if uri.contains('#') {
+        return Err((FOUT1170, "text URI contains a fragment"));
+    }
+    let binding = r.texts.get(uri);
+    if !matches!(binding, Some(TextResource::Bytes(..)))
+        && encoding
+            .as_ref()
+            .is_some_and(|s| !s.eq_ignore_ascii_case("utf-8"))
+    {
+        return Err((FOUT1190, "expected UTF-8"));
+    }
+    if let Some(text) = binding {
+        return text
+            .decode(encoding)
+            .map_err(|code| (code, "cannot decode text resource"));
+    }
+    let resolve = r
+        .text_resolver
+        .as_ref()
+        .ok_or((FOUT1170, "text resource not bound"))?;
+    resolve(uri).map(Into::into).map_err(|code| {
+        // The resolver assumes UTF-8. An explicit encoding changes
+        // which decoding error unparsed-text reports.
+        let code = match code {
+            FOUT1200 if encoding.is_some() => FOUT1190,
+            other => other,
+        };
+        (code, "cannot resolve text resource")
+    })
 }

@@ -1147,3 +1147,59 @@ fn text_bytes_are_decoded_per_request_in_both_languages() {
         );
     }
 }
+
+#[test]
+fn json_fallback_preserves_literal_escapes_and_processes_keys_before_duplicates() {
+    let mut ctx = DynamicContext::default();
+    ctx.bind_text("urn:json", r#"{"\uDEAD":"\u0000"}"#);
+    check_in(
+        r#"let $prefix := '!',
+               $opts := map{'fallback':function($s){$prefix || lower-case($s)}}
+           return (
+             parse-json('["\\uDEAD","\u005cuDEAD","\uDEAD","\uD834\uDD1E"]',$opts)?*,
+             json-doc('urn:json',$opts)('!\udead'),
+             string(json-to-xml('"\uFFFF"',$opts)),
+             parse-json('true',map{'spec':'RFC4627','validate':true()}))"#,
+        &ctx,
+        &[
+            r"\uDEAD", r"\uDEAD", r"!\udead", "𝄞", r"!\u0000", r"!\uffff", "true",
+        ],
+    );
+    for (source, code) in [
+        (
+            r#"parse-json('{"\uDEAD":1,"x":2}',map{'duplicates':'reject','fallback':function($s){'x'}})"#,
+            FOJS0003,
+        ),
+        (
+            r#"parse-json('"\u0000"',map{'escape':true(),'fallback':lower-case#1})"#,
+            FOJS0005,
+        ),
+        (r#"json-to-xml('[]',map{'fallback':concat#2})"#, XPTY0004),
+        (r#"json-doc('urn:json',map{'fallback':'bad'})"#, XPTY0004),
+        (
+            r#"parse-json('"\uFFFF"',map{'fallback':function($s){42}})"#,
+            XPTY0004,
+        ),
+        (
+            r#"parse-json('["\uDEAD",]',map{'fallback':function($s){error()}})"#,
+            FOJS0001,
+        ),
+    ] {
+        assert_eq!(
+            Query::xpath(source)
+                .unwrap()
+                .evaluate(&ctx)
+                .unwrap_err()
+                .code,
+            code,
+            "{source}"
+        );
+    }
+    let query = Query::xquery(
+        r#"try {
+        parse-json('"\uDEAD"',map{'fallback':function($s){error(QName('urn:test','fail'))}})
+    } catch Q{urn:test}fail { 'caught' }"#,
+    )
+    .unwrap();
+    assert_eq!(query.evaluate_xml(&ctx).unwrap(), "caught");
+}

@@ -13,7 +13,8 @@ enum Duplicates {
     Retain,
 }
 
-struct Options {
+struct Options<'a> {
+    fallback: Option<FunctionItem<'a>>,
     validate: bool,
     duplicates: Duplicates,
     escape: bool,
@@ -21,8 +22,13 @@ struct Options {
 
 const INVALID: Fault = (FOJS0005, "invalid JSON option");
 
-impl Options {
-    fn parse(xml: bool, options: Option<&Sequence<'_>>) -> Result<Self> {
+impl<'a> Options<'a> {
+    fn parse(
+        xml: bool,
+        options: Option<&Sequence<'a>>,
+        namespaces: &Arc<Bindings>,
+    ) -> Result<Self> {
+        let mut fallback = None;
         let mut policy = None;
         let mut escape = false;
         let mut validate = false;
@@ -49,9 +55,22 @@ impl Options {
                     "liberal" => {
                         boolean()?;
                     }
-                    _ => return Err((Unsupported, "JSON parsing option")),
+                    "fallback" => {
+                        let converted = types::convert(
+                            value.clone(),
+                            Some(&signatures::json_fallback()),
+                            namespaces,
+                        )
+                        .map_err(|_| TYPE)?;
+                        fallback = Some(collections::function(&converted)?.clone());
+                    }
+                    // Options not defined for this function are ignored.
+                    _ => (),
                 }
             }
+        }
+        if escape && fallback.is_some() {
+            return Err(INVALID);
         }
         let duplicates = match policy.as_deref() {
             Some("use-first") => Duplicates::First,
@@ -64,6 +83,7 @@ impl Options {
             _ => return Err(INVALID),
         };
         Ok(Self {
+            fallback,
             duplicates,
             escape,
             validate,
@@ -101,19 +121,21 @@ impl Options {
         &self,
         v: &mut Json,
         numbers: &mut Option<impl Iterator<Item = &'s str>>,
-    ) -> Result<()> {
+        string: &impl Fn(&mut String) -> std::result::Result<(), Error>,
+        error: &impl Fn(Fault) -> Error,
+    ) -> std::result::Result<(), Error> {
         match v {
             Json::Object(entries) => {
                 for (key, value) in entries.iter_mut() {
-                    self.string(key);
-                    self.normalize(value, numbers)?;
+                    string(key)?;
+                    self.normalize(value, numbers, string, error)?;
                 }
                 let mut seen = HashSet::new();
                 match self.duplicates {
                     Duplicates::Retain => (),
                     Duplicates::Reject => {
                         if entries.iter().any(|(k, _)| !seen.insert(k.clone())) {
-                            return Err((FOJS0003, "duplicate JSON key"));
+                            return Err(error((FOJS0003, "duplicate JSON key")));
                         }
                     }
                     policy => {
@@ -129,7 +151,7 @@ impl Options {
             }
             Json::Array(members) => {
                 for value in members {
-                    self.normalize(value, numbers)?
+                    self.normalize(value, numbers, string, error)?
                 }
             }
             Json::Number(_, raw) => {
@@ -137,12 +159,12 @@ impl Options {
                     *raw = Some(
                         tokens
                             .next()
-                            .ok_or((FOJS0001, "missing number token"))?
+                            .ok_or_else(|| error((FOJS0001, "missing number token")))?
                             .into(),
                     )
                 }
             }
-            Json::String(s) => self.string(s),
+            Json::String(s) => string(s)?,
             _ => (),
         }
         Ok(())
@@ -240,7 +262,7 @@ impl<'de> Visitor<'de> for JsonVisitor {
 
 // serde_json requires Unicode scalar values. Handle UTF-16 escapes before
 // decoding so a literal backslash can never be mistaken for a surrogate.
-fn unicode_escapes(input: &str, escape: bool) -> std::borrow::Cow<'_, str> {
+fn unicode_escapes(input: &str, preserve: bool) -> std::borrow::Cow<'_, str> {
     fn unit(s: &[u8]) -> Option<u16> {
         let hex = s.strip_prefix(b"\\u")?.get(..4)?;
         if !hex.iter().all(u8::is_ascii_hexdigit) {
@@ -261,7 +283,7 @@ fn unicode_escapes(input: &str, escape: bool) -> std::borrow::Cow<'_, str> {
                 pos += 12;
                 continue;
             }
-            Some(0xd800..=0xdfff) if escape => {
+            Some(0xd800..=0xdfff) if preserve => {
                 out.push_str(&input[start..pos]);
                 out.push('\\');
                 start = pos;
@@ -269,10 +291,10 @@ fn unicode_escapes(input: &str, escape: bool) -> std::borrow::Cow<'_, str> {
                 continue;
             }
             Some(0xd800..=0xdfff) => (6, "\u{fffd}"),
-            // Under escape=true, ordinary backslashes must remain doubled
+            // When preserving escapes, literal backslashes must remain doubled
             // while the unpaired code units above keep one backslash.
-            Some(0x5c) if escape => (6, r"\\\\"),
-            None if escape && bytes.get(pos + 1) == Some(&b'\\') => (2, r"\\\\"),
+            Some(0x5c) if preserve => (6, r"\\\\"),
+            None if preserve && bytes.get(pos + 1) == Some(&b'\\') => (2, r"\\\\"),
             _ => {
                 pos += 2;
                 continue;
@@ -290,23 +312,85 @@ fn unicode_escapes(input: &str, escape: bool) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
-pub(super) fn parse<'a>(
-    s: &str,
-    xml: bool,
-    base: Option<std::sync::Arc<str>>,
-    options: Option<&Sequence<'a>>,
-) -> Result<Sequence<'a>> {
-    let opts = Options::parse(xml, options)?;
-    let mut v: Json = serde_json::from_str(&unicode_escapes(s, opts.escape))
-        .map_err(|_| (FOJS0001, "invalid JSON"))?;
-    opts.normalize(&mut v, &mut xml.then(|| number_tokens(s)))?;
+// With a callback, unicode_escapes preserves lone surrogates as six ASCII
+// characters and doubles literal backslashes. Decode that distinction only
+// after serde has validated the entire input, including all escape sequences.
+fn substitute(
+    s: &mut String,
+    apply: impl Fn(String) -> std::result::Result<String, Error>,
+) -> std::result::Result<(), Error> {
+    if !s.contains('\\') && !s.contains(crate::import::invalid_xml_char) {
+        return Ok(());
+    }
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.next_if_eq(&'\\').is_none() {
+            let escape = std::iter::once(c).chain(chars.by_ref().take(5)).collect();
+            out.push_str(&apply(escape)?);
+        } else if crate::import::invalid_xml_char(c) {
+            out.push_str(&apply(format!("\\u{:04X}", c as u32))?);
+        } else {
+            out.push(c);
+        }
+    }
+    *s = out;
+    Ok(())
+}
+
+pub(in crate::query::functions) fn call<'a>(
+    name: &str,
+    args: Vec<Sequence<'a>>,
+    ctx: &DynamicContext<'a>,
+    namespaces: &Arc<Bindings>,
+    source: &str,
+    offset: usize,
+) -> std::result::Result<Sequence<'a>, Error> {
+    let error = |(code, msg): Fault| Error::new(source, offset, code, msg);
+    if args[0].is_empty() {
+        return Ok(vec![]);
+    }
+    let input = strings::string(&args[0]).map_err(error)?;
+    let text = if name == "json-doc" {
+        let uri = match resolve_uri(&input, ctx.base_uri.as_deref()) {
+            Ok(uri) => uri,
+            Err((FONS0005, _)) => input,
+            Err(_) => return Err(error((FOUT1170, "invalid resource URI"))),
+        };
+        read_text(&ctx.resources, &uri, None).map_err(error)?
+    } else {
+        input.into()
+    };
+    let s = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let xml = name == "json-to-xml";
+    let opts = Options::parse(xml, args.get(1), namespaces).map_err(error)?;
+    let mut v: Json =
+        serde_json::from_str(&unicode_escapes(s, opts.escape || opts.fallback.is_some()))
+            .map_err(|_| error((FOJS0001, "invalid JSON")))?;
+    let string = |s: &mut String| {
+        if let Some(f) = &opts.fallback {
+            substitute(s, |escape| {
+                let result = f.invoke_checked(
+                    vec![vec![Item::Atomic(Atomic::String(escape))]],
+                    ctx.call_depth,
+                    source,
+                    offset,
+                )?;
+                strings::string(&result).map_err(error)
+            })
+        } else {
+            opts.string(s);
+            Ok(())
+        }
+    };
+    opts.normalize(&mut v, &mut xml.then(|| number_tokens(s)), &string, &error)?;
     if xml {
         let mut b = DocumentBuilder::default();
-        let bad = |_| (FOJS0006, "cannot represent JSON as XML");
+        let bad = |_| error((FOJS0006, "cannot represent JSON as XML"));
         json_xml(&mut b, &v, None, opts.escape).map_err(bad)?;
-        let node = Node::generated(b.finish().map_err(bad)?, 0).with_base(base);
+        let node = Node::generated(b.finish().map_err(bad)?, 0).with_base(ctx.base_uri.clone());
         return Ok(vec![Item::Node(if opts.validate {
-            validation::function_result(node)?
+            validation::function_result(node).map_err(error)?
         } else {
             node
         })]);
