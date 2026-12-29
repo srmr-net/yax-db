@@ -112,7 +112,7 @@ fn axis(node: &Node<'_>, p: usize, step: &Step) -> Vec<usize> {
     };
     match step.axis {
         Child => std::iter::successors(t.first_child(p), |&i| t.next_sibling(i)).for_each(add),
-        Attribute => t.attributes(p).unwrap().for_each(add),
+        Attribute => t.attributes(p).into_iter().flatten().for_each(add),
         Parent => {
             if let Some(i) = t.parent(p) {
                 add(i)
@@ -129,7 +129,7 @@ fn axis(node: &Node<'_>, p: usize, step: &Step) -> Vec<usize> {
             if step.axis == DescendantOrSelf {
                 add(p)
             }
-            t.descendants(p).unwrap().for_each(add)
+            t.descendants(p).into_iter().flatten().for_each(add)
         }
         PrecedingSibling | FollowingSibling => {
             if !attr(p)
@@ -337,7 +337,7 @@ impl Query {
                 };
                 visit(n.pre())?;
                 if step.deep {
-                    for p in doc.table().descendants(n.pre()).unwrap() {
+                    for p in doc.table().descendants(n.pre()).into_iter().flatten() {
                         visit(p)?
                     }
                 }

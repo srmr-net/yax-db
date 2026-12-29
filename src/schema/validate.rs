@@ -19,8 +19,8 @@ pub(super) fn error(pre: usize, message: impl Into<String>) -> ValidationError {
 type Result<T> = std::result::Result<T, ValidationError>;
 
 fn expanded(doc: &Document, pre: usize) -> QName {
-    let n = doc.name(pre).unwrap();
-    name(n.uri, n.local)
+    doc.name(pre)
+        .map_or_else(|| name("", ""), |n| name(n.uri, n.local))
 }
 fn children(doc: &Document, pre: usize) -> impl Iterator<Item = usize> + '_ {
     let t = doc.table();
@@ -222,9 +222,9 @@ impl SchemaRegistry {
             let mut id = d.type_id;
             let mut nil = false;
             let mut attrs = HashMap::new();
-            for a in doc.table().attributes(pre).unwrap() {
+            for a in doc.table().attributes(pre).into_iter().flatten() {
                 let q = expanded(doc, a);
-                let text = doc.value(a).unwrap();
+                let text = doc.value(a).unwrap_or_default();
                 if q.uri != XSI {
                     attrs.insert(q, a);
                     continue;
@@ -278,7 +278,8 @@ impl SchemaRegistry {
             while current != any && self.types[current.0].complex {
                 let t = &self.types[current.0];
                 chain.push(t);
-                current = t.base.unwrap();
+                let Some(base) = t.base else { break };
+                current = base;
             }
             let mut seen_attrs = std::collections::HashSet::new();
             for t in &chain {
@@ -293,8 +294,9 @@ impl SchemaRegistry {
                         continue;
                     }
                     if let Some(a) = attrs.remove(&attr.name) {
+                        let val = doc.value(a).unwrap_or_default();
                         let value = self
-                            .check_value(attr, attr.type_id, doc.value(a).unwrap(), &ns, false)
+                            .check_value(attr, attr.type_id, val, &ns, false)
                             .map_err(|m| error(a, m))?;
                         identities.record(a, &value)?;
                         data.values.insert(a, value.items);
@@ -328,7 +330,7 @@ impl SchemaRegistry {
                 .position(|t| t.method == derivation::RESTRICTION)
                 .map_or(chain.len(), |i| i + 1);
             // Report undeclared attributes in document order.
-            for a in doc.table().attributes(pre).unwrap() {
+            for a in doc.table().attributes(pre).into_iter().flatten() {
                 let q = expanded(doc, a);
                 if !attrs.contains_key(&q) {
                     continue;
@@ -336,7 +338,7 @@ impl SchemaRegistry {
                 if q.uri == "http://www.w3.org/XML/1998/namespace" && q.local == "id" {
                     let id = self.names[&name(XSD, "ID")];
                     let value = self
-                        .value(id, doc.value(a).unwrap(), &ns)
+                        .value(id, doc.value(a).unwrap_or_default(), &ns)
                         .map_err(|m| error(a, m))?;
                     identities.record(a, &value)?;
                     data.values.insert(a, value.items);
@@ -358,8 +360,9 @@ impl SchemaRegistry {
                     return Err(error(a, format!("undeclared attribute {q:?}")));
                 }
                 if let Some(ad) = self.attributes.get(&q) {
+                    let val = doc.value(a).unwrap_or_default();
                     let value = self
-                        .check_value(ad, ad.type_id, doc.value(a).unwrap(), &ns, false)
+                        .check_value(ad, ad.type_id, val, &ns, false)
                         .map_err(|m| error(a, m))?;
                     identities.record(a, &value)?;
                     data.values.insert(a, value.items);
@@ -378,7 +381,9 @@ impl SchemaRegistry {
             };
             for i in children(doc, pre) {
                 match doc.table().records()[i].kind() {
-                    NodeKind::Value(ValueKind::Text) => text.push_str(doc.value(i).unwrap()),
+                    NodeKind::Value(ValueKind::Text) => {
+                        text.push_str(doc.value(i).unwrap_or_default())
+                    }
                     NodeKind::Element(_) => model.input.push((i, expanded(doc, i))),
                     _ => (),
                 }

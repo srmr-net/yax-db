@@ -96,7 +96,7 @@ impl<'a> Stream<'a> {
         std::iter::from_fn(move || {
             loop {
                 let next = if let Some((array, member, index)) = stack.last_mut() {
-                    let Some(items) = array.as_array().unwrap().get(*member) else {
+                    let Some(items) = array.as_array().and_then(|a| a.get(*member)) else {
                         stack.pop();
                         continue;
                     };
@@ -611,8 +611,8 @@ impl Query {
     ) -> Result<Stream<'a>, Error> {
         let arity = args.len();
         let mut args = args.into_iter();
-        let mut input = args.next().unwrap();
         let fault = |(code, msg)| Error::new(&self.source, offset, code, msg);
+        let mut input = args.next().ok_or_else(|| fault(operators::TYPE))?;
         let single = |v| Ok(Stream::items(vec![Item::Atomic(v)]));
         match name {
             "string-join" | "codepoints-to-string" => {
@@ -684,7 +684,10 @@ impl Query {
                 if start.is_nan() || end.is_nan() || end <= start.max(FIRST_POSITION) {
                     return Ok(Stream::items(vec![]));
                 }
-                let offset = BigInt::from_f64(start.max(FIRST_POSITION)).unwrap() - 1u8;
+                let Some(start_int) = BigInt::from_f64(start.max(FIRST_POSITION)) else {
+                    return Ok(Stream::items(vec![]));
+                };
+                let offset = start_int - 1u8;
                 let limit = BigInt::from_f64(end).map(|n| n - 1 - &offset);
                 return Ok(input.slice(offset, limit));
             }
@@ -697,14 +700,18 @@ impl Query {
         };
         let fold = matches!(name, "fold-left" | "fold-right");
         let mut acc = if fold {
-            args.next().unwrap().collect_at(&self.source, offset)?
+            args.next()
+                .ok_or_else(|| fault(operators::TYPE))?
+                .collect_at(&self.source, offset)?
         } else {
             vec![]
         };
 
         let signature = functions::signatures::builtin(name, arity);
         let mut converted = types::convert(
-            args.next().unwrap().collect_at(&self.source, offset)?,
+            args.next()
+                .ok_or_else(|| fault(operators::TYPE))?
+                .collect_at(&self.source, offset)?,
             signature.params.last(),
             &self.namespaces,
         )
@@ -728,7 +735,7 @@ impl Query {
                 Stream::deferred(item.and_then(|v| apply(vec![vec![v]])))
             }))),
             "for-each-pair" => {
-                let mut right = second.take().unwrap();
+                let mut right = second.take().ok_or_else(|| fault(operators::TYPE))?;
                 // zip would discard an error pulled from the left when the
                 // right iterator ends on the same step.
                 let pairs = std::iter::from_fn(move || {

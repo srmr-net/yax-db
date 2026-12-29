@@ -203,8 +203,9 @@ fn list_nodes(doc: &Document, out: &mut impl Write) -> io::Result<()> {
     let meta = doc.metadata();
     writeln!(out, "generation\tref\tparent\tkind\tname\tvalue")?;
     let reference = |pre| {
-        let r = doc.node_ref(pre).unwrap();
-        format!("{}:{}", r.database_uuid, r.node_id)
+        doc.node_ref(pre)
+            .map(|r| format!("{}:{}", r.database_uuid, r.node_id))
+            .unwrap_or_default()
     };
     for (pre, node) in doc.table().records().iter().enumerate() {
         let kind = match node.kind() {
@@ -305,7 +306,10 @@ fn apply_edit(base: &Document, path: &str, args: &[String]) -> CliResult<Documen
                             "expected a single XML element without surrounding nodes".into()
                         );
                     }
-                    NewNode::Subtree(&source, source.node_ref(1).unwrap())
+                    NewNode::Subtree(
+                        &source,
+                        source.node_ref(1).ok_or("missing root element")?,
+                    )
                 }
                 [kind, value] if kind == "text" => NewNode::Text(value),
                 [kind, value] if kind == "comment" => NewNode::Comment(value),

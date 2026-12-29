@@ -118,14 +118,13 @@ fn step<'a>(
     // move singleton or nonempty result checks across that boundary.
     let (prefix, last) = match &expr.kind {
         Kind::Sequence(parts)
-            if !parts.is_empty()
+            if let Some((last, prefix)) = parts.split_last()
                 && (unrestricted(def.result.as_ref())
                     || matches!(
                         def.result,
                         Some(SequenceType::Items(_, types::Occurrence::Many))
                     )) =>
         {
-            let (last, prefix) = parts.split_last().unwrap();
             (prefix, last)
         }
         _ => (&[][..], expr),

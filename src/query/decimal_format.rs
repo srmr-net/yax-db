@@ -99,7 +99,9 @@ impl DecimalFormat {
 
     pub fn output(&self, c: char) -> char {
         match c {
-            '0'..='9' => char::from_u32(self.zero as u32 + (c as u32 - '0' as u32)).unwrap(),
+            '0'..='9' => {
+                char::from_u32(self.zero as u32 + (c as u32 - '0' as u32)).unwrap_or(c)
+            }
             '.' => self.decimal,
             ',' => self.grouping,
             'e' => self.exponent,

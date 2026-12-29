@@ -54,7 +54,7 @@ pub(super) fn lex<'a>(
                         start: i,
                     });
                     let mut inner = lex(source, i + 2, true, depth + 1, constructors)?;
-                    i = inner.pop().unwrap().start;
+                    i = inner.pop().map_or(bytes.len(), |t| t.start);
                     if !bytes[i..].starts_with(b"}`") {
                         return Err(error("expected interpolation terminator"));
                     }

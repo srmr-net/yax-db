@@ -412,7 +412,7 @@ pub(super) fn parse(
         module_prefix = Some(p.peek());
         let namespace = p.module_namespace(true, &mut compiled, &mut declared, None)?;
         module_uri = Some(namespace);
-        p.expect(";")?;
+        p.require(";")?;
     } else if language == Language::XQuery && p.peek() == "module" && p.next_is("namespace") {
         return Err(p.coded(
             XPST0003,
@@ -435,7 +435,7 @@ pub(super) fn parse(
                 continue;
             }
             let offset = p.tokens[p.pos - 1].start;
-            p.expect("module")?;
+            p.require("module")?;
             let prefix = p.take("namespace");
             let namespace = p.module_namespace(
                 prefix,
@@ -459,7 +459,7 @@ pub(super) fn parse(
                     }
                 }
             }
-            p.expect(";")?;
+            p.require(";")?;
             declarations.imports.push(modules::Import {
                 namespace,
                 locations,
@@ -480,7 +480,7 @@ pub(super) fn parse(
                 _ => return Err(p.coded(XPST0003, "expected revalidation mode")),
             };
             p.pos += 1;
-            p.expect(";")?;
+            p.require(";")?;
             continue;
         }
         // Stable document order is also a
@@ -504,7 +504,7 @@ pub(super) fn parse(
                 declarations.strip_types = p.peek() == "strip";
             }
             p.pos += 1;
-            p.expect(";")?;
+            p.require(";")?;
             continue;
         }
         if p.next_is("decimal-format")
@@ -516,7 +516,7 @@ pub(super) fn parse(
             let offset = p.tokens[p.pos].start;
             p.pos += 1;
             let default = p.take("default");
-            p.expect("decimal-format")?;
+            p.require("decimal-format")?;
             let name = if default {
                 None
             } else {
@@ -561,7 +561,7 @@ pub(super) fn parse(
                 return Err(p.coded(XPST0003, "expected empty"));
             }
             compiled.empty_greatest = p.empty_order()?;
-            p.expect(";")?;
+            p.require(";")?;
             continue;
         }
         if p.next_is("base-uri") {
@@ -589,7 +589,7 @@ pub(super) fn parse(
             compiled
                 .set_base_uri(&resolved)
                 .map_err(|_| Error::new(source, offset, XQST0046, "invalid base URI"))?;
-            p.expect(";")?;
+            p.require(";")?;
             continue;
         }
         if p.next_is("boundary-space") {
@@ -604,7 +604,7 @@ pub(super) fn parse(
                 _ => return Err(p.coded(XPST0003, "expected preserve or strip")),
             };
             p.pos += 1;
-            p.expect(";")?;
+            p.require(";")?;
             continue;
         }
         if p.next_is("copy-namespaces") {
@@ -644,7 +644,7 @@ pub(super) fn parse(
             }
             seen_function_namespace = true;
             p.pos += DEFAULT_DECL_TOKENS;
-            p.expect("namespace")?;
+            p.require("namespace")?;
             let literal = p.peek();
             if !literal.starts_with(['\'', '"']) {
                 return Err(p.coded(XPST0003, "expected namespace URI"));
@@ -654,7 +654,7 @@ pub(super) fn parse(
                 return Err(p.coded(XQST0070, "reserved namespace binding"));
             }
             compiled.function_namespace = uri;
-            p.expect(";")?;
+            p.require(";")?;
             continue;
         }
         if p.namespace_declaration(&mut compiled, &mut declared)? {
@@ -676,7 +676,7 @@ pub(super) fn parse(
         let uri = p.string_literal(literal)?;
         compiled.collation = Collation::resolve_at(&uri, compiled.base_uri.as_deref())
             .map_err(|_| Error::new(source, offset, XQST0038, "unknown default collation"))?;
-        p.expect(";")?;
+        p.require(";")?;
     }
     // Prefixes may be declared later in the same prolog.
     let mut seen_formats = std::collections::HashSet::new();
@@ -716,7 +716,7 @@ pub(super) fn parse(
                 }
                 let offset = p.tokens[p.pos].start;
                 p.pos += 2;
-                p.expect("item")?;
+                p.require("item")?;
                 let item = if p.take("as") {
                     p.item_type()?
                 } else {
@@ -736,7 +736,7 @@ pub(super) fn parse(
                         "library context item must be external without a default",
                     ));
                 }
-                p.expect(";")?;
+                p.require(";")?;
                 declarations.context_item = Some(ContextItem {
                     offset,
                     external,
@@ -758,7 +758,7 @@ pub(super) fn parse(
                         return Err(p.coded(XQST0123, "unknown standard option"));
                     }
                     // Implementation-specific options from other processors are ignored.
-                    p.expect(";")?;
+                    p.require(";")?;
                     continue;
                 }
                 if target.is_some() {
@@ -770,7 +770,7 @@ pub(super) fn parse(
                 if declarations.output.insert(option.local, value).is_some() {
                     return Err(p.coded(XQST0110, "duplicate output option"));
                 }
-                p.expect(";")?;
+                p.require(";")?;
                 continue;
             }
             p.pos += 1;
@@ -811,7 +811,7 @@ pub(super) fn parse(
                         .private_functions
                         .insert((name.clone(), definition.params.len()));
                 }
-                p.expect(";")?;
+                p.require(";")?;
                 if definition.params.len() == 1 && p.context.schemas.constructor(&name)
                     || declarations
                         .functions
@@ -833,7 +833,7 @@ pub(super) fn parse(
             if !p.take("variable") {
                 return Err(p.coded(XPST0003, "expected function or variable"));
             }
-            p.expect("$")?;
+            p.require("$")?;
             let name = p.name("")?;
             if module_uri.as_deref().is_some_and(|ns| ns != name.uri) {
                 return Err(p.coded(XQST0048, "variable outside library namespace"));
@@ -888,7 +888,7 @@ pub(super) fn parse(
                     kind: Kind::Type(types::Operator::Declared(target), Box::new(value)),
                 };
             }
-            p.expect(";")?;
+            p.require(";")?;
             p.scope.push(name.clone());
             bindings.push((name, value));
         }
@@ -1041,7 +1041,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn error(&self, msg: &str) -> Error {
         Error::at(self.source, self.tokens[self.pos].start, msg)
     }
-    fn expect(&mut self, s: &str) -> Result<(), Error> {
+    fn require(&mut self, s: &str) -> Result<(), Error> {
         if self.take(s) {
             Ok(())
         } else {
@@ -1125,20 +1125,20 @@ impl<'a, 'c> Parser<'a, 'c> {
         self.pos += 1;
         let value = keyword == "replace" && self.take("value");
         if value {
-            self.expect("of")?;
+            self.require("of")?;
         }
         if !matches!(keyword, "delete" | "insert") || !self.take("nodes") {
-            self.expect("node")?;
+            self.require("node")?;
         }
         let first = self.single()?;
         let primitive = match keyword {
             "delete" => Primitive::Delete(first),
             "rename" => {
-                self.expect("as")?;
+                self.require("as")?;
                 Primitive::Rename(first, self.single()?)
             }
             "replace" => {
-                self.expect("with")?;
+                self.require("with")?;
                 Primitive::Replace(first, self.single()?, value)
             }
             _ => {
@@ -1151,13 +1151,13 @@ impl<'a, 'c> Parser<'a, 'c> {
                         if self.take("first") {
                             Placement::First
                         } else {
-                            self.expect("last")?;
+                            self.require("last")?;
                             Placement::Last
                         }
                     } else {
                         Placement::Into
                     };
-                    self.expect("into")?;
+                    self.require("into")?;
                     placement
                 };
                 Primitive::Insert(first, placement, self.single()?)
@@ -1179,9 +1179,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         let outer = self.scope.len();
         let mut bindings = vec![];
         loop {
-            self.expect("$")?;
+            self.require("$")?;
             let name = self.name("")?;
-            self.expect(":=")?;
+            self.require(":=")?;
             // A bare document root can be followed directly by the clause
             // delimiter. Keep /modify and /modify/... usable as paths.
             let source = if self.peek() == "/"
@@ -1212,9 +1212,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 break;
             }
         }
-        self.expect("modify")?;
+        self.require("modify")?;
         let modify = self.single()?;
-        self.expect("return")?;
+        self.require("return")?;
         let result = self.single()?;
         self.scope.truncate(outer);
         self.depth -= 1;
@@ -1238,7 +1238,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn transform_with(&mut self, source: Expr, offset: usize) -> Result<Expr, Error> {
-        self.expect("with")?;
+        self.require("with")?;
         let modify = self.enclosed()?;
         let result = Expr {
             offset,
@@ -1337,7 +1337,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.peek() == "then" {
             return Err(self.coded(XPST0003, "expected ) after condition"));
         }
-        self.expect(")")?;
+        self.require(")")?;
         if !self.take("then") {
             return Err(self.coded(XPST0003, "expected then after condition"));
         }
@@ -1502,7 +1502,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         let mut list = vec![];
         while self.take("[") {
             list.push(self.sequence()?);
-            self.expect("]")?;
+            self.require("]")?;
         }
         Ok(list)
     }
@@ -1555,12 +1555,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Err(self.coded(XPST0003, "expected schema namespace prefix"));
             }
             self.pos += 1;
-            self.expect("=")?;
+            self.require("=")?;
             Some(prefix)
         } else {
             if self.take("default") {
-                self.expect("element")?;
-                self.expect("namespace")?;
+                self.require("element")?;
+                self.require("namespace")?;
                 Some("")
             } else {
                 None
@@ -1584,7 +1584,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
             }
         }
-        self.expect(";")?;
+        self.require(";")?;
         if !imports.insert(uri.clone()) {
             return Err(self.coded(XQST0058, "duplicate schema import"));
         }
@@ -1675,7 +1675,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .is_some_and(|t| t.text == "element")
         {
             self.pos += DEFAULT_DECL_TOKENS;
-            self.expect("namespace")?;
+            self.require("namespace")?;
             ""
         } else {
             return Ok(false);
@@ -1761,7 +1761,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     }
 
     fn arguments(&mut self) -> Result<Vec<Option<Expr>>, Error> {
-        self.expect("(")?;
+        self.require("(")?;
         let mut args = vec![];
         if !self.take(")") {
             loop {
@@ -1777,7 +1777,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                     break;
                 }
             }
-            self.expect(")")?;
+            self.require(")")?;
         }
         Ok(args)
     }
@@ -1826,7 +1826,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         return Err(self.coded(XPST0003, "expected update assertion string"));
                     }
                     let value = self.string_literal(literal)?;
-                    self.expect(")")?;
+                    self.require(")")?;
                     match value.as_str() {
                         "required" => Required,
                         "allowed" => Allowed,
@@ -1943,7 +1943,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         } else {
             self.sequence()?
         };
-        self.expect("}")?;
+        self.require("}")?;
         self.scope.truncate(outer);
         Ok(Arc::new(Inline {
             updating: updating.map(OnceLock::from).unwrap_or_default(),
@@ -1981,7 +1981,7 @@ impl<'a, 'c> Parser<'a, 'c> {
 
     fn enclosed(&mut self) -> Result<Expr, Error> {
         let offset = self.tokens[self.pos].start;
-        self.expect("{")?;
+        self.require("{")?;
         if self.take("}") {
             return Ok(Expr {
                 offset,
@@ -1989,7 +1989,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             });
         }
         let expr = self.sequence()?;
-        self.expect("}")?;
+        self.require("}")?;
         Ok(expr)
     }
 
@@ -2109,7 +2109,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         bindings: &mut Vec<Binding>,
         depth: &mut usize,
     ) -> Result<TupleOperation, Error> {
-        self.expect("group")?;
+        self.require("group")?;
         if !self.take("by") {
             return Err(self.coded(XPST0003, "expected group by"));
         }
@@ -2245,7 +2245,7 @@ impl<'a, 'c> Parser<'a, 'c> {
     fn window_clause(&mut self) -> Result<Binding, Error> {
         let sliding = self.take("sliding");
         if !sliding {
-            self.expect("tumbling")?;
+            self.require("tumbling")?;
         }
         if !self.take("window") || !self.take("$") {
             return Err(self.coded(XPST0003, "expected window variable"));
@@ -2306,7 +2306,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             if chain && clause == "for" && matches!(self.peek(), "sliding" | "tumbling") {
                 bindings.push(self.window_clause()?);
             } else {
-                self.expect("$")?;
+                self.require("$")?;
                 let name = self.name("")?;
                 let required = if self.language == Language::XQuery && self.take("as") {
                     if self.peek() == "in" {
@@ -2342,7 +2342,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if (xquery_for || quantified) && matches!(self.peek(), "as" | "at" | "allowing") {
                     return Err(self.coded(XPST0003, "misplaced for binding modifier"));
                 }
-                self.expect(if clause == "let" { ":=" } else { "in" })?;
+                self.require(if clause == "let" { ":=" } else { "in" })?;
                 // Initializers can see earlier bindings of the same name.
                 let mut value = self.single()?;
                 if (xquery_for || quantified) && matches!(self.peek(), "as" | "at" | "allowing") {
@@ -2428,7 +2428,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if chain && !self.take("return") {
             return Err(self.coded(XPST0003, "expected FLWOR clause or return"));
         } else if !chain {
-            self.expect(if quantified { "satisfies" } else { "return" })?;
+            self.require(if quantified { "satisfies" } else { "return" })?;
         }
         let mut body = self.single()?;
         self.scope.truncate(outer);
@@ -2499,12 +2499,12 @@ impl<'a, 'c> Parser<'a, 'c> {
             if self.take("]``") {
                 break;
             }
-            self.expect("`{")?;
+            self.require("`{")?;
             if self.peek() != "}`" {
                 parts.push(self.sequence()?);
             }
             start = self.tokens[self.pos].start + 2;
-            self.expect("}`")?;
+            self.require("}`")?;
         }
         Ok(Kind::StringConstructor(parts))
     }
@@ -2561,12 +2561,12 @@ impl<'a, 'c> Parser<'a, 'c> {
                 } else {
                     self.take("strict");
                 }
-                self.expect("{")?;
+                self.require("{")?;
                 if self.peek() == "}" {
                     return Err(self.coded(XPST0003, "expected validation expression"));
                 }
                 let arg = self.sequence()?;
-                self.expect("}")?;
+                self.require("}")?;
                 if matches!(self.peek(), "/" | "//" | "[" | "?" | "(" | "!") {
                     return Err(self.coded(
                         XPST0003,
@@ -2631,7 +2631,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         break;
                     }
                 }
-                self.expect("}")?
+                self.require("}")?
             }
             return Ok(Kind::Map(pairs));
         }
@@ -2647,7 +2647,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         break;
                     }
                 }
-                self.expect(end)?
+                self.require(end)?
             }
             return Ok(Kind::Array(v, curly));
         }
@@ -2665,7 +2665,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Ok(Kind::Sequence(vec![]));
             }
             let expr = self.sequence()?;
-            self.expect(")")?;
+            self.require(")")?;
             return Ok(Kind::Sequence(vec![expr]));
         }
         if self.take(".") {
@@ -2714,7 +2714,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             let start = self.tokens[self.pos].start;
             let name = self.name(&self.context.function_namespace)?;
-            self.expect("#")?;
+            self.require("#")?;
             let digits = self.peek();
             if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(self.coded(XPST0003, "expected integer function arity"));
@@ -2924,7 +2924,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         if name.uri != XS
             && let Some(id) = self.context.schemas.type_id(&name.uri, local)
             && (usage == TypeUse::Annotation
-                || !self.context.schemas.definition(id).unwrap().complex)
+                || self.context.schemas.definition(id).is_some_and(|d| !d.complex))
         {
             return Ok(crate::schema::type_key(&name));
         }
@@ -2988,7 +2988,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         use types::{Occurrence, SequenceType};
         let target = if self.peek() == "empty-sequence" && self.next_is("(") {
             self.pos += 2;
-            self.expect(")")?;
+            self.require(")")?;
             if self.peek() == "?" {
                 return Err(self.coded(
                     XPST0003,
@@ -3073,7 +3073,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             match self.peek() {
                 "item" => {
                     self.pos += 2;
-                    self.expect(")")?;
+                    self.require(")")?;
                     ItemType::Any
                 }
                 "function" => self.function_test(category)?,
@@ -3104,7 +3104,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                         self.depth -= 1;
                         t
                     };
-                    self.expect(")")?;
+                    self.require(")")?;
                     test
                 }
                 "empty-sequence" => {
@@ -3126,7 +3126,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
         };
         for _ in 0..parens {
-            self.expect(")")?
+            self.require(")")?
         }
         Ok(item)
     }
@@ -3183,7 +3183,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                     } else {
                         let mut choices = vec![Test::Element(Some(q.clone()), ty, d.nillable)];
                         for member in r.substitutions.keys().filter(|m| r.substitutes(m, &q)) {
-                            let dec = r.element(&member.uri, &member.local).unwrap();
+                            let Some(dec) = r.element(&member.uri, &member.local) else {
+                                continue;
+                            };
                             let mut members = vec![];
                             if r.atomic_members(dec.type_id, &mut members) && members.len() > 1 {
                                 choices.extend(members.into_iter().map(|ty| {
@@ -3196,8 +3198,10 @@ impl<'a, 'c> Parser<'a, 'c> {
                                 dec.nillable,
                             ));
                         }
-                        if choices.len() == 1 {
-                            choices.pop().unwrap()
+                        if choices.len() == 1
+                            && let Some(single) = choices.pop()
+                        {
+                            single
                         } else {
                             Test::Alternatives(choices)
                         }
@@ -3246,7 +3250,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 }
                 _ => return Err(self.coded(XPST0003, "invalid node test")),
             };
-            self.expect(")")?;
+            self.require(")")?;
             return Ok(test);
         }
         if self.take("*") {

@@ -96,7 +96,7 @@ pub(super) fn distinct<'a>(
         }
     }
     let mut flags = keep.into_iter();
-    values.retain(|_| flags.next().unwrap());
+    values.retain(|_| flags.next().unwrap_or(false));
     Ok(values.into_iter().map(Item::Atomic).collect())
 }
 
@@ -195,8 +195,9 @@ fn attributes(
     tz: i16,
 ) -> bool {
     let (a, b) = (lhs.document(), rhs.document());
-    let left = a.table().attributes(x).unwrap();
-    let right = b.table().attributes(y).unwrap();
+    let (Some(left), Some(right)) = (a.table().attributes(x), b.table().attributes(y)) else {
+        return false;
+    };
     if left.len() != right.len() {
         return false;
     }

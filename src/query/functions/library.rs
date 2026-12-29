@@ -30,7 +30,7 @@ fn escape(name: &str, s: &str) -> String {
         if keep {
             out.push(b as char)
         } else {
-            write!(out, "%{b:02X}").unwrap();
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out
@@ -321,7 +321,12 @@ pub(super) fn sort<'a>(
     offset: usize,
 ) -> std::result::Result<Sequence<'a>, Error> {
     let mut args = args.into_iter();
-    let members = args.next().unwrap().into_iter().map(|x| vec![x]).collect();
+    let members = args
+        .next()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|x| vec![x])
+        .collect();
     Ok(
         sorted(members, args.as_slice(), ctx, default, source, offset)?
             .into_iter()

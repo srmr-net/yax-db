@@ -360,7 +360,7 @@ pub(super) fn put<'a>(
         .as_ref()
         .ok_or((XUST0001, "missing update context"))?
         .lock()
-        .unwrap();
+        .unwrap_or_else(|e| e.into_inner());
     if sink.puts[sink.put_start..].iter().any(|p| p.uri == uri) {
         return Err((XUDY0031, "duplicate fn:put URI"));
     }
@@ -907,7 +907,7 @@ impl Query {
         let sink = Arc::new(std::sync::Mutex::new(sink));
         context.updates = Some(sink.clone());
         self.evaluate(&context)?;
-        let mut list = sink.lock().unwrap();
+        let mut list = sink.lock().unwrap_or_else(|e| e.into_inner());
         Ok(std::mem::replace(&mut *list, Sink::new(vec![])))
     }
 
@@ -949,7 +949,9 @@ impl Query {
             let kind = node.kind();
             let action = match op {
                 Delete(_) => Action::Delete,
-                Insert(..) => insert.take().unwrap(),
+                Insert(..) => insert
+                    .take()
+                    .ok_or_else(|| fail(code, "expected one update target"))?,
                 Rename(_, name) => {
                     if !matches!(
                         kind,
@@ -982,7 +984,7 @@ impl Query {
                 }
                 Replace(_, source, false) => Action::ReplaceNode(self.update_content(source, ctx)?),
             };
-            let mut sink = sink.lock().unwrap();
+            let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
             let reference = node
                 .document()
                 .node_ref(node.pre())

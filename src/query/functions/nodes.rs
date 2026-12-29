@@ -36,11 +36,11 @@ fn path(d: &Document, p: usize, root: usize) -> String {
         let name = d.name(i);
         let mut step = match kind {
             Element(_) => {
-                let q = name.unwrap();
+                let Some(q) = name else { break };
                 format!("Q{{{}}}{}", q.uri, q.local)
             }
             Value(Attribute(_)) => {
-                let q = name.unwrap();
+                let Some(q) = name else { break };
                 if q.uri.is_empty() {
                     format!("@{}", q.local)
                 } else {
@@ -48,14 +48,16 @@ fn path(d: &Document, p: usize, root: usize) -> String {
                 }
             }
             Value(ProcessingInstruction(_)) => {
-                format!("processing-instruction({})", name.unwrap().local)
+                let Some(q) = name else { break };
+                format!("processing-instruction({})", q.local)
             }
             Value(Comment) => "comment()".into(),
             Value(Text) => "text()".into(),
             Document | Value(Namespace(_)) => break,
         };
-        if !matches!(kind, Value(Attribute(_))) {
-            let parent = table.parent(i).unwrap();
+        if !matches!(kind, Value(Attribute(_)))
+            && let Some(parent) = table.parent(i)
+        {
             let pos = std::iter::successors(table.first_child(parent), |&j| table.next_sibling(j))
                 .take_while(|&j| j < i)
                 .filter(|&j| table.records()[j].kind() == kind)
@@ -308,7 +310,7 @@ pub(super) fn call<'a>(
                 .collect();
             let mut hits = std::collections::BTreeSet::new();
             if name != "idref" {
-                for i in d.table().descendants(0).unwrap() {
+                for i in d.table().descendants(0).into_iter().flatten() {
                     if attribute(d, i, "id").is_some_and(|id| {
                         ids.contains(id.trim()) && crate::import::ncname(id.trim())
                     }) {

@@ -186,7 +186,8 @@ impl Query {
         let build = |_: BuildError| fail(Unsupported, "constructed tree exceeds storage limits");
         let mut q = self.clone();
         q.namespaces = namespaces.clone();
-        let element = resolve(name, false, namespaces).unwrap();
+        let element = resolve(name, false, namespaces)
+            .ok_or_else(|| fail(Unsupported, "invalid element name"))?;
         let pre = b.start_element(element).map_err(build)?;
         annotations.constructed_element(pre, self.declarations.strip_types);
         if pre != 1 {
@@ -218,7 +219,8 @@ impl Query {
                 content.declared.insert(prefix.into());
                 content.prefixes.insert(prefix.into(), text);
             } else {
-                let attr = resolve(name, true, namespaces).unwrap();
+                let attr = resolve(name, true, namespaces)
+                    .ok_or_else(|| fail(Unsupported, "invalid attribute name"))?;
                 content
                     .attribute(b, attr, &text)
                     .map_err(|code| fail(code, "invalid constructed attribute"))?;
@@ -289,10 +291,14 @@ impl Content {
             if old.is_empty() {
                 return Err(XQDY0102);
             }
-            let fresh = (1..)
-                .map(|i| format!("ns{i}"))
-                .find(|p| !self.prefixes.contains_key(p))
-                .unwrap();
+            let mut idx = 1usize;
+            let fresh = loop {
+                let candidate = format!("ns{idx}");
+                if !self.prefixes.contains_key(&candidate) {
+                    break candidate;
+                }
+                idx += 1;
+            };
             let last = if prefix.is_empty() {
                 self.owner
             } else {
@@ -381,17 +387,25 @@ impl Content {
                 {
                     // Adjacent stored text records together form one XDM text node.
                     if d.table().records()[child].kind() == NodeKind::Value(ValueKind::Text) {
-                        self.text.push_str(d.value(child).unwrap());
+                        self.text.push_str(d.value(child).unwrap_or_default());
                     } else {
                         self.copy_node(b, &n.at(child), mode, preserve)?;
                     }
                 }
             }
             NodeKind::Value(ValueKind::Namespace(_)) => {
-                self.namespace(b, d.name(p).map_or("", |q| q.local), d.value(p).unwrap())?;
+                self.namespace(
+                    b,
+                    d.name(p).map_or("", |q| q.local),
+                    d.value(p).unwrap_or_default(),
+                )?;
             }
             NodeKind::Value(ValueKind::Attribute(_)) => {
-                let dest = self.attribute(b, d.name(p).unwrap(), d.value(p).unwrap())?;
+                let dest = self.attribute(
+                    b,
+                    d.name(p).ok_or(Unsupported)?,
+                    d.value(p).unwrap_or_default(),
+                )?;
                 if preserve && let Some(types) = &n.types {
                     self.annotations.copy_range(types, p, dest, 1);
                 }
@@ -442,7 +456,7 @@ pub(super) fn copy_with_defaults(
         let dest = b.next_pre();
         match record.kind() {
             NodeKind::Element(_) => {
-                let pre = b.start_element(d.name(i).unwrap())?;
+                let pre = b.start_element(d.name(i).ok_or(BuildError::InvalidName)?)?;
                 // Preserve boundaries inside a previously copied subtree. At
                 // its new root only the receiving query controls inheritance.
                 let inherit = if i == root || !mode.preserve {
@@ -505,10 +519,12 @@ pub(super) fn copy_with_defaults(
                 ends.push(i + record.subtree_size() as usize);
             }
             NodeKind::Value(kind) => {
-                let text = d.value(i).unwrap();
+                let text = d.value(i).unwrap_or_default();
                 match kind {
                     ValueKind::Namespace(_) => return Err(BuildError::InvalidName),
-                    ValueKind::Attribute(_) => b.attribute(d.name(i).unwrap(), text)?,
+                    ValueKind::Attribute(_) => {
+                        b.attribute(d.name(i).ok_or(BuildError::InvalidName)?, text)?
+                    }
                     ValueKind::Text
                         if defaults.is_some_and(|v| {
                             d.table()
@@ -521,7 +537,7 @@ pub(super) fn copy_with_defaults(
                     ValueKind::Text => b.text(text)?,
                     ValueKind::Comment => b.comment(text)?,
                     ValueKind::ProcessingInstruction(_) => {
-                        b.processing_instruction(d.name(i).unwrap().local, text)?
+                        b.processing_instruction(d.name(i).ok_or(BuildError::InvalidName)?.local, text)?
                     }
                 };
             }
@@ -540,7 +556,7 @@ pub(super) fn copy_with_defaults(
                 _ => None,
             };
             if let Some(p) = owner
-                && d.table().attributes(p).unwrap().end == i + 1
+                && d.table().attributes(p).is_some_and(|r| r.end == i + 1)
                 && let Some(text) = types.defaults.get(&p).and_then(|d| d.text.as_ref())
             {
                 b.text(text)?;

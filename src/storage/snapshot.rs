@@ -349,7 +349,7 @@ impl<'a> Parsed<'a> {
         let blob_len =
             usize::try_from(input.u64()?).map_err(|_| invalid("blob length overflow"))?;
         let mut storage = Storage::default();
-        let database_uuid = Uuid::from_bytes(input.take(UUID_LEN)?.try_into().unwrap());
+        let database_uuid = Uuid::from_bytes(input.take_array::<UUID_LEN>()?);
         let generation = input.u64()?;
         let next_id = input.u64()?;
         if database_uuid.get_variant() != uuid::Variant::RFC4122
@@ -466,11 +466,19 @@ impl<'a> Input<'a> {
             .split_off(..n)
             .ok_or_else(|| invalid("truncated snapshot"))
     }
+    fn take_array<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+        let (&chunk, rest) = self
+            .0
+            .split_first_chunk()
+            .ok_or_else(|| invalid("truncated snapshot"))?;
+        self.0 = rest;
+        Ok(chunk)
+    }
     fn u32(&mut self) -> io::Result<u32> {
-        Ok(u32::from_le_bytes(self.take(U32_BYTES)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.take_array::<U32_BYTES>()?))
     }
     fn u64(&mut self) -> io::Result<u64> {
-        Ok(u64::from_le_bytes(self.take(U64_BYTES)?.try_into().unwrap()))
+        Ok(u64::from_le_bytes(self.take_array::<U64_BYTES>()?))
     }
     fn string(&mut self) -> io::Result<&'a str> {
         let len = self.u32()?;
@@ -524,7 +532,7 @@ fn validate(
                     }
                     has_root = true;
                 }
-                let attrs = u16::from_le_bytes(bytes[21..23].try_into().unwrap());
+                let attrs = u16::from_le_bytes([bytes[21], bytes[22]]);
                 if size <= attrs as usize || size > limit - pre {
                     return Err(invalid("invalid subtree size"));
                 }

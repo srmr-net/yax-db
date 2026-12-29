@@ -98,7 +98,7 @@ fn digits(s: &str, p: &str) -> Result<String> {
         {
             out.push(c)
         }
-        out.push(char::from_u32(z + u32::from(b - b'0')).unwrap());
+        out.push(char::from_u32(z + u32::from(b - b'0')).unwrap_or(b as char));
     }
     Ok(out.chars().rev().collect())
 }
@@ -148,12 +148,14 @@ fn integer_picture(n: BigInt, p: &str, lang: &str) -> Result<String> {
             v -= 1u8;
             s.insert(
                 0,
-                (p.as_bytes()[0] + u8::try_from(&v % ALPHABET_LEN).unwrap()) as char,
+                (p.as_bytes()[0] + u8::try_from(&v % ALPHABET_LEN).unwrap_or(0)) as char,
             );
             v /= ALPHABET_LEN
         }
-    } else if matches!(p, "I" | "i") && (1..=MAX_ROMAN).contains(&u32::try_from(&v).unwrap_or(0)) {
-        let mut v = u32::try_from(&v).unwrap();
+    } else if matches!(p, "I" | "i")
+        && let Ok(mut v) = u32::try_from(&v)
+        && (1..=MAX_ROMAN).contains(&v)
+    {
         for (value, roman) in ROMAN_NUMERALS {
             while v >= value {
                 s.push_str(roman);
@@ -169,7 +171,7 @@ fn integer_picture(n: BigInt, p: &str, lang: &str) -> Result<String> {
         s = digits(&v.to_string(), p)?
     }
     if ordinal && !matches!(p, "A" | "a" | "I" | "i") {
-        let v = u8::try_from(&v % ORDINAL_HUNDRED).unwrap();
+        let v = u8::try_from(&v % ORDINAL_HUNDRED).unwrap_or(0);
         s.push_str(match (v % ORDINAL_HUNDRED, v % ORDINAL_TEN) {
             (11..=13, _) => "th",
             (_, 1) => "st",
@@ -211,7 +213,7 @@ fn rounded(raw: &str, shift: i32, places: usize) -> (String, String) {
         }
     }
     digits.resize(end, b'0');
-    let s = String::from_utf8(digits).unwrap();
+    let s = String::from_utf8(digits).unwrap_or_default();
     let whole = s[..point].trim_start_matches('0');
     (
         if whole.is_empty() {
@@ -407,7 +409,7 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
         let offset = ((cal.seconds - utc).to_i64().ok_or(TYPE)? / SECONDS_PER_MINUTE) as i16;
         let instant = day
             .and_hms_opt(0, 0, 0)
-            .unwrap()
+            .ok_or(BAD_DATE)?
             .and_utc()
             .timestamp_millis()
             + (time - i64::from(offset) * SECONDS_PER_MINUTE) * MILLIS_PER_SECOND;
@@ -598,9 +600,11 @@ fn calendar(kind: &str, value: &Atomic, p: &str, lang: &str, place: &str) -> Res
                     break;
                 }
                 if c == '#' || self::zero(c).is_some() {
-                    out.push(
-                        char::from_u32(zero + u32::from(chars.next().unwrap() - b'0')).unwrap(),
-                    )
+                    if let Some(b) = chars.next()
+                        && let Some(ch) = char::from_u32(zero + u32::from(b - b'0'))
+                    {
+                        out.push(ch);
+                    }
                 } else if !c.is_alphanumeric() {
                     out.push(c)
                 }
@@ -691,7 +695,7 @@ pub(super) fn call<'a>(
     let s = match name {
         "format-integer" if input.is_empty() => String::new(),
         "format-integer" => {
-            integer_picture(exact_integer(&input)?.as_integer().unwrap(), &p, lang)?
+            integer_picture(exact_integer(&input)?.as_integer().ok_or(TYPE)?, &p, lang)?
         }
         _ => {
             let Some(v) = value else { return Ok(vec![]) };

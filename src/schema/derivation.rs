@@ -75,7 +75,7 @@ impl SchemaRegistry {
     pub(super) fn check_derivations(&self, start: usize) -> Result<()> {
         let any = self.names[&name(XSD, "anyType")];
         for t in &self.types[start..] {
-            let parent = t.base.unwrap();
+            let Some(parent) = t.base else { continue };
             let base = &self.types[parent.0];
             let invalid = |msg: &str| Invalid(format!("{msg} for {:?}", t.name));
             if base.exclusions & t.method != 0 {
@@ -456,14 +456,13 @@ impl SchemaRegistry {
             return Ok(());
         }
         let invalid = |msg: &str| Invalid(format!("{msg} for {:?}", t.name));
-        let root = self
-            .chain(parent)
-            .find(|d| {
-                d.list_item.is_some()
-                    || !d.union_members.is_empty()
-                    || d.name.as_ref().is_some_and(|q| q.uri == XSD)
-            })
-            .unwrap();
+        let Some(root) = self.chain(parent).find(|d| {
+            d.list_item.is_some()
+                || !d.union_members.is_empty()
+                || d.name.as_ref().is_some_and(|q| q.uri == XSD)
+        }) else {
+            return Ok(());
+        };
         let local = root.name.as_ref().map_or("", |q| q.local.as_str());
         let decimal = self.derives_from(parent, self.names[&name(XSD, "decimal")]);
         let integer = self.derives_from(parent, self.names[&name(XSD, "integer")]);

@@ -9,7 +9,11 @@ type Result<T> = std::result::Result<T, SchemaError>;
 pub(super) struct Element<'a>(&'a Source, usize);
 impl<'a> Element<'a> {
     pub(super) fn kind(self) -> Result<&'a str> {
-        let n = self.0.doc.name(self.1).unwrap();
+        let n = self
+            .0
+            .doc
+            .name(self.1)
+            .ok_or_else(|| Invalid("expected XSD component".into()))?;
         if n.uri != XSD {
             return Err(Invalid(format!("expected XSD component, found {n:?}")));
         }
@@ -344,8 +348,10 @@ pub(super) fn compile(
             }
             q = parent;
         }
-        if *inherit {
-            c.registry.elements.get_mut(member).unwrap().type_id = inherited
+        if *inherit
+            && let Some(decl) = c.registry.elements.get_mut(member)
+        {
+            decl.type_id = inherited;
         }
     }
     for (e, id) in types {

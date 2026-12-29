@@ -95,9 +95,9 @@ pub(super) fn scalar(
     let even = name == "round-half-to-even";
     let result = match numeric(a.into_primitive())? {
         n @ (Atomic::Integer(_) | Atomic::BigInteger(_)) => match name {
-            "abs" => Atomic::from_integer(num_traits::Signed::abs(&n.as_integer().unwrap())),
+            "abs" => Atomic::from_integer(num_traits::Signed::abs(&n.as_integer().ok_or(TYPE)?)),
             _ if p >= 0 => n,
-            _ => crate::query::integer::round(n.as_integer().unwrap(), p.unsigned_abs(), even),
+            _ => crate::query::integer::round(n.as_integer().ok_or(TYPE)?, p.unsigned_abs(), even),
         },
         Atomic::Decimal(d) => Atomic::Decimal(match name {
             "abs" => d.abs(),
@@ -279,10 +279,15 @@ impl<'n> Aggregate<'n> {
             schema::temporal::month_total(months)
                 .map_err(|code| (code, "invalid year-month duration sum"))?
         } else if self.promotion >= 2 {
-            let (f, d) = self.floats.unwrap();
+            let Some((f, d)) = self.floats else {
+                return Err(INVALID);
+            };
             Atomic::Double(if self.promotion == 2 { f } else { d })
         } else {
-            self.exact?.unwrap()
+            let Some(v) = self.exact? else {
+                return Ok(None);
+            };
+            v
         };
         if self.promotion == 1
             && let Some(i) = result.as_integer()

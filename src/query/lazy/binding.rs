@@ -177,8 +177,10 @@ impl<'a> Stored<'a> {
             return value.clone();
         }
         if let Some(mut ranges) = literal_ranges(e) {
-            if ranges.len() == 1 {
-                return Self::from_stream(Stream::Range(ranges.pop().unwrap()));
+            if ranges.len() == 1
+                && let Some(range) = ranges.pop()
+            {
+                return Self::from_stream(Stream::Range(range));
             }
             return Self::Deferred(
                 Arc::new(Mutex::new(State::Ranges(ranges))),
@@ -198,7 +200,7 @@ impl<'a> Stored<'a> {
         // A shared binding may already have readers outside this scope.
         if let Self::Deferred(shared, _) = &mut self
             && let Some(state) = Arc::get_mut(shared)
-            && let State::Pending(_, linear) = state.get_mut().unwrap()
+            && let State::Pending(_, linear) = state.get_mut().unwrap_or_else(|e| e.into_inner())
         {
             *linear = reads(body, name) <= 1;
         }
@@ -229,7 +231,7 @@ impl<'a> Stored<'a> {
             e.binding_epoch = e.binding_epoch.min(epoch);
             e
         };
-        let mut state = shared.lock().unwrap();
+        let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
         if let State::Pending(plan, linear) = &*state {
             let (q, e, ctx) = plan.as_ref();
             let result = stacker::maybe_grow(
@@ -268,7 +270,7 @@ impl<'a> Stored<'a> {
             if done {
                 return None;
             }
-            let mut state = shared.lock().unwrap();
+            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
             let State::Replay {
                 source,
                 prefix,

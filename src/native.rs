@@ -45,8 +45,9 @@ impl Queries<'_> {
         expr: &str,
         bindings: &[(&str, &str)],
     ) -> Result<Vec<String>, QueryError> {
-        if let Some(plan) = Plan::parse(expr, bindings) {
-            let index = self.context.index_for(self.doc).unwrap();
+        if let Some(plan) = Plan::parse(expr, bindings)
+            && let Some(index) = self.context.index_for(self.doc)
+        {
             return Ok(plan.execute(self.doc, index, self.cache_values));
         }
         let mut context = StaticContext::default();
@@ -177,11 +178,9 @@ impl<'a> Plan<'a> {
             if step.kind == NameKind::Attribute && !step.descendant {
                 let target = NodeKind::Value(ValueKind::Attribute(id));
                 for owner in matches {
-                    next.extend(
-                        t.attributes(owner)
-                            .unwrap()
-                            .filter(|&p| records[p].kind() == target),
-                    );
+                    if let Some(attrs) = t.attributes(owner) {
+                        next.extend(attrs.filter(|&p| records[p].kind() == target));
+                    }
                 }
                 matches = next;
                 continue;

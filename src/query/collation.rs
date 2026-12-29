@@ -200,11 +200,10 @@ impl LocaleOrder {
             } else {
                 value
             };
-            locale
-                .extensions
-                .unicode
-                .keywords
-                .set(key.parse().unwrap(), value.parse().unwrap());
+            locale.extensions.unicode.keywords.set(
+                key.parse().map_err(|_| FOCH0002)?,
+                value.parse().map_err(|_| FOCH0002)?,
+            );
         }
         let collator = Collator::new(&locale.to_string()).ok_or(FOCH0002)?;
         Ok(Self {

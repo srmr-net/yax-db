@@ -35,7 +35,7 @@ pub(in crate::query) fn invoke<'a>(
             }
             if let Some(values) = ctx.evaluation.error_values.upgrade() {
                 let token = Arc::new(());
-                let mut values = values.lock().unwrap();
+                let mut values = values.lock().unwrap_or_else(|e| e.into_inner());
                 values.retain(|v| v.token.strong_count() != 0);
                 values.push(ErrorValue {
                     token: Arc::downgrade(&token),
@@ -96,14 +96,18 @@ pub(in crate::query) fn invoke<'a>(
     // Convert once even for empty input. This checks the function arity
     // immediately and applies argument and result contracts at each call.
     let signature = signatures::builtin(name, args.len());
-    let callback = types::convert(args.pop().unwrap(), signature.params.last(), namespaces)
-        .map_err(|code| error((code, "invalid callback")))?;
+    let callback = types::convert(
+        args.pop().ok_or_else(|| error(TYPE))?,
+        signature.params.last(),
+        namespaces,
+    )
+    .map_err(|code| error((code, "invalid callback")))?;
     let [Item::Function(f)] = callback.as_slice() else {
         return Err(error(TYPE));
     };
     let apply = |args| f.invoke_checked(args, ctx.call_depth, source, offset);
     let mut inputs = args.into_iter();
-    let input = inputs.next().unwrap();
+    let input = inputs.next().ok_or_else(|| error(TYPE))?;
     let mut out = Vec::new();
     match name {
         "for-each" => {
@@ -120,18 +124,18 @@ pub(in crate::query) fn invoke<'a>(
             }
         }
         "for-each-pair" => {
-            for (left, right) in input.into_iter().zip(inputs.next().unwrap()) {
+            for (left, right) in input.into_iter().zip(inputs.next().ok_or_else(|| error(TYPE))?) {
                 out.extend(apply(vec![vec![left], vec![right]])?);
             }
         }
         "fold-left" => {
-            out = inputs.next().unwrap();
+            out = inputs.next().ok_or_else(|| error(TYPE))?;
             for item in input {
                 out = apply(vec![out, vec![item]])?;
             }
         }
         "fold-right" => {
-            out = inputs.next().unwrap();
+            out = inputs.next().ok_or_else(|| error(TYPE))?;
             for item in input.into_iter().rev() {
                 out = apply(vec![vec![item], out])?;
             }

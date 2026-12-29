@@ -115,7 +115,7 @@ fn integer(name: &str, v: &Atomic, lo: i128, hi: i128) -> Cast<Atomic> {
     if name == "integer" {
         return Ok(base);
     }
-    let n = base.as_integer().unwrap();
+    let n = base.as_integer().ok_or(XPTY0004)?;
     if (lo != i128::MIN && n < lo.into()) || (hi != i128::MAX && n > hi.into()) {
         return Err(FORG0001);
     }
@@ -312,10 +312,7 @@ pub(super) fn construct(
                 None,
             )
         }
-        _ if bounds(name).is_some() => {
-            let (lo, hi) = bounds(name).unwrap();
-            integer(name, v, lo, hi)?
-        }
+        _ if let Some((lo, hi)) = bounds(name) => integer(name, v, lo, hi)?,
         "QName" | "anyURI" => return Err(XPTY0004),
         _ => derived(
             name,

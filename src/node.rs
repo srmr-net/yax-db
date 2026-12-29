@@ -151,7 +151,12 @@ impl Node32 {
     pub fn subtree_size(&self) -> u32 {
         match self.kind() {
             NodeKind::Value(_) => 1,
-            _ => u32::from_le_bytes(self.payload[..4].try_into().unwrap()),
+            _ => u32::from_le_bytes([
+                self.payload[0],
+                self.payload[1],
+                self.payload[2],
+                self.payload[3],
+            ]),
         }
     }
 
@@ -161,7 +166,7 @@ impl Node32 {
 
     pub fn attribute_count(&self) -> u16 {
         if matches!(self.kind(), NodeKind::Element(_)) {
-            u16::from_le_bytes(self.payload[4..6].try_into().unwrap())
+            u16::from_le_bytes([self.payload[4], self.payload[5]])
         } else {
             0
         }
@@ -174,7 +179,7 @@ impl Node32 {
     // qual:api
     pub fn namespace_id(&self) -> Option<u16> {
         matches!(self.kind(), NodeKind::Element(_))
-            .then(|| u16::from_le_bytes(self.payload[6..8].try_into().unwrap()))
+            .then(|| u16::from_le_bytes([self.payload[6], self.payload[7]]))
     }
 
     pub fn value(&self) -> Option<Value<'_>> {
@@ -186,8 +191,22 @@ impl Node32 {
             Value::Inline(std::str::from_utf8(bytes).expect("constructed from str"))
         } else {
             Value::External {
-                offset: u64::from_le_bytes(self.payload[..8].try_into().unwrap()),
-                byte_len: u32::from_le_bytes(self.payload[8..12].try_into().unwrap()),
+                offset: u64::from_le_bytes([
+                    self.payload[0],
+                    self.payload[1],
+                    self.payload[2],
+                    self.payload[3],
+                    self.payload[4],
+                    self.payload[5],
+                    self.payload[6],
+                    self.payload[7],
+                ]),
+                byte_len: u32::from_le_bytes([
+                    self.payload[8],
+                    self.payload[9],
+                    self.payload[10],
+                    self.payload[11],
+                ]),
             }
         })
     }

@@ -209,9 +209,8 @@ impl Document {
         let mut scopes = Vec::<Vec<(&str, Option<&str>)>>::new();
         let mut pre = root.max(1);
         loop {
-            while stack.last().is_some_and(|entry| entry.0 == pre) {
-                let (_, n, _, indent, _) = stack.pop().unwrap();
-                for (prefix, old) in scopes.pop().unwrap() {
+            while let Some((_, n, _, indent, _)) = stack.pop_if(|entry| entry.0 == pre) {
+                for (prefix, old) in scopes.pop().unwrap_or_default() {
                     if let Some(uri) = old {
                         prefixes.insert(prefix, uri);
                     } else {

@@ -73,12 +73,12 @@ impl Query {
                 let checkpoint = ctx
                     .updates
                     .as_ref()
-                    .map(|sink| sink.lock().unwrap().checkpoint());
+                    .map(|sink| sink.lock().unwrap_or_else(|e| e.into_inner()).checkpoint());
                 let epoch = binding::begin_try();
                 let result = self.eval(body, ctx, locals);
                 if let (Some(sink), Some(checkpoint)) = (&ctx.updates, checkpoint) {
                     sink.lock()
-                        .unwrap()
+                        .unwrap_or_else(|e| e.into_inner())
                         .finish_try(checkpoint, result.is_ok())
                         .map_err(|code| {
                             Error::new(
@@ -124,7 +124,7 @@ impl Query {
                         let token = Arc::downgrade(id);
                         values
                             .lock()
-                            .unwrap()
+                            .unwrap_or_else(|e| e.into_inner())
                             .iter()
                             .find(|v| v.token.ptr_eq(&token))
                             .map(|v| (v.code.clone(), v.value.clone()))

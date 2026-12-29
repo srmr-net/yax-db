@@ -95,8 +95,11 @@ impl Atomic {
                     && !(SCIENTIFIC_MIN..SCIENTIFIC_MAX).contains(&n.abs()) =>
             {
                 let fmt = format!("{n:E}");
-                let (m, e) = fmt.split_once('E').unwrap();
-                format!("{m}{}E{e}", if m.contains('.') { "" } else { ".0" })
+                if let Some((m, e)) = fmt.split_once('E') {
+                    format!("{m}{}E{e}", if m.contains('.') { "" } else { ".0" })
+                } else {
+                    fmt
+                }
             }
             Self::Double(n) => n.to_string(),
             Self::Schema(s) => s.lexical.clone(),
@@ -292,7 +295,8 @@ impl<'a> Node<'a> {
         self.document()
             .table()
             .descendants(self.pre)
-            .unwrap()
+            .into_iter()
+            .flatten()
             .filter(|&i| {
                 self.document().table().records()[i].kind() == NodeKind::Value(ValueKind::Text)
             })
@@ -342,7 +346,7 @@ impl Item<'_> {
             {
                 return Err(super::ErrorCode::FOTY0012);
             }
-            Self::Node(n) if n.typed_values().is_some() => match n.typed_values().unwrap() {
+            Self::Node(n) if let Some(values) = n.typed_values() => match values {
                 [v] => v.clone(),
                 _ => return Err(super::ErrorCode::XPTY0004),
             },

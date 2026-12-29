@@ -181,7 +181,9 @@ impl StaticContext {
             }
         }
         for (index, q) in std::iter::once(&mut main).chain(&mut libraries).enumerate() {
-            let d = Arc::get_mut(&mut q.declarations).unwrap();
+            let Some(d) = Arc::get_mut(&mut q.declarations) else {
+                return Err(Error::at(&q.source, 0, "shared module declarations"));
+            };
             // Main is index zero. A same-namespace import exposes sibling
             // libraries, while this unit's own exports are already local.
             let current_library = index.checked_sub(1);

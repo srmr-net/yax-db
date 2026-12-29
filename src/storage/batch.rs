@@ -609,8 +609,7 @@ pub(crate) fn rebuild(
             .filter(|(_, _, copy)| !*copy)
             .map(|(d, p, _)| d.table().records()[p].id());
         out.emit(item, existing, source)?;
-        if let Item::Element(_) = item {
-            let (doc, p, copy) = source.unwrap();
+        if let (Item::Element(_), Some((doc, p, copy))) = (item, source) {
             stack.push(Event::End);
             stack.push(Event::Children {
                 doc,

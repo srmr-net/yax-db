@@ -154,7 +154,7 @@ impl<'a> Reader<'a, '_> {
             .rest()
             .split([' ', '\t', '\r', '\n', '/', '>', '=', '?'])
             .next()
-            .unwrap();
+            .unwrap_or("");
         if !name
             .split_once(':')
             .map_or_else(|| ncname(name), |(p, n)| ncname(p) && ncname(n))
@@ -309,7 +309,7 @@ impl<'a> Reader<'a, '_> {
                 significant = quote.is_some();
                 if self.take("{") {
                     let tokens = lex(self.source, self.pos, true, depth, self.constructors)?;
-                    self.pos = tokens.last().unwrap().start + 1;
+                    self.pos = tokens.last().map_or(self.pos, |t| t.start + 1);
                     parts.push(Part::Hole(tokens));
                 } else if quote.is_some() {
                     return Err(self.err("unescaped < in attribute"));
@@ -324,7 +324,7 @@ impl<'a> Reader<'a, '_> {
                 .rest()
                 .split(|c| matches!(c, '<' | '{' | '}') || quote.is_some_and(|q| q.starts_with(c)))
                 .next()
-                .unwrap();
+                .unwrap_or("");
             significant |= !raw.chars().all(|c| matches!(c, ' ' | '\r' | '\n' | '\t'));
             let mut literal = normalize(raw);
             if quote.is_some() {

@@ -36,7 +36,7 @@ pub(super) fn call<'a>(
         let [Item::Node(node)] = source.as_slice() else {
             return Err((FOXT0002, "expected source-node"));
         };
-        if opts.as_map().unwrap().len() != 2 {
+        if opts.as_map().ok_or(TYPE)?.len() != 2 {
             return Err((Unsupported, "additional transformation options"));
         }
         let sheet = ctx
@@ -96,7 +96,7 @@ pub(super) fn call<'a>(
         ctx.evaluation
             .resolved_documents
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .entry(u.to_owned())
             .or_insert_with(|| resolver(u).map(|doc| Node::resolved(doc, u)))
             .clone()
@@ -109,7 +109,9 @@ pub(super) fn call<'a>(
                 return Err((FOQM0001, "empty module URI"));
             }
             if let Some(options) = args.first()
-                && !collections::function(options)?.as_map().unwrap().is_empty()
+                && collections::function(options)?
+                    .as_map()
+                    .is_some_and(|m| !m.is_empty())
             {
                 return Err((Unsupported, "module loading options"));
             }

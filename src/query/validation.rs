@@ -99,7 +99,7 @@ impl Mode {
         if roots.next().is_some() || !matches!(table.records()[root].kind(), NodeKind::Element(_)) {
             return Err(malformed());
         }
-        let name = doc.name(root).unwrap();
+        let name = doc.name(root).ok_or_else(malformed)?;
         if self == Mode::Untyped {
             return Ok(node);
         }
@@ -129,7 +129,7 @@ impl Mode {
                     self == Mode::Lax,
                     n.kind() == NodeKind::Document,
                 )
-                .map(|a| a.validated.unwrap())
+                .map(|a| a.validated.unwrap_or_default())
                 .map_err(|e| (XQDY0027, e.to_string()))
         };
         let types = validate(doc)?;
@@ -164,11 +164,13 @@ impl SchemaRegistry {
         q.uri != XS
             && self
                 .type_id(&q.uri, &q.local)
-                .is_some_and(|id| !self.definition(id).unwrap().complex)
+                .is_some_and(|id| self.definition(id).is_some_and(|d| !d.complex))
     }
     fn base_kind(&self, mut id: TypeId) -> TypeId {
         loop {
-            let d = self.definition(id).unwrap();
+            let Some(d) = self.definition(id) else {
+                return id;
+            };
             if d.name.as_ref().is_some_and(|q| q.uri == XS)
                 || d.list_item.is_some()
                 || !d.union_members.is_empty()
@@ -187,7 +189,9 @@ impl SchemaRegistry {
                 continue;
             }
             let base = self.base_kind(member);
-            let d = self.definition(base).unwrap();
+            let Some(d) = self.definition(base) else {
+                return false;
+            };
             if d.list_item.is_some() {
                 return false;
             }
@@ -217,22 +221,26 @@ impl SchemaRegistry {
             Occurrence::{Many, Optional},
             SequenceType,
         };
-        let id = self.type_id(&q.uri, &q.local).unwrap();
-        let mut members = vec![];
-        let base = self.base_kind(id);
-        let kind = self.definition(base).unwrap();
-        let (item, occurs) = if let Some(item) = kind.list_item {
-            (item, Many)
-        } else if !kind.union_members.is_empty() {
-            (base, Optional)
-        } else {
-            (id, Optional)
-        };
-        let result = if self.atomic_members(item, &mut members) {
-            SequenceType::Items(
-                ItemType::Schema(self.annotation_key(item), members, self.clone()),
-                occurs,
-            )
+        let result = if let Some(id) = self.type_id(&q.uri, &q.local)
+            && let base = self.base_kind(id)
+            && let Some(kind) = self.definition(base)
+        {
+            let mut members = vec![];
+            let (item, occurs) = if let Some(item) = kind.list_item {
+                (item, Many)
+            } else if !kind.union_members.is_empty() {
+                (base, Optional)
+            } else {
+                (id, Optional)
+            };
+            if self.atomic_members(item, &mut members) {
+                SequenceType::Items(
+                    ItemType::Schema(self.annotation_key(item), members, self.clone()),
+                    occurs,
+                )
+            } else {
+                SequenceType::Items(ItemType::Atomic("anyAtomicType".into()), Many)
+            }
         } else {
             SequenceType::Items(ItemType::Atomic("anyAtomicType".into()), Many)
         };
@@ -269,7 +277,7 @@ impl Bindings {
             return Ok(vec![input]);
         }
         let base = reg.base_kind(id);
-        let d = reg.definition(base).unwrap();
+        let d = reg.definition(base).ok_or(FORG0001)?;
         let parse = |s: &str| reg.simple_values(id, s, self).map_err(|_| FORG0001);
         if matches!(
             input.primitive(),
@@ -312,11 +320,12 @@ impl Bindings {
             ("decimal", _) if !lexical.contains('.') => lexical.push_str(".0"),
             ("float" | "double", Atomic::Double(n)) if n.is_finite() => {
                 let repr = format!("{n:E}");
-                let (mantissa, exp) = repr.split_once('E').unwrap();
-                lexical = format!(
-                    "{mantissa}{}E{exp}",
-                    if mantissa.contains('.') { "" } else { ".0" }
-                );
+                if let Some((mantissa, exp)) = repr.split_once('E') {
+                    lexical = format!(
+                        "{mantissa}{}E{exp}",
+                        if mantissa.contains('.') { "" } else { ".0" }
+                    );
+                }
             }
             _ => (),
         }
@@ -329,7 +338,7 @@ pub(super) fn function_result(node: Node<'_>) -> Result<Node<'_>, operators::Fau
         .validate(node.document())
         .map_err(|_| (XQDY0027, "invalid function result"))?
         .validated
-        .unwrap();
+        .unwrap_or_default();
     Ok(node.with_types(types))
 }
 

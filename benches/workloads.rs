@@ -25,7 +25,7 @@ impl Workload {
     fn generate(self, rows: usize) -> String {
         let mut xml = String::from("<items>");
         for id in 0..rows {
-            write!(xml, r#"<item id="{id}""#).unwrap();
+            let _ = write!(xml, r#"<item id="{id}""#);
             match self {
                 Self::Text => {
                     xml.push('>');
@@ -39,7 +39,11 @@ impl Workload {
                     xml.push_str("</item>");
                 }
                 Self::Attributes => {
-                    write!(xml,r#" code="A{id}" status="active" lang="en" group="{}" price="19.95" stock="42" updated="2026-01-01T12:00:00Z"/>"#,id%100).unwrap();
+                    let _ = write!(
+                        xml,
+                        r#" code="A{id}" status="active" lang="en" group="{}" price="19.95" stock="42" updated="2026-01-01T12:00:00Z"/>"#,
+                        id % 100
+                    );
                 }
             }
         }
@@ -123,9 +127,9 @@ fn name_lookups(doc: &Document, rows: usize) {
     }
 }
 
-fn benchmark(workload: Workload, rows: usize) {
+fn benchmark(workload: Workload, rows: usize) -> Result<(), Box<dyn std::error::Error>> {
     let xml = workload.generate(rows);
-    let doc = Document::from_xml(&xml).unwrap();
+    let doc = Document::from_xml(&xml)?;
     let records = doc.table().records();
     let nodes = records.len();
     let expected = match workload {
@@ -142,10 +146,10 @@ fn benchmark(workload: Workload, rows: usize) {
         }
     }
     assert_eq!(inline + external, nodes - rows - 2);
-    let bytes = snapshot_size(&doc).unwrap();
+    let bytes = snapshot_size(&doc)?;
     let ms = median_ms(
-        || Document::from_xml(black_box(&xml)).unwrap(),
-        |d| assert_eq!(d.table().records().len(), nodes),
+        || Document::from_xml(black_box(&xml)).ok(),
+        |d| assert_eq!(d.as_ref().map(|d| d.table().records().len()), Some(nodes)),
     );
     println!(
         "{workload:?}: xml={} B, nodes={nodes}, snapshot={bytes} B ({:.2} B/node), inline={inline}/{} ({:.2}%)",
@@ -162,22 +166,24 @@ fn benchmark(workload: Workload, rows: usize) {
     name_lookups(&doc, rows);
     let id = (rows / 2).to_string();
     let lookup = format!("/items/item[@id='{id}']/@id");
-    let check = |result: &Vec<String>| assert_eq!(result.as_slice(), std::slice::from_ref(&id));
-    let native_once = median_ms(|| doc.query(black_box(&lookup)).unwrap(), check);
+    let check = |result: &Option<Vec<String>>| {
+        assert_eq!(result.as_deref(), Some(std::slice::from_ref(&id)))
+    };
+    let native_once = median_ms(|| doc.query(black_box(&lookup)).ok(), check);
     let first = median_ms(
         || {
             let mut session = doc.queries();
-            let result = session.query(black_box(&lookup)).unwrap();
+            let result = session.query(black_box(&lookup)).ok();
             (session, result)
         },
         |(_, result)| check(result),
     );
     let mut session = doc.queries();
-    check(&session.query(&lookup).unwrap());
+    check(&Some(session.query(&lookup)?));
     let native = median_ms(
         || {
             for _ in 0..REUSED_QUERY_ITERS {
-                black_box(session.query(black_box(&lookup)).unwrap());
+                let _ = black_box(session.query(black_box(&lookup)));
             }
         },
         |_| {},
@@ -188,23 +194,23 @@ fn benchmark(workload: Workload, rows: usize) {
     );
     let count = rows.to_string();
     let native_count = median_ms(
-        || session.query(black_box("count(/items/item)")).unwrap(),
-        |result| assert_eq!(result.as_slice(), std::slice::from_ref(&count)),
+        || session.query(black_box("count(/items/item)")).ok(),
+        |result| assert_eq!(result.as_deref(), Some(std::slice::from_ref(&count))),
     );
     println!("  native count (reused) {native_count:.3} ms");
+    Ok(())
 }
 
-fn main() {
-    let rows = env::var("YAX_BENCH_ROWS")
-        .map(|s| s.parse().expect("invalid YAX_BENCH_ROWS"))
-        .unwrap_or(if cfg!(debug_assertions) {
-            DEBUG_DEFAULT_ROWS
-        } else {
-            RELEASE_DEFAULT_ROWS
-        });
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let rows = match env::var("YAX_BENCH_ROWS") {
+        Ok(s) => s.parse()?,
+        Err(_) if cfg!(debug_assertions) => DEBUG_DEFAULT_ROWS,
+        Err(_) => RELEASE_DEFAULT_ROWS,
+    };
     assert!(rows > 0);
     println!("{rows} items per fixture, median of {SAMPLES} samples after one warm-up");
     for workload in [Workload::Text, Workload::Attributes] {
-        benchmark(workload, rows);
+        benchmark(workload, rows)?;
     }
+    Ok(())
 }

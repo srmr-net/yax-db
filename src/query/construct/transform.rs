@@ -46,7 +46,7 @@ impl Query {
         let mut modify = ctx.clone();
         modify.updates = Some(sink.clone());
         self.eval(&t.modify, &modify, &mut vec![])?;
-        let sink = sink.lock().unwrap();
+        let sink = sink.lock().unwrap_or_else(|e| e.into_inner());
         if !sink.puts.is_empty() {
             return Err(Error::new(
                 &self.source,
@@ -118,13 +118,19 @@ pub(in crate::query) fn copy_root<'a>(
         Value(Attribute(_)) => {
             b.start_element(Name::unqualified("owner")).map_err(build)?;
             let pre = b
-                .attribute(doc.name(p).unwrap(), doc.value(p).unwrap())
+                .attribute(
+                    doc.name(p).ok_or(Unsupported)?,
+                    doc.value(p).unwrap_or_default(),
+                )
                 .map_err(build)?;
             b.end_element().map_err(build)?;
             pre
         }
         Value(ValueKind::Namespace(_)) => b
-            .namespace_node(doc.name(p).map_or("", |q| q.local), doc.value(p).unwrap())
+            .namespace_node(
+                doc.name(p).map_or("", |q| q.local),
+                doc.value(p).unwrap_or_default(),
+            )
             .map_err(build)?,
         Value(Text) => b.text(&source.string_value()).map_err(build)?,
         _ => {
@@ -184,8 +190,9 @@ pub(in crate::query) fn apply_batch<'a>(
         {
             if let Some(doc) = documents.get(i).and_then(Option::as_ref)
                 && let Some(pre) = doc.resolve(reference(n))
+                && let Some(node) = Node::stored(doc, pre)
             {
-                Node::stored(doc, pre).unwrap()
+                node
             } else if i >= document_count && n.pre() == n.root_pre() {
                 constructed[i - document_count].clone()
             } else if i >= document_count
@@ -294,7 +301,7 @@ fn rebuild_document(
                     sink.revalidation == update::Revalidation::Lax,
                     true,
                 )
-                .map(|a| a.validated.unwrap())
+                .map(|a| a.validated.unwrap_or_default())
                 .map_err(|e| Error::new("", 0, XQDY0027, &e.to_string()))
         };
         let mut types = validate(&doc)?;
@@ -488,23 +495,23 @@ impl<'b, 'a> Changes<'b, 'a> {
             }
             Ok(())
         };
-        for i in d.table().attributes(p).unwrap() {
+        for i in d.table().attributes(p).into_iter().flatten() {
             let a = self.at(&n.at(i));
             if let Some(name) = a.name {
                 binding(name, true, a.inherit_rename)?;
             }
             if let Some((nodes, mode)) = a.replacement {
                 for node in nodes {
-                    let name = node.document().name(node.pre()).unwrap();
+                    let name = node.document().name(node.pre()).ok_or(Unsupported)?;
                     binding(name, true, mode.inherit)?;
                     attr(name)?;
                 }
             } else if !a.delete {
-                attr(a.name.unwrap_or_else(|| d.name(i).unwrap()))?;
+                attr(a.name.or_else(|| d.name(i)).ok_or(Unsupported)?)?;
             }
         }
         for &(node, inherit) in &effects.attributes {
-            let name = node.document().name(node.pre()).unwrap();
+            let name = node.document().name(node.pre()).ok_or(Unsupported)?;
             binding(name, true, inherit)?;
             attr(name)?;
         }
@@ -632,7 +639,7 @@ impl<'b, 'a> Changes<'b, 'a> {
             }
         }
         match n.kind() {
-            Value(Attribute(_)) => attribute(parent, b, name.unwrap(), text())?,
+            Value(Attribute(_)) => attribute(parent, b, name.ok_or(Unsupported)?, text())?,
             Value(Text) if p == n.root_pre() => {
                 b.text(text()).map_err(build)?;
             }
@@ -641,7 +648,7 @@ impl<'b, 'a> Changes<'b, 'a> {
                 b.comment(text()).map_err(build)?;
             }
             Value(ProcessingInstruction(_)) => {
-                b.processing_instruction(name.unwrap().local, text())
+                b.processing_instruction(name.ok_or(Unsupported)?.local, text())
                     .map_err(build)?;
             }
             Value(ValueKind::Namespace(_)) => {
@@ -683,7 +690,7 @@ impl<'b, 'a> Changes<'b, 'a> {
                         b.declare(owner, prefix, uri).map_err(build)?;
                         content.prefixes.insert(prefix.clone(), uri.clone());
                     }
-                    for i in doc.table().attributes(p).unwrap() {
+                    for i in doc.table().attributes(p).into_iter().flatten() {
                         self.emit(&n.at(i), b, &mut content, retained)?;
                     }
                     for (attr, _) in &e.attributes {
@@ -725,7 +732,12 @@ impl<'b, 'a> Changes<'b, 'a> {
 }
 
 fn reference(n: &Node<'_>) -> crate::NodeRef {
-    n.document().node_ref(n.pre()).unwrap()
+    n.document()
+        .node_ref(n.pre())
+        .unwrap_or(crate::NodeRef {
+            database_uuid: n.document().metadata().database_uuid,
+            node_id: 0,
+        })
 }
 
 impl Effects<'_, '_> {

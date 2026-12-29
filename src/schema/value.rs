@@ -25,7 +25,7 @@ impl Value {
         let s = v.string_value();
         match v.type_name() {
             "hexBinary" => s.len() / 2,
-            "base64Binary" => STANDARD.decode(s).unwrap().len(),
+            "base64Binary" => STANDARD.decode(s).map_or(0, |b| b.len()),
             _ => s.chars().count(),
         }
     }
@@ -144,8 +144,9 @@ impl SchemaRegistry {
             if local == Some("NOTATION") {
                 names.push("NOTATION".into())
             }
-            if !names.is_empty() {
-                let atom = value.items.pop().unwrap();
+            if !names.is_empty()
+                && let Some(atom) = value.items.pop()
+            {
                 value.items.push(atom.restricted(names.into()));
             }
         }

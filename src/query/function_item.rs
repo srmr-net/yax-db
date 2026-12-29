@@ -220,7 +220,7 @@ impl<'a> FunctionItem<'a> {
                     target.clone(),
                     prior
                         .iter()
-                        .map(|v| v.clone().or_else(|| supplied.next().unwrap()))
+                        .map(|v| v.clone().or_else(|| supplied.next().flatten()))
                         .collect(),
                 )
             }
@@ -404,8 +404,12 @@ impl<'a> FunctionItem<'a> {
                 let mut supplied = args.into_iter();
                 let values = arguments
                     .iter()
-                    .map(|v| v.clone().unwrap_or_else(|| supplied.next().unwrap()))
-                    .collect();
+                    .map(|v| {
+                        v.clone()
+                            .or_else(|| supplied.next())
+                            .ok_or_else(|| error(XPTY0004, "missing function argument"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 target.invoke_with_context(values, depth, caller, offset, updating_context)
             }
             Binding::Named {

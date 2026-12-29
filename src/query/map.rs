@@ -42,7 +42,7 @@ impl<'a> Map<'a> {
     pub(super) fn len(&self) -> usize {
         self.edit
             .as_ref()
-            .map_or_else(|| self.entries.get().unwrap().len(), |e| e.len)
+            .map_or_else(|| self.entries.get().map_or(0, Vec::len), |e| e.len)
     }
 
     pub(super) fn entries(&self) -> &[Entry<'a>] {
@@ -52,9 +52,12 @@ impl<'a> Map<'a> {
             let mut base = self;
             while let Some(e) = &base.edit {
                 changes.push(e);
-                base = e.base.map_data().unwrap();
+                let Some(next) = e.base.map_data() else {
+                    break;
+                };
+                base = next;
             }
-            let mut entries = base.entries.get().unwrap().clone();
+            let mut entries = base.entries.get().cloned().unwrap_or_default();
             for e in changes.into_iter().rev() {
                 let key = string_key(&e.key);
                 entries.retain(|(k, _)| string_key(k) != key);
@@ -73,7 +76,10 @@ impl<'a> Map<'a> {
                 if string_key(&e.key) == Some(s) {
                     return Ok(e.value.as_ref());
                 }
-                base = e.base.map_data().unwrap();
+                let Some(next) = e.base.map_data() else {
+                    break;
+                };
+                base = next;
             }
             let entries = base.entries();
             if entries.len() < LINEAR_SEARCH_THRESHOLD {
@@ -102,7 +108,9 @@ impl<'a> Map<'a> {
         key: Atomic,
         value: Option<Sequence<'a>>,
     ) -> Result<FunctionItem<'a>, Fault> {
-        let m = base.map_data().unwrap();
+        let Some(m) = base.map_data() else {
+            return Err(crate::query::operators::TYPE);
+        };
         let depth = m.edit.as_ref().map_or(1, |e| e.depth + 1);
         let present = m.get(&key)?.is_some();
         if !present && value.is_none() {

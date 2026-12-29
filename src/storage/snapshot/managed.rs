@@ -320,7 +320,10 @@ fn read_snapshot(file: &mut File) -> io::Result<(Document, [u8; 32])> {
     let mut data = Vec::new();
     file.read_to_end(&mut data)?;
     let doc = Document::decode(&data)?;
-    Ok((doc, data[data.len() - DIGEST_LEN..].try_into().unwrap()))
+    let (_, &digest) = data
+        .split_last_chunk::<DIGEST_LEN>()
+        .ok_or_else(|| invalid("truncated snapshot"))?;
+    Ok((doc, digest))
 }
 
 fn matches_base(live: &Document, digest: [u8; 32], base: &Document) -> io::Result<bool> {

@@ -241,8 +241,10 @@ pub(super) fn call<'a>(
         "array:join" => {
             let mut v = vec![];
             for x in &args[0] {
-                if let Item::Function(f) = x {
-                    v.extend_from_slice(f.as_array().unwrap())
+                if let Item::Function(f) = x
+                    && let Some(items) = f.as_array()
+                {
+                    v.extend_from_slice(items)
                 }
             }
             return array(v);
@@ -274,8 +276,10 @@ pub(super) fn call<'a>(
             }
             let mut indexed = Some(HashMap::new());
             for x in &args[0] {
-                if let Item::Function(f) = x {
-                    for (k, v) in f.as_map().unwrap() {
+                if let Item::Function(f) = x
+                    && let Some(entries) = f.as_map()
+                {
+                    for (k, v) in entries {
                         let key = match k.primitive() {
                             Atomic::String(s) | Atomic::UntypedAtomic(s) => Some(Key::String(s)),
                             Integer(n) => Some(Key::Small(*n)),

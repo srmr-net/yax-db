@@ -381,7 +381,11 @@ impl Error {
             phase: code.phase(),
             offset,
             line: prefix.bytes().filter(|&b| b == b'\n').count() + 1,
-            column: prefix.rsplit('\n').next().unwrap().chars().count() + 1,
+            column: prefix
+                .rsplit('\n')
+                .next()
+                .map_or(0, |line| line.chars().count())
+                + 1,
             message: message.into(),
         }
     }
@@ -757,8 +761,7 @@ impl<'a> DynamicContext<'a> {
     // qual:api
     /// Expose an existing snapshot to doc() under this URI.
     pub fn bind_document(&mut self, uri: impl Into<String>, doc: &'a Document) {
-        self.bind_document_node(uri, Node::stored(doc, 0).unwrap())
-            .expect("document root");
+        let _ = Node::stored(doc, 0).map(|root| self.bind_document_node(uri, root));
     }
     /// Preserve the supplied document node's identity and validated types for
     /// both doc() and URI-backed collections.
@@ -869,16 +872,16 @@ impl<'a> DynamicContext<'a> {
         doc: &'a Document,
         schemas: &crate::schema::SchemaRegistry,
     ) -> Result<Self, crate::schema::ValidationError> {
-        let types = schemas.validate(doc)?.validated.unwrap();
-        let root = Node::stored(doc, 0).unwrap().with_types(types);
+        let types = schemas.validate(doc)?.validated.unwrap_or_default();
+        let focus = Node::stored(doc, 0).map(|root| (Item::Node(root.with_types(types)), 1, 1));
         Ok(Self {
-            focus: Some((Item::Node(root), 1, 1)),
+            focus,
             ..Self::default()
         })
     }
     pub fn document(doc: &'a Document) -> Self {
         Self {
-            focus: Some((Item::Node(Node::stored(doc, 0).unwrap()), 1, 1)),
+            focus: Node::stored(doc, 0).map(|root| (Item::Node(root), 1, 1)),
             ..Self::default()
         }
     }
@@ -1026,7 +1029,7 @@ impl Query {
                     modules::retain(&mut items, graph);
                 }
                 initialized = initial.module;
-                base.focus = Some((items.pop().unwrap(), 1, 1));
+                base.focus = items.pop().map(|item| (item, 1, 1));
             } else if let Some((item, _, _)) = base.focus.take() {
                 base.focus = Some((item, 1, 1));
             }
@@ -1064,7 +1067,9 @@ impl Query {
             let mut links = modules::Links::weak(&graph);
             links.initial = initial.as_ref().and_then(|m| m.links.get(id));
             let ctx = lib.prepare_unit(base, links, true)?;
-            modules.push(ctx.module.unwrap());
+            if let Some(module) = ctx.module {
+                modules.push(module);
+            }
         }
         let _ = graph.set(modules);
         let mut links = modules::Links::root(graph);
@@ -1120,17 +1125,17 @@ impl Query {
             // closure in its own environment, even for recursive functions.
             let complete = Arc::new(OnceLock::new());
             let module = |ctx: &DynamicContext<'a>| {
-                Some(Arc::new(Module {
+                Arc::new(Module {
                     links: links.clone(),
                     query: self.clone(),
                     globals: ctx.variables.clone(),
                     complete: complete.clone(),
                     focus: ctx.focus.clone(),
                     resolving: vec![],
-                }))
+                })
             };
             for (name, expr) in &self.declarations.globals {
-                ctx.module = module(&ctx);
+                ctx.module = Some(module(&ctx));
                 let value = links
                     .initial
                     .as_ref()
@@ -1151,10 +1156,11 @@ impl Query {
                     });
                 Arc::make_mut(&mut ctx.variables).insert(name.clone(), value);
             }
-            ctx.module = module(&ctx);
+            let final_module = module(&ctx);
             // A weak backlink lets early function items see the final globals
             // without keeping their own initializer alive.
-            let _ = complete.set(Arc::downgrade(ctx.module.as_ref().unwrap()));
+            let _ = complete.set(Arc::downgrade(&final_module));
+            ctx.module = Some(final_module);
         }
         Ok(ctx)
     }

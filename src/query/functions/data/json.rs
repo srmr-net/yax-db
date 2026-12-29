@@ -104,7 +104,7 @@ impl<'a> Options<'a> {
                     '\u{8}' => escaped.push_str(r"\b"),
                     '\u{c}' => escaped.push_str(r"\f"),
                     c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => {
-                        write!(escaped, "\\u{:04X}", c as u32).unwrap()
+                        let _ = write!(escaped, "\\u{:04X}", c as u32);
                     }
                     _ => escaped.push(c),
                 }
@@ -413,7 +413,7 @@ fn json<'a>(v: &Json) -> Sequence<'a> {
     let item = match v {
         Json::Null => return vec![],
         Json::Bool(b) => Item::Atomic(Atomic::Boolean(*b)),
-        Json::Number(n, _) => Item::Atomic(Atomic::Double(n.as_f64().unwrap())),
+        Json::Number(n, _) => Item::Atomic(Atomic::Double(n.as_f64().unwrap_or(f64::NAN))),
         Json::String(s) => Item::Atomic(Atomic::String(s.clone())),
         Json::Array(a) => Item::Function(FunctionItem::array(a.iter().map(json).collect())),
         Json::Object(m) => Item::Function(FunctionItem::map(

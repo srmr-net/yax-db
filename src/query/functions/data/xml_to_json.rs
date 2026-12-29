@@ -99,7 +99,9 @@ fn quote(
             '\n' => out.push_str(r"\n"),
             '\r' => out.push_str(r"\r"),
             '\t' => out.push_str(r"\t"),
-            c if c.is_control() => write!(out, "\\u{:04X}", c as u32).unwrap(),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
             _ => out.push(c),
         }
     }
@@ -176,8 +178,7 @@ pub(super) fn convert(node: &Node<'_>, options: Option<&Sequence<'_>>) -> Result
     // A container ends at its first following record. Close all completed
     // ancestors before consuming the next sibling, without Rust recursion.
     loop {
-        while stack.last().is_some_and(|c| c.end == p) {
-            let c = stack.pop().unwrap();
+        while let Some(c) = stack.pop_if(|c| c.end == p) {
             if indent && !c.empty {
                 newline(&mut out, stack.len());
             }

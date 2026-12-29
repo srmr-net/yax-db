@@ -622,10 +622,10 @@ fn render(input: &[Item<'_>], mut p: Params) -> Result<String> {
             "<?xml version=\"{}\" encoding=\"{encoding}\"",
             p.get("version", "1.0")
         )
-        .unwrap();
+        .map_err(|_| WRITE)?;
         let standalone = p.get("standalone", "omit");
         if standalone != "omit" {
-            write!(out, " standalone=\"{standalone}\"").unwrap()
+            write!(out, " standalone=\"{standalone}\"").map_err(|_| WRITE)?;
         }
         out.extend_from_slice(b"?>");
     }

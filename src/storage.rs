@@ -80,7 +80,7 @@ impl NameDictionary {
             );
             key
         };
-        let ns = self.namespaces.get_mut(&uri).unwrap();
+        let ns = self.namespaces.entry(uri.clone()).or_default();
         let local: Arc<str> = local.into();
         ns.locals.insert(local.clone(), id);
         self.names.push((uri, local));
@@ -185,7 +185,7 @@ impl Document {
         .filter(move |&(i, _)| matches!(self.table().records()[i].kind(), NodeKind::Element(_)))
         .flat_map(move |(el, include_names)| {
             let end = if include_names {
-                self.table().attributes(el).unwrap().end
+                self.table().attributes(el).map_or(el, |r| r.end)
             } else {
                 el
             };

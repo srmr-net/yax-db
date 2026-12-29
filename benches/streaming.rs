@@ -4,11 +4,10 @@ use yax_db::query::{DynamicContext, Query};
 
 const SHIFTED_SUM_OFFSET: u128 = 3;
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let n: u64 = env::var("YAX_STREAM_ITEMS")
         .unwrap_or_else(|_| "500000".into())
-        .parse()
-        .unwrap();
+        .parse()?;
     assert!(n > 0);
     let source = format!("(for $i in 1 to {n} return $i + 1)");
     let sum = n as u128 * (n as u128 + SHIFTED_SUM_OFFSET) / 2;
@@ -27,11 +26,11 @@ fn main() {
         ("comparison", format!("{source} = {}", n + 1), "true".into()),
     ];
     if let Ok(which) = env::var("YAX_STREAM_CASE") {
-        let (label, expr, expected) = &cases[which.parse::<usize>().unwrap()];
-        let q = Query::xpath(expr).unwrap();
+        let (label, expr, expected) = &cases[which.parse::<usize>()?];
+        let q = Query::xpath(expr)?;
         let ctx = DynamicContext::default();
         let start = Instant::now();
-        let result = q.evaluate(&ctx).unwrap();
+        let result = q.evaluate(&ctx)?;
         let elapsed = start.elapsed().as_secs_f64();
         assert_eq!(result.len(), 1);
         assert_eq!(&result[0].string_value(), expected);
@@ -49,12 +48,12 @@ fn main() {
     } else {
         for i in 0..cases.len() {
             assert!(
-                Command::new(env::current_exe().unwrap())
+                Command::new(env::current_exe()?)
                     .env("YAX_STREAM_CASE", i.to_string())
-                    .status()
-                    .unwrap()
+                    .status()?
                     .success()
             );
         }
     }
+    Ok(())
 }

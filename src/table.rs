@@ -130,7 +130,8 @@ impl TableBuilder {
         if pre >= u32::MAX as usize {
             return Err(BuildError::TableFull);
         }
-        Ok((pre, *self.open.last().unwrap()))
+        let &parent = self.open.last().ok_or(BuildError::UnexpectedEnd)?;
+        Ok((pre, parent))
     }
 
     pub fn start_element(&mut self, name_id: u32, namespace_id: u16) -> Result<usize, BuildError> {
@@ -176,10 +177,12 @@ impl TableBuilder {
     }
 
     pub fn end_element(&mut self) -> Result<(), BuildError> {
-        if self.open.len() == 1 {
+        if self.open.len() <= 1 {
             return Err(BuildError::UnexpectedEnd);
         }
-        let pre = self.open.pop().unwrap();
+        let Some(pre) = self.open.pop() else {
+            return Err(BuildError::UnexpectedEnd);
+        };
         let size = self.nodes.len() - pre;
         self.nodes[pre].set_size(size as u32);
         Ok(())
