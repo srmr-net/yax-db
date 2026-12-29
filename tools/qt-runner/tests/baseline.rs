@@ -255,6 +255,7 @@ fn xslt30_native_execution() {
     );
     let report = read(&path);
     for (key, phase) in [
+        ("apply-templates/conflict-resolution-0101", "assert"),
         ("mode/mode-1405", "assert"),
         ("error/error-0044a", "transform"),
         ("error/error-0545a", "compile"),

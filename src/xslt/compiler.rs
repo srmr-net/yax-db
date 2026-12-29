@@ -3,6 +3,32 @@ use patterns::Pattern;
 use templates::Policy;
 const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
 
+// XSLT 3.0 section 3.9.2 gives 2.0 and 3.0 identical semantics. Validate
+// each override where it is declared. Never round a future version down.
+fn check_version(value: &str) -> Result<()> {
+    let s = value.trim_matches([' ', '\t', '\n', '\r']);
+    let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|c| c.is_ascii_digit())
+    {
+        return Err(error(
+            "XTSE0110",
+            format!("invalid stylesheet version {value:?}"),
+        ));
+    }
+    if s.starts_with('-')
+        || !matches!(whole.trim_start_matches('0'), "2" | "3")
+        || !fraction.bytes().all(|c| c == b'0')
+    {
+        return Err(unsupported("expected XSLT version 2.0 or 3.0"));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 struct Element<'a> {
     doc: &'a Document,
@@ -85,12 +111,18 @@ impl<'a> Element<'a> {
         }
     }
     fn check(self, allowed: &[&str]) -> Result<()> {
+        if let Some(version) = self.attr("version") {
+            check_version(version)?;
+        }
         for (n, _) in self.attrs() {
             if n.uri.is_empty()
                 && !allowed.contains(&n.local)
                 && !matches!(
                     n.local,
-                    "xpath-default-namespace" | "default-mode" | "exclude-result-prefixes"
+                    "version"
+                        | "xpath-default-namespace"
+                        | "default-mode"
+                        | "exclude-result-prefixes"
                 )
             {
                 return Err(unsupported(format!("{} @{}", self.name().local, n.local)));
@@ -142,6 +174,8 @@ impl<'a> Element<'a> {
                 for (a, v) in e.attrs() {
                     if a.uri != XSL {
                         attrs.push((a.into(), avt(&sc, v)?));
+                    } else if a.local == "version" {
+                        check_version(v)?;
                     } else if !matches!(
                         a.local,
                         "xpath-default-namespace" | "default-mode" | "exclude-result-prefixes"
@@ -227,10 +261,8 @@ impl Compiler {
                 "expected xsl:stylesheet or xsl:transform",
             ));
         }
-        root.check(&["version"])?;
-        if root.require("version")?.trim() != "3.0" {
-            return Err(unsupported("expected XSLT version 3.0"));
-        }
+        root.require("version")?;
+        root.check(&[])?;
         let mut exe = Executable {
             default_mode: root.mode("#default")?,
             ..Default::default()

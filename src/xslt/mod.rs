@@ -101,11 +101,22 @@ fn focus<'a>(node: &Node<'a>, pos: usize, size: usize, scan: bool) -> DynamicCon
         .expect("valid selected position");
     ctx
 }
+// Keep implementation gaps out of the standard error namespace. In
+// particular, a wildcard error assertion must not accept a missing XPath feature.
+fn query_error(e: crate::query::Error, expression: Option<&str>) -> Error {
+    if e.code == crate::query::ErrorCode::Unsupported {
+        return unsupported(e.message);
+    }
+    let message = match expression {
+        Some(expr) => format!("{expr}: {e}"),
+        None => e.to_string(),
+    };
+    error(e.code_name(), message)
+}
 fn xpath(sc: &StaticContext, expr: &str) -> Result<Query> {
     sc.compile(Language::XPath, expr)
-        .map_err(|e| error(e.code_name(), format!("{expr}: {e}")))
+        .map_err(|e| query_error(e, Some(expr)))
 }
 fn evaluate<'a>(q: &Query, ctx: &DynamicContext<'a>) -> Result<Vec<Item<'a>>> {
-    q.evaluate(ctx)
-        .map_err(|e| error(e.code_name(), e.to_string()))
+    q.evaluate(ctx).map_err(|e| query_error(e, None))
 }

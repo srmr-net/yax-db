@@ -47,7 +47,8 @@ Run `cargo test --test xslt` for the example and dispatch tests. Set
 `Options::scan` to disable XPath indexes. Supply an expanded QName in
 `initial_template` or `initial_mode` to select an entry point.
 
-The compiler accepts a single explicit 3.0 stylesheet or transform module.
+The compiler accepts a single stylesheet or transform module with an explicit
+2.0 or 3.0 version.
 Rules support child and attribute name tests, wildcards, basic node kinds,
 unions, paths and step predicates. Templates can apply or call other
 templates, emit literal elements with attribute value templates, and use
@@ -108,11 +109,12 @@ not edit or publish the source.
    escaped braces and XPath quoting. Keep explicit text, stylesheet
    whitespace stripping and source whitespace stripping distinct.
 
-Initially accept explicit version `3.0` and report unsupported language
-modes separately. Keep the selected processor profile independent of
-the stylesheet's effective version. Add compatibility and forwards-compatible
-processing deliberately. Isolate future 4.0 grammar and behavior behind
-profile checks and separate baselines.
+The compiler follows [XSLT 3.0 section 3.9.2](https://www.w3.org/TR/xslt-30/).
+Versions 2.0 and 3.0 share the same execution rules and XPath evaluator.
+Validate `version` on XSLT elements and `xsl:version` on literal result
+elements as decimal values. Malformed versions raise `XTSE0110`. Other
+numeric versions remain unsupported. The catalog profile stays at 3.0,
+so cases requiring an exclusively 2.0 processor remain out of scope.
 
 ## Matching and execution
 

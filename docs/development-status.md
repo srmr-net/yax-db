@@ -152,9 +152,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
 - The linker allows up to 256 libraries. Schema imports and custom annotation
   handlers remain pending.
 - The [native XSLT 3.0 compiler](xslt-design.md#running-the-initial-implementation)
-  dispatches core template rules on owned and mapped documents. The first
-  [native baseline](xslt-conformance.md#run-the-native-compiler) records 42 passes
-  and 33 failures. `fn:transform()` integration and version 4.0 remain pending.
+  runs 2.0 and 3.0 stylesheets on owned and mapped documents. The
+  [native baseline](xslt-conformance.md#run-the-native-compiler) records 970 passes
+  and 107 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

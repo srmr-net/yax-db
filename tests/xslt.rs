@@ -191,12 +191,76 @@ fn builtin_skip_and_fail_modes() {
 
 #[test]
 fn explicit_versions_namespace_scope_and_dynamic_separator() {
-    let old = sheet("").replace("3.0", "2.0");
-    assert_eq!(Compiler::compile(&old).unwrap_err().code, "UNSUPPORTED");
     check(
         r#"<x:template match="/"><o xmlns="urn:literal"><x:apply-templates select="r/a"/></o></x:template>
     <x:template match="a"><x:value-of select="(1,2)" separator="{@sep}"/></x:template>"#,
         "<r><a sep='&amp;'/></r>",
         r#"<o xmlns="urn:literal">1&amp;2</o>"#,
+    );
+}
+
+#[test]
+fn version_two_uses_the_same_processor_and_xpath_focus() {
+    let doc = Document::from_xml("<r><a>A</a><a>B</a></r>").unwrap();
+    let style = sheet(
+        r#"<x:mode name="m" on-no-match="fail"/>
+      <x:template match="/"><out version="literal" x:version="2.0"><x:apply-templates select="r/a" mode="m"/></out></x:template>
+      <x:template match="a" mode="m" version="3.0"><x:value-of version="2.00" select="(position(), .)" separator=":"/></x:template>"#,
+    );
+    for version in ["2.0", "2", "2.", " +002.000 ", "3.0", "03.00"] {
+        for name in ["stylesheet", "transform"] {
+            let xml = style
+                .replacen("3.0", version, 1)
+                .replace("x:stylesheet", &format!("x:{name}"));
+            let exe = Compiler::compile(&xml).unwrap();
+            for scan in [false, true] {
+                assert_eq!(
+                    run(
+                        &exe,
+                        &doc,
+                        Options {
+                            scan,
+                            ..Default::default()
+                        }
+                    ),
+                    r#"<out version="literal">1:A2:B</out>"#
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_and_unsupported_stylesheet_versions_are_distinct() {
+    for version in ["", ".", "2e0", "2.0.0", "2_0", "NaN", "2 0"] {
+        assert_eq!(
+            Compiler::compile(&sheet("").replace("3.0", version))
+                .unwrap_err()
+                .code,
+            "XTSE0110"
+        );
+    }
+    for version in ["1.0", "2.0000000000000000000000000000000001", "4.0"] {
+        assert_eq!(
+            Compiler::compile(&sheet("").replace("3.0", version))
+                .unwrap_err()
+                .code,
+            "UNSUPPORTED"
+        );
+    }
+    for body in [
+        r#"<x:template match="/" version="bad"/>"#,
+        r#"<x:template match="/"><out x:version="bad"/></x:template>"#,
+    ] {
+        assert_eq!(
+            Compiler::compile(&sheet(body)).unwrap_err().code,
+            "XTSE0110"
+        );
+    }
+    assert_eq!(
+        Compiler::compile(&sheet("").replace("version=\"3.0\"", ""))
+            .unwrap_err()
+            .code,
+        "XTSE0010"
     );
 }
