@@ -1,5 +1,5 @@
 {
-  "base_commit": "4110dc0111c25fd997bf9af982fe24ea4aad95a9",
+  "base_commit": "55530ec8f2f64b3e75d400989d4c524d0dd9027d",
   "config": {
     "backend": "inventory",
     "catalog_order_sha256": "c8e75eedc7aca671b7812914adac80e3179bfcff4ca3814a2825870cc51dd2e8",
@@ -81,7 +81,7 @@
     "SKIP: requires year_component_values support negative year": 11,
     "SKIP: requires year_component_values support year above 9999": 11,
     "SKIP: requires year_component_values support year zero": 4,
-    "UNSUPPORTED: native stylesheet compiler unavailable": 7006
+    "UNSUPPORTED: native stylesheet execution not connected to runner": 7006
   },
   "sets": {
     "accept": "UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU",
@@ -319,5 +319,5 @@
     "xsl-document": "UUUUUUUUUUUUUUUUUUUUUUUUU",
     "xslt-compat": "SSSSSSSSSSSSS"
   },
-  "source_sha256": "b3101e72f47e5a385c0b0fc7c2dcdf5b6ac3eb95d18819aeedf0ec3d51726d1d"
+  "source_sha256": "dbe35d7911a17ce7ad0d64bb707981a457b50861bdaad8e8b5f61384c741453a"
 }

@@ -150,8 +150,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Date and time pictures use ICU for geographic zones and short names.
   Time-only conversions use the reference date 1972-12-31.
 - The linker allows up to 256 libraries. Schema imports and custom annotation
-  handlers remain pending. Native XSLT 3.0 and
-  version 4.0 language support remain on the roadmap.
+  handlers remain pending.
+- The [native XSLT 3.0 compiler](xslt-design.md#running-the-initial-implementation)
+  dispatches core template rules on owned and mapped documents. Native
+  runner integration, `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

@@ -21,3 +21,4 @@ pub use storage::snapshot::{CommitError, NodeRef, OutcomeUnknown, SnapshotMetada
 mod atomic;
 pub mod query;
 pub mod schema;
+pub mod xslt;

@@ -1,6 +1,6 @@
 # Native XSLT design
 
-**Status — proposal.** Start with a non-schema-aware, non-streaming subset of
+**Status — initial implementation.** The [native compiler](../src/xslt/) supports a non-schema-aware, non-streaming subset of
 [XSLT 3.0](https://www.w3.org/TR/xslt-30/) using the native XPath 3.1 evaluator.
 Compile a stylesheet once and run it against many YAX-DB snapshots. Keep
 the [XSLT roadmap](../TODO.md#native-xslt-30-and-future-40-support) as the
@@ -29,9 +29,40 @@ Run the same executable against another document with a different name
 dictionary, then against a read-only mapped snapshot. Neither execution
 should serialize and reparse the source.
 
+## Running the initial implementation
+
+Pass the stylesheet above as `xml`. The executable retains compiled XPath
+plans and expanded names. Each call creates a fresh result document.
+
+```rust
+use yax_db::{Document, query::Node, xslt::{Compiler, Options}};
+
+fn titles(xml: &str, source: &Document) -> Result<Document, yax_db::xslt::Error> {
+    let executable = Compiler::compile(xml)?;
+    executable.transform(Node::stored(source, 0).unwrap(), Options::default())
+}
+```
+
+Run `cargo test --test xslt` for the example and dispatch tests. Set
+`Options::scan` to disable XPath indexes. Supply an expanded QName in
+`initial_template` or `initial_mode` to select an entry point.
+
+The compiler accepts a single explicit 3.0 stylesheet or transform module.
+Rules support child and attribute name tests, wildcards, basic node kinds,
+unions, paths and step predicates. Templates can apply or call other
+templates, emit literal elements with attribute value templates, and use
+`xsl:text` and `xsl:value-of`. Modes support text-only-copy, shallow-skip,
+deep-skip and fail. Dispatch uses decimal priorities and declaration order.
+
+The remaining sections describe the target architecture. Imports, variables,
+parameters, full pattern grammar, namespace copying, raw sequence results,
+`fn:transform()` integration and native catalog execution remain pending.
+The current executor selects nodes only and limits template depth to 4,096.
+Stylesheet sequence constructors are limited to 128 levels of nesting.
+
 ## Boundaries and ownership
 
-Add a sibling `src/xslt/` module. Keep stylesheet syntax and execution there.
+The sibling `src/xslt/` module keeps stylesheet syntax and execution together.
 Expose narrow crate-private operations from the [query engine](query-engine.md)
 where the public API lacks the necessary access.
 
@@ -45,7 +76,7 @@ where the public API lacks the necessary access.
 | `output.rs` | Construct result trees, handle result destinations and invoke shared serialization. |
 | `error.rs` | Preserve standard error names, phases, locations and nested XPath diagnostics. |
 
-The proposed Rust entry point is `xslt::Compiler::compile`, returning an
+The Rust entry point is `xslt::Compiler::compile`, returning an
 `xslt::Executable`. Its `transform` method takes a source `query::Node` and
 run options. The first convenience API returns an owned principal `Document`.
 Internally, instructions produce XDM sequences. Keep the document adapter

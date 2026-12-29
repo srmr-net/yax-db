@@ -160,7 +160,7 @@ pub fn run(
     let Some(program) = opt.processor.as_deref() else {
         return Err((
             "UNSUPPORTED",
-            "native stylesheet compiler unavailable".into(),
+            "native stylesheet execution not connected to runner".into(),
         ));
     };
     let request = json!({"version":1,"case":key,"root":set.root,"directory":set.dir,

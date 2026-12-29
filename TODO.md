@@ -158,7 +158,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [ ] Share XPath evaluation, XDM types, XML construction and serialization with XQuery.
 - [x] Pin the W3C XSLT 3.0 suite and record the [runner inventory baseline](docs/xslt-conformance.md).
 - [ ] Connect the native stylesheet compiler to the runner and record a separate execution baseline.
-- [ ] Compile stylesheets with explicit language versions. Implement match patterns, template priorities, modes, `xsl:apply-templates` and `xsl:value-of`.
+- [x] Compile explicit XSLT 3.0 stylesheets with core patterns, template priorities, modes, `xsl:apply-templates` and `xsl:value-of`.
+- [ ] Extend patterns, add module imports and import precedence, and complete namespace copying.
 - [ ] Run compiled stylesheets directly against stored and memory-mapped documents through `fn:transform()`. Compare indexed and scan-only results.
 - [ ] Add variables, parameters, grouping, sorting, keys and secondary result documents.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`. Add streaming and measure peak memory on large inputs.

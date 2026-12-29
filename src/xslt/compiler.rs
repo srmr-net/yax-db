@@ -1,0 +1,381 @@
+use super::*;
+use patterns::Pattern;
+use templates::Policy;
+const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
+
+#[derive(Clone, Copy)]
+struct Element<'a> {
+    doc: &'a Document,
+    pre: usize,
+}
+impl<'a> Element<'a> {
+    fn name(self) -> Name<'a> {
+        self.doc.name(self.pre).unwrap()
+    }
+    fn attrs(self) -> impl Iterator<Item = (Name<'a>, &'a str)> {
+        self.doc
+            .table()
+            .attributes(self.pre)
+            .unwrap()
+            .map(move |i| (self.doc.name(i).unwrap(), self.doc.value(i).unwrap()))
+    }
+    fn attr(self, key: &str) -> Option<&'a str> {
+        self.attrs()
+            .find(|(n, _)| n.uri.is_empty() && n.local == key)
+            .map(|(_, v)| v)
+    }
+    fn require(self, key: &str) -> Result<&'a str> {
+        self.attr(key)
+            .ok_or_else(|| error("XTSE0010", format!("{} requires {key}", self.name().local)))
+    }
+    fn inherited(self, key: &str) -> Option<(Self, &'a str)> {
+        std::iter::successors(Some(self), |e| {
+            e.doc
+                .table()
+                .parent(e.pre)
+                .filter(|&p| p != 0)
+                .map(|pre| Self { pre, ..*e })
+        })
+        .find_map(|e| {
+            let uri = if key == "space" {
+                "http://www.w3.org/XML/1998/namespace"
+            } else if e.name().uri == XSL {
+                ""
+            } else {
+                XSL
+            };
+            e.attrs()
+                .find(|(n, _)| n.local == key && n.uri == uri)
+                .map(|(_, v)| (e, v))
+        })
+    }
+    fn option(self, key: &str) -> Option<&'a str> {
+        self.inherited(key).map(|(_, v)| v)
+    }
+    fn context(self) -> StaticContext {
+        let mut sc = StaticContext::default();
+        let mut seen = std::collections::HashSet::new();
+        for (p, u) in self.doc.namespace_scope(self.pre) {
+            if !p.is_empty() && seen.insert(p) {
+                sc.namespace(p, u);
+            }
+        }
+        sc.namespace("", self.option("xpath-default-namespace").unwrap_or(""));
+        sc
+    }
+    fn qname(self, s: &str) -> Result<QName> {
+        self.context()
+            .variable_name(s)
+            .map_err(|_| error("XTSE0280", s))
+    }
+    fn mode(self, s: &str) -> Result<Mode> {
+        match s.trim() {
+            "#unnamed" => Ok(None),
+            "#default" => {
+                if let Some((e, value)) = self.inherited("default-mode") {
+                    match value.trim() {
+                        "#unnamed" => Ok(None),
+                        name => Ok(Some(e.qname(name)?)),
+                    }
+                } else {
+                    Ok(None)
+                }
+            }
+            name => Ok(Some(self.qname(name)?)),
+        }
+    }
+    fn check(self, allowed: &[&str]) -> Result<()> {
+        for (n, _) in self.attrs() {
+            if n.uri.is_empty()
+                && !allowed.contains(&n.local)
+                && !matches!(
+                    n.local,
+                    "xpath-default-namespace" | "default-mode" | "exclude-result-prefixes"
+                )
+            {
+                return Err(unsupported(format!("{} @{}", self.name().local, n.local)));
+            }
+        }
+        if self
+            .attr("default-mode")
+            .is_some_and(|v| v.trim() == "#default")
+        {
+            return Err(error("XTSE0020", "invalid default mode"));
+        }
+        Ok(())
+    }
+    fn content(self) -> impl Iterator<Item = usize> + 'a {
+        children(self.doc, self.pre).filter(move |&i| match self.doc.table().records()[i].kind() {
+            NodeKind::Element(_) => true,
+            NodeKind::Value(ValueKind::Text) => {
+                self.option("space") == Some("preserve")
+                    || !self
+                        .doc
+                        .value(i)
+                        .unwrap()
+                        .trim_matches([' ', '\t', '\r', '\n'])
+                        .is_empty()
+            }
+            _ => false,
+        })
+    }
+    fn empty(self) -> Result<()> {
+        if self.content().next().is_some() {
+            return Err(unsupported(format!("{} content", self.name().local)));
+        }
+        Ok(())
+    }
+    fn body(self, calls: &mut Vec<QName>, depth: usize) -> Result<Vec<Instruction>> {
+        if depth > 128 {
+            return Err(unsupported("stylesheet nesting limit"));
+        }
+        let mut out = vec![];
+        for pre in self.content() {
+            let e = Self { pre, ..self };
+            let Some(n) = self.doc.name(pre) else {
+                out.push(Instruction::Text(self.doc.value(pre).unwrap().into()));
+                continue;
+            };
+            let sc = e.context();
+            out.push(if n.uri != XSL {
+                let mut attrs = vec![];
+                for (a, v) in e.attrs() {
+                    if a.uri != XSL {
+                        attrs.push((a.into(), avt(&sc, v)?));
+                    } else if !matches!(
+                        a.local,
+                        "xpath-default-namespace" | "default-mode" | "exclude-result-prefixes"
+                    ) {
+                        return Err(unsupported(a.local));
+                    }
+                }
+                Instruction::Literal(n.into(), attrs, e.body(calls, depth + 1)?)
+            } else {
+                match n.local {
+                    "apply-templates" => {
+                        e.check(&["select", "mode"])?;
+                        e.empty()?;
+                        let mode = match e.attr("mode").unwrap_or("#default").trim() {
+                            "#current" => None,
+                            s => Some(e.mode(s)?),
+                        };
+                        Instruction::Apply(
+                            e.attr("select").map(|s| xpath(&sc, s)).transpose()?,
+                            mode,
+                        )
+                    }
+                    "value-of" => {
+                        e.check(&["select", "separator"])?;
+                        e.empty()?;
+                        Instruction::Value(
+                            xpath(&sc, e.require("select")?)?,
+                            avt(&sc, e.attr("separator").unwrap_or(" "))?,
+                        )
+                    }
+                    "text" => {
+                        e.check(&[])?;
+                        let mut text = String::new();
+                        for i in children(e.doc, pre) {
+                            match e.doc.table().records()[i].kind() {
+                                NodeKind::Element(_) => {
+                                    return Err(error("XTSE0010", "element in xsl:text"));
+                                }
+                                NodeKind::Value(ValueKind::Text) => {
+                                    text.push_str(e.doc.value(i).unwrap())
+                                }
+                                _ => (),
+                            }
+                        }
+                        Instruction::Text(text)
+                    }
+                    "call-template" => {
+                        e.check(&["name"])?;
+                        e.empty()?;
+                        let name = e.qname(e.require("name")?)?;
+                        calls.push(name.clone());
+                        Instruction::Call(name)
+                    }
+                    _ => return Err(unsupported(format!("xsl:{}", n.local))),
+                }
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl Compiler {
+    /// Resolve template names and compile match patterns and XPath expressions.
+    pub fn compile(xml: &str) -> Result<Executable> {
+        let doc = Document::from_xml(xml).map_err(|e| error("XTSE0010", e.to_string()))?;
+        let pre = children(&doc, 0)
+            .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
+            .ok_or_else(|| error("XTSE0150", "missing stylesheet"))?;
+        let root = Element { doc: &doc, pre };
+        if root.name().uri != XSL || !matches!(root.name().local, "stylesheet" | "transform") {
+            return Err(error(
+                "XTSE0150",
+                "expected xsl:stylesheet or xsl:transform",
+            ));
+        }
+        root.check(&["version"])?;
+        if root.require("version")?.trim() != "3.0" {
+            return Err(unsupported("expected XSLT version 3.0"));
+        }
+        let mut exe = Executable {
+            default_mode: root.mode("#default")?,
+            ..Default::default()
+        };
+        let mut calls = vec![];
+        let mut declarations = std::collections::HashSet::new();
+        let mut all_modes = vec![];
+        for pre in root.content() {
+            let e = Element { doc: &doc, pre };
+            if doc.name(pre).is_none_or(|n| n.uri != XSL) {
+                return Err(error("XTSE0010", "invalid top-level content"));
+            }
+            match e.name().local {
+                "mode" => {
+                    e.check(&["name", "on-no-match", "on-multiple-match"])?;
+                    e.empty()?;
+                    let mode = e.attr("name").map(|s| e.qname(s)).transpose()?;
+                    if !declarations.insert(mode.clone()) {
+                        return Err(error("XTSE0545", "duplicate mode"));
+                    }
+                    let rules = exe.modes.entry(mode).or_default();
+                    rules.fail_ties = match e.attr("on-multiple-match").unwrap_or("use-last") {
+                        "use-last" => false,
+                        "fail" => true,
+                        _ => return Err(error("XTSE0020", "invalid on-multiple-match")),
+                    };
+                    rules.policy = match e.attr("on-no-match").unwrap_or("text-only-copy") {
+                        "text-only-copy" => Policy::Text,
+                        "shallow-skip" => Policy::ShallowSkip,
+                        "deep-skip" => Policy::DeepSkip,
+                        "fail" => Policy::Fail,
+                        other => return Err(unsupported(other)),
+                    };
+                }
+                "template" => {
+                    e.check(&["name", "match", "priority", "mode"])?;
+                    let id = exe.bodies.len();
+                    if let Some(name) = e.attr("name")
+                        && exe.named.insert(e.qname(name)?, id).is_some()
+                    {
+                        return Err(error("XTSE0660", name));
+                    }
+                    exe.bodies.push(e.body(&mut calls, 0)?);
+                    let Some(source) = e.attr("match") else {
+                        if e.attr("name").is_none()
+                            || e.attr("mode").is_some()
+                            || e.attr("priority").is_some()
+                        {
+                            return Err(error("XTSE0500", "invalid named template"));
+                        }
+                        continue;
+                    };
+                    let priority = e
+                        .attr("priority")
+                        .map(|s| {
+                            s.trim()
+                                .parse::<Decimal>()
+                                .map_err(|_| error("XTSE0530", s))
+                        })
+                        .transpose()?;
+                    let modes = e.attr("mode").unwrap_or("#default").trim();
+                    if modes.is_empty() {
+                        return Err(error("XTSE0550", "empty mode"));
+                    }
+                    let sc = e.context();
+                    for part in patterns::split(source, '|')? {
+                        let (pattern, p) = Pattern::compile(
+                            &sc,
+                            e.option("xpath-default-namespace").unwrap_or(""),
+                            part,
+                        )?;
+                        let p = priority.unwrap_or(p);
+                        if modes == "#all" {
+                            all_modes.push((pattern, p, id));
+                            continue;
+                        }
+                        let mut seen = std::collections::HashSet::new();
+                        for s in modes.split_ascii_whitespace() {
+                            let mode = e.mode(s)?;
+                            if !seen.insert(mode.clone()) {
+                                return Err(error("XTSE0550", s));
+                            }
+                            exe.modes
+                                .entry(mode)
+                                .or_default()
+                                .add(pattern.clone(), p, id);
+                        }
+                    }
+                }
+                name => return Err(unsupported(format!("xsl:{name}"))),
+            }
+        }
+        exe.modes.entry(None).or_default();
+        exe.modes.entry(exe.default_mode.clone()).or_default();
+        for (pattern, p, id) in all_modes {
+            exe.all_modes.add(pattern.clone(), p, id);
+            for rules in exe.modes.values_mut() {
+                rules.add(pattern.clone(), p, id);
+            }
+        }
+        for name in calls {
+            if !exe.named.contains_key(&name) {
+                return Err(error("XTSE0650", name.local));
+            }
+        }
+        Ok(exe)
+    }
+}
+
+fn avt(sc: &StaticContext, source: &str) -> Result<Vec<Segment>> {
+    let mut parts = vec![];
+    let mut chars = source.char_indices().peekable();
+    let mut text = String::new();
+    while let Some((i, c)) = chars.next() {
+        if !matches!(c, '{' | '}') {
+            text.push(c);
+            continue;
+        }
+        if chars.next_if(|(_, n)| *n == c).is_some() {
+            text.push(c);
+            continue;
+        }
+        if c == '}' {
+            return Err(error("XTSE0370", source));
+        }
+        if !text.is_empty() {
+            parts.push(Segment::Text(std::mem::take(&mut text)));
+        }
+        let (mut depth, mut quote) = (1, None);
+        for (j, c) in chars.by_ref() {
+            if let Some(q) = quote {
+                if c == q {
+                    quote = None;
+                }
+            } else {
+                match c {
+                    '\'' | '"' => quote = Some(c),
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            parts.push(Segment::Expression(xpath(sc, &source[i + 1..j])?));
+                            break;
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        if depth != 0 {
+            return Err(error("XTSE0350", source));
+        }
+    }
+    if !text.is_empty() {
+        parts.push(Segment::Text(text));
+    }
+    Ok(parts)
+}

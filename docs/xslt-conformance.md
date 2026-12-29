@@ -19,7 +19,7 @@ The default run inventories the suite without executing stylesheets. At
 | --- | ---: | --- |
 | NA | 1,120 | Specification dependency excludes XSLT 3.0 |
 | SKIP | 6,475 | Unmet feature, unmodelled dependency or unavailable fixture |
-| UNSUPPORTED | 7,006 | Eligible cases awaiting the native stylesheet compiler |
+| UNSUPPORTED | 7,006 | Eligible cases awaiting native runner integration |
 
 Use `--set copy-of --case copy-of-001` without baseline comparison to inspect
 one case. The report keys `cases` and `xslt` share the same set/case IDs.

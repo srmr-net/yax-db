@@ -135,7 +135,7 @@ impl<'a> Node<'a> {
             ..self.clone()
         }
     }
-    pub(super) fn root_pre(&self) -> usize {
+    pub(crate) fn root_pre(&self) -> usize {
         self.root
     }
     pub fn pre(&self) -> usize {
@@ -161,13 +161,13 @@ impl<'a> Node<'a> {
             Tree::Generated(..) | Tree::Resolved(..) => None,
         }
     }
-    pub(super) fn document(&self) -> &Document {
+    pub(crate) fn document(&self) -> &Document {
         match &self.tree {
             Tree::Borrowed(doc) => doc,
             Tree::Generated(doc, _) | Tree::Resolved(doc, _) => doc,
         }
     }
-    pub(super) fn at(&self, pre: usize) -> Self {
+    pub(crate) fn at(&self, pre: usize) -> Self {
         Self {
             tree: self.tree.clone(),
             types: self.types.clone(),

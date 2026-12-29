@@ -1,0 +1,109 @@
+//! Compile a core XSLT 3.0 stylesheet once and dispatch against borrowed XDM nodes.
+mod compiler;
+mod execute;
+mod patterns;
+mod templates;
+
+use crate::query::{DynamicContext, Item, Language, Node, QName, Query, StaticContext};
+use crate::{Document, DocumentBuilder, Name, NodeKind, ValueKind};
+use rust_decimal::Decimal;
+use std::collections::HashMap;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{code}: {message}")]
+pub struct Error {
+    pub code: String,
+    pub message: String,
+}
+type Result<T> = std::result::Result<T, Error>;
+fn error(code: impl Into<String>, message: impl Into<String>) -> Error {
+    Error {
+        code: code.into(),
+        message: message.into(),
+    }
+}
+fn unsupported(message: impl Into<String>) -> Error {
+    error("UNSUPPORTED", message)
+}
+impl From<crate::BuildError> for Error {
+    fn from(e: crate::BuildError) -> Self {
+        error("XTDE0410", format!("{e:?}"))
+    }
+}
+
+/// Entry point for compiling an in-memory XSLT 3.0 module.
+pub struct Compiler;
+#[derive(Debug, Default)]
+pub struct Executable {
+    all_modes: templates::Rules,
+    modes: HashMap<Mode, templates::Rules>,
+    named: HashMap<QName, usize>,
+    bodies: Vec<Vec<Instruction>>,
+    default_mode: Mode,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct Options {
+    /// Disable XPath index lookups for this run.
+    pub scan: bool,
+    pub initial_mode: Option<QName>,
+    pub initial_template: Option<QName>,
+}
+
+type Mode = Option<QName>;
+#[derive(Debug)]
+enum Instruction {
+    Text(String),
+    Value(Query, Vec<Segment>),
+    Apply(Option<Query>, Option<Mode>), // None retains the current mode
+    Call(QName),
+    Literal(Tag, Vec<(Tag, Vec<Segment>)>, Vec<Instruction>),
+}
+#[derive(Debug)]
+enum Segment {
+    Text(String),
+    Expression(Query),
+}
+#[derive(Debug)]
+struct Tag {
+    uri: String,
+    local: String,
+    prefix: String,
+}
+impl From<Name<'_>> for Tag {
+    fn from(n: Name<'_>) -> Self {
+        Self {
+            uri: n.uri.into(),
+            local: n.local.into(),
+            prefix: n.prefix.into(),
+        }
+    }
+}
+impl Tag {
+    fn name(&self) -> Name<'_> {
+        Name {
+            uri: &self.uri,
+            local: &self.local,
+            prefix: &self.prefix,
+        }
+    }
+}
+fn children(doc: &Document, pre: usize) -> impl Iterator<Item = usize> + '_ {
+    let table = doc.table();
+    std::iter::successors(table.first_child(pre), move |&i| table.next_sibling(i))
+}
+fn focus<'a>(node: &Node<'a>, pos: usize, size: usize, scan: bool) -> DynamicContext<'a> {
+    let mut ctx = DynamicContext::default();
+    ctx.use_indexes(!scan);
+    ctx.set_focus(Item::Node(node.clone()), pos, size)
+        .expect("valid selected position");
+    ctx
+}
+fn xpath(sc: &StaticContext, expr: &str) -> Result<Query> {
+    sc.compile(Language::XPath, expr)
+        .map_err(|e| error(e.code_name(), format!("{expr}: {e}")))
+}
+fn evaluate<'a>(q: &Query, ctx: &DynamicContext<'a>) -> Result<Vec<Item<'a>>> {
+    q.evaluate(ctx)
+        .map_err(|e| error(e.code_name(), e.to_string()))
+}
