@@ -101,7 +101,7 @@ impl<'a> Node<'a> {
             _ => None,
         }
     }
-    pub(super) fn generated(doc: Document, pre: usize) -> Self {
+    pub(crate) fn generated(doc: Document, pre: usize) -> Self {
         Self {
             types: None,
             tree: Tree::Generated(std::sync::Arc::new(doc), None),

@@ -137,7 +137,7 @@ fn native_only_expected_processor_errors_pass() {
     )
     .unwrap();
     assert_eq!(
-        transform("<xsl:variable/>", "", "", expected)
+        transform("<xsl:import href='other.xsl'/>", "", "", expected)
             .unwrap_err()
             .0,
         "UNSUPPORTED"
@@ -159,6 +159,45 @@ fn native_only_expected_processor_errors_pass() {
             "",
             r#"<initial-template name="missing"/>"#,
             r#"<error code="XTDE0045"/>"#
+        )
+        .unwrap_err()
+        .0,
+        "FAIL"
+    );
+}
+
+#[test]
+fn native_global_and_initial_parameters_are_distinct() {
+    transform(r#"<xsl:param name="t:label" required="yes"/>
+        <xsl:template name="main">
+          <xsl:param name="n" as="xs:integer"/><xsl:param name="prefix" tunnel="yes"/>
+          <out><xsl:value-of select="($prefix,$t:label,$n)"/></out>
+        </xsl:template>"#,
+        r#"<param name="m:label" select="'supplied'"/>"#,
+        r#"<initial-template name="main"><param name="n" select="6 * 7"/><param tunnel="yes" name="prefix" select="'initial'"/></initial-template>"#,
+        "<assert>/out = 'initial supplied 42'</assert>").unwrap();
+}
+
+#[test]
+fn static_catalog_parameter_is_bound_before_compilation() {
+    transform(r#"<xsl:param name="token" static="yes" required="yes"/>
+        <xsl:variable name="copy" static="yes" select="$token * 2"/>
+        <xsl:template name="xsl:initial-template"><out><xsl:value-of select="$copy"/></out></xsl:template>"#,
+        r#"<param name="token" select="21" static="yes"/>"#,"","<assert>/out = 42</assert>").unwrap();
+}
+
+#[test]
+fn xslt_string_value_uses_catalog_whitespace_default() {
+    let value = json!({"string":"  a\n b  "});
+    verify(
+        "<assert-string-value>a b</assert-string-value>",
+        value.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        verify(
+            r#"<assert-string-value normalize-space="false">a b</assert-string-value>"#,
+            value
         )
         .unwrap_err()
         .0,

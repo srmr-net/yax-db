@@ -1,8 +1,112 @@
 use super::*;
+use output::Output;
+use std::sync::Arc;
 use templates::Policy;
-
+type Values<'a> = HashMap<QName, Sequence<'a>>;
+#[derive(Default, Clone)]
+struct Passed<'a> {
+    ordinary: Arc<Values<'a>>,
+    tunnel: Arc<Values<'a>>,
+}
+// The cache belongs to a transformation. Initializers always see the global
+// context item, even when first referenced from a different template focus.
+pub(super) struct Globals<'s, 'a> {
+    exe: &'s Executable,
+    pub(super) scan: bool,
+    initial: Focus<'a>,
+    entries: HashMap<QName, Global<'s, 'a>>,
+}
+struct Global<'s, 'a> {
+    binding: &'s Binding,
+    value: std::cell::OnceCell<Sequence<'a>>,
+    evaluating: std::cell::Cell<bool>,
+}
+impl<'s, 'a> Globals<'s, 'a> {
+    fn new(
+        exe: &'s Executable,
+        initial: Focus<'a>,
+        mut supplied: Values<'a>,
+        scan: bool,
+    ) -> Result<Self> {
+        let mut entries = HashMap::new();
+        for b in &exe.globals {
+            let value = std::cell::OnceCell::new();
+            if b.param {
+                if let Some(v) = supplied.remove(&b.name) {
+                    value.set(b.convert(v, "XTTE0590")?).unwrap();
+                } else if b.mandatory() {
+                    return Err(error("XTDE0050", &b.name.local));
+                }
+            }
+            entries.insert(
+                b.name.clone(),
+                Global {
+                    binding: b,
+                    value,
+                    evaluating: Default::default(),
+                },
+            );
+        }
+        Ok(Self {
+            exe,
+            initial,
+            entries,
+            scan,
+        })
+    }
+    fn resolve(&self, name: &QName) -> Result<&Sequence<'a>> {
+        let g = self
+            .entries
+            .get(name)
+            .ok_or_else(|| error("XPST0008", &name.local))?;
+        if let Some(value) = g.value.get() {
+            return Ok(value);
+        }
+        if g.evaluating.replace(true) {
+            return Err(error(
+                "XTDE0640",
+                format!("circular variable ${}", name.local),
+            ));
+        }
+        let result = stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+            self.exe.binding_value(g.binding, &self.initial, self, None)
+        });
+        g.evaluating.set(false);
+        g.value.set(result?).unwrap();
+        Ok(g.value.get().unwrap())
+    }
+    pub(super) fn evaluate(
+        &self,
+        q: &Query,
+        mut ctx: DynamicContext<'a>,
+        locals: Option<&Values<'a>>,
+    ) -> Result<Sequence<'a>> {
+        for name in q.external_names() {
+            let value = match locals.and_then(|m| m.get(name)) {
+                Some(v) => v,
+                None => self.resolve(name)?,
+            };
+            ctx.bind(name.clone(), value.clone());
+        }
+        evaluate(q, &ctx)
+    }
+}
+impl<'a> Focus<'a> {
+    fn evaluate(&self, q: &Query, globals: &Globals<'_, 'a>) -> Result<Sequence<'a>> {
+        let ctx = if let Some(n) = &self.node {
+            focus(n, self.pos, self.size, globals.scan)
+        } else {
+            let mut ctx = DynamicContext::default();
+            ctx.use_indexes(!globals.scan);
+            ctx
+        };
+        globals.evaluate(q, ctx, Some(&self.locals))
+    }
+}
 #[derive(Clone)]
 struct Focus<'a> {
+    locals: Arc<Values<'a>>,
+    passed: Passed<'a>,
     node: Option<Node<'a>>,
     pos: usize,
     size: usize,
@@ -14,9 +118,9 @@ enum Frame<'s, 'a> {
     Body(&'s [Instruction], Focus<'a>),
     End,
 }
-fn string(q: &Query, ctx: &DynamicContext<'_>, separator: &str) -> Result<String> {
+fn string(items: Sequence<'_>, separator: &str) -> Result<String> {
     let mut values = vec![];
-    for item in evaluate(q, ctx)? {
+    for item in items {
         for value in item
             .atomized_values()
             .map_err(|e| error("FOTY0013", e.to_string()))?
@@ -26,12 +130,12 @@ fn string(q: &Query, ctx: &DynamicContext<'_>, separator: &str) -> Result<String
     }
     Ok(values.join(separator))
 }
-fn expand(parts: &[Segment], ctx: &DynamicContext<'_>) -> Result<String> {
+fn expand<'a>(parts: &[Segment], f: &Focus<'a>, globals: &Globals<'_, 'a>) -> Result<String> {
     let mut value = String::new();
     for part in parts {
         match part {
             Segment::Text(t) => value.push_str(t),
-            Segment::Expression(q) => value.push_str(&string(q, ctx, " ")?),
+            Segment::Expression(q) => value.push_str(&string(f.evaluate(q, globals)?, " ")?),
         }
     }
     Ok(value)
@@ -39,10 +143,18 @@ fn expand(parts: &[Segment], ctx: &DynamicContext<'_>) -> Result<String> {
 fn select_children<'a>(n: &Node<'a>) -> Vec<Node<'a>> {
     children(n.document(), n.pre()).map(|i| n.at(i)).collect()
 }
-fn apply<'a>(stack: &mut Vec<Frame<'_, 'a>>, nodes: Vec<Node<'a>>, mode: &Mode, depth: usize) {
+fn apply<'a>(
+    stack: &mut Vec<Frame<'_, 'a>>,
+    nodes: Vec<Node<'a>>,
+    mode: &Mode,
+    depth: usize,
+    passed: &Passed<'a>,
+) {
     let size = nodes.len();
     for (i, node) in nodes.into_iter().enumerate().rev() {
         stack.push(Frame::Dispatch(Focus {
+            locals: Default::default(),
+            passed: passed.clone(),
             node: Some(node),
             pos: i + 1,
             size,
@@ -51,14 +163,6 @@ fn apply<'a>(stack: &mut Vec<Frame<'_, 'a>>, nodes: Vec<Node<'a>>, mode: &Mode, 
         }));
     }
 }
-fn flush(builder: &mut DocumentBuilder, text: &mut String) -> Result<()> {
-    if !text.is_empty() {
-        builder.text(text)?;
-        text.clear();
-    }
-    Ok(())
-}
-
 impl Executable {
     /// Apply the initial mode or named template without copying the input tree.
     pub fn transform(&self, source: Node<'_>, options: Options) -> Result<Document> {
@@ -76,6 +180,16 @@ impl Executable {
         source: Option<Node<'_>>,
         options: Options,
     ) -> Result<Document> {
+        self.transform_with_parameters(source, options, Parameters::default())
+    }
+
+    /// Bind stylesheet, initial template and tunnel parameters for this invocation.
+    pub fn transform_with_parameters<'a>(
+        &self,
+        source: Option<Node<'a>>,
+        options: Options,
+        params: Parameters<'a>,
+    ) -> Result<Document> {
         let mode = if options.unnamed_mode {
             None
         } else {
@@ -84,14 +198,25 @@ impl Executable {
         if !self.modes.contains_key(&mode) {
             return Err(error("XTDE0045", "unknown initial mode"));
         }
-        let initial = Focus {
+        let mut initial = Focus {
+            locals: Default::default(),
+            passed: Default::default(),
             node: source,
             pos: 1,
             size: 1,
             mode,
             depth: 0,
         };
-        let mut stack = vec![if let Some(name) = options.initial_template {
+        let mut global_focus = initial.clone();
+        if let Some(context) = params.global_context {
+            global_focus.node = Some(context);
+        }
+        let globals = Globals::new(self, global_focus, params.global, options.scan)?;
+        initial.passed = Passed {
+            ordinary: Arc::new(params.template),
+            tunnel: Arc::new(params.tunnel),
+        };
+        let frame = if let Some(name) = options.initial_template {
             let id = self
                 .named
                 .get(&name)
@@ -102,22 +227,85 @@ impl Executable {
                 return Err(error("XTDE0044", "missing initial match selection"));
             }
             Frame::Dispatch(initial)
-        }];
-        let mut builder = DocumentBuilder::fragment();
-        let mut text = String::new();
+        };
+        self.render(frame, &globals, false)?.document()
+    }
+    fn binding_value<'a>(
+        &self,
+        b: &Binding,
+        f: &Focus<'a>,
+        globals: &Globals<'_, 'a>,
+        supplied: Option<&Sequence<'a>>,
+    ) -> Result<Sequence<'a>> {
+        if let Some(value) = supplied {
+            return b.convert(value.clone(), "XTTE0590");
+        }
+        if b.param && b.mandatory() {
+            return Err(error(
+                "XTDE0700",
+                format!("missing parameter ${}", b.name.local),
+            ));
+        }
+        let value = match &b.init {
+            Initializer::Constant(values) => values.iter().cloned().map(Item::Atomic).collect(),
+            Initializer::Empty if b.ty.is_some() => vec![],
+            Initializer::Empty => vec![Item::Atomic(Atomic::String(String::new()))],
+            Initializer::Select(q) => f.evaluate(q, globals)?,
+            Initializer::Body(body) => {
+                let mut nested = f.clone();
+                nested.depth += 1;
+                if nested.depth > 4096 {
+                    return Err(unsupported("template depth limit"));
+                }
+                stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+                    self.render(Frame::Body(body, nested), globals, b.ty.is_some())?
+                        .value()
+                })?
+            }
+        };
+        b.convert(value, if b.param { "XTTE0600" } else { "XTTE0570" })
+    }
+
+    fn arguments<'a>(
+        &self,
+        args: &[Binding],
+        f: &Focus<'a>,
+        globals: &Globals<'_, 'a>,
+    ) -> Result<Passed<'a>> {
+        let mut passed = Passed {
+            ordinary: Default::default(),
+            tunnel: f.passed.tunnel.clone(),
+        };
+        for b in args {
+            let v = self.binding_value(b, f, globals, None)?;
+            let target = if b.tunnel {
+                &mut passed.tunnel
+            } else {
+                &mut passed.ordinary
+            };
+            Arc::make_mut(target).insert(b.name.clone(), v);
+        }
+        Ok(passed)
+    }
+
+    fn render<'a, 's>(
+        &'s self,
+        initial: Frame<'s, 'a>,
+        globals: &Globals<'_, 'a>,
+        raw: bool,
+    ) -> Result<Output<'a>> {
+        let mut stack = vec![initial];
+        let mut output = Output::new(raw);
         while let Some(frame) = stack.pop() {
             match frame {
-                Frame::End => {
-                    flush(&mut builder, &mut text)?;
-                    builder.end_element()?;
-                }
+                Frame::End => output.end()?,
                 Frame::Dispatch(f) => {
                     if f.depth > 4096 {
                         return Err(unsupported("template depth limit"));
                     }
                     let node = f.node.as_ref().expect("dispatch requires a selected node");
                     let rules = self.modes.get(&f.mode).unwrap_or(&self.all_modes);
-                    if let Some(id) = rules.select(node, options.scan)? {
+                    if let Some(id) = rules.select(node, globals)? {
                         stack.push(Frame::Body(&self.bodies[id], f));
                         continue;
                     }
@@ -133,15 +321,19 @@ impl Executable {
                                 .map(|i| node.at(i))
                                 .collect();
                             nodes.extend(select_children(node));
-                            apply(&mut stack, nodes, &f.mode, f.depth + 1)
+                            apply(&mut stack, nodes, &f.mode, f.depth + 1, &f.passed)
                         }
-                        (_, NodeKind::Document | NodeKind::Element(_)) => {
-                            apply(&mut stack, select_children(node), &f.mode, f.depth + 1)
-                        }
+                        (_, NodeKind::Document | NodeKind::Element(_)) => apply(
+                            &mut stack,
+                            select_children(node),
+                            &f.mode,
+                            f.depth + 1,
+                            &f.passed,
+                        ),
                         (
                             Policy::Text,
                             NodeKind::Value(ValueKind::Text | ValueKind::Attribute(_)),
-                        ) => text.push_str(&node.string_value()),
+                        ) => output.text(&node.string_value())?,
                         _ => (),
                     }
                 }
@@ -149,36 +341,48 @@ impl Executable {
                     let Some((ins, rest)) = body.split_first() else {
                         continue;
                     };
+                    if let Instruction::Bind(b) = ins {
+                        let supplied = if !b.param {
+                            None
+                        } else if b.tunnel {
+                            f.passed.tunnel.get(&b.name)
+                        } else {
+                            f.passed.ordinary.get(&b.name)
+                        };
+                        let value = self.binding_value(b, &f, globals, supplied)?;
+                        Arc::make_mut(&mut f.locals).insert(b.name.clone(), value);
+                        stack.push(Frame::Body(rest, f));
+                        continue;
+                    }
                     if !rest.is_empty() {
                         stack.push(Frame::Body(rest, f.clone()));
                     }
-                    let ctx = if let Some(node) = &f.node {
-                        focus(node, f.pos, f.size, options.scan)
-                    } else {
-                        let mut ctx = DynamicContext::default();
-                        ctx.use_indexes(!options.scan);
-                        ctx
-                    };
                     match ins {
-                        Instruction::Text(s) => text.push_str(s),
-                        Instruction::Value(q, sep) => {
-                            text.push_str(&string(q, &ctx, &expand(sep, &ctx)?)?)
-                        }
-                        Instruction::Call(name) => {
+                        Instruction::Bind(_) => unreachable!(),
+                        Instruction::Sequence(q) => output.sequence(f.evaluate(q, globals)?)?,
+                        Instruction::Text(parts) => output.text(&expand(parts, &f, globals)?)?,
+                        Instruction::Value(q, sep) => output.text(&string(
+                            f.evaluate(q, globals)?,
+                            &expand(sep, &f, globals)?,
+                        )?)?,
+                        Instruction::Call(name, args) => {
+                            f.passed = self.arguments(args, &f, globals)?;
+                            f.locals = Default::default();
                             f.depth += 1;
                             if f.depth > 4096 {
                                 return Err(unsupported("template depth limit"));
                             }
                             stack.push(Frame::Body(&self.bodies[self.named[name]], f));
                         }
-                        Instruction::Apply(q, mode) => {
+                        Instruction::Apply(q, mode, args) => {
                             let nodes = match q {
                                 None => select_children(
                                     f.node
                                         .as_ref()
                                         .ok_or_else(|| error("XTTE0510", "no context node"))?,
                                 ),
-                                Some(q) => evaluate(q, &ctx)?
+                                Some(q) => f
+                                    .evaluate(q, globals)?
                                     .into_iter()
                                     .map(|item| match item {
                                         Item::Node(n) => Ok(n),
@@ -191,13 +395,15 @@ impl Executable {
                                 nodes,
                                 mode.as_ref().unwrap_or(&f.mode),
                                 f.depth + 1,
+                                &self.arguments(args, &f, globals)?,
                             );
                         }
                         Instruction::Literal(tag, attrs, body) => {
-                            flush(&mut builder, &mut text)?;
-                            builder.start_element(tag.name())?;
+                            output.start(tag.name())?;
                             for (name, parts) in attrs {
-                                builder.attribute(name.name(), &expand(parts, &ctx)?)?;
+                                output
+                                    .builder
+                                    .attribute(name.name(), &expand(parts, &f, globals)?)?;
                             }
                             stack.push(Frame::End);
                             stack.push(Frame::Body(body, f));
@@ -206,7 +412,6 @@ impl Executable {
                 }
             }
         }
-        flush(&mut builder, &mut text)?;
-        Ok(builder.finish()?)
+        Ok(output)
     }
 }

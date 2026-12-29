@@ -55,11 +55,45 @@ templates, emit literal elements with attribute value templates, and use
 `xsl:text` and `xsl:value-of`. Modes support text-only-copy, shallow-skip,
 deep-skip and fail. Dispatch uses decimal priorities and declaration order.
 
-The remaining sections describe the target architecture. Imports, variables,
-parameters, full pattern grammar, namespace copying, raw sequence results,
+Imports, full pattern grammar, namespace copying, raw principal results
 and `fn:transform()` integration remain pending.
 The current executor selects nodes only and limits template depth to 4,096.
 Stylesheet sequence constructors are limited to 128 levels of nesting.
+
+## Variables and parameters
+
+Use `xsl:variable` for global or local values. Supply stylesheet parameters
+to `Executable::transform_with_parameters` using expanded QNames and XDM
+sequences. For example, a stylesheet declaring
+`<xsl:param name="title" required="yes"/>` accepts the following binding.
+
+```rust
+use yax_db::{Document, query::{Atomic, Item, Node, QName}, xslt::{Executable, Options, Parameters}};
+
+fn with_title(exe: &Executable, doc: &Document) -> Result<Document, yax_db::xslt::Error> {
+    let mut params = Parameters::default();
+    params.global.insert(
+        QName { uri: String::new(), local: "title".into() },
+        vec![Item::Atomic(Atomic::String("Books".into()))],
+    );
+    exe.transform_with_parameters(Node::stored(doc, 0), Options::default(), params)
+}
+```
+
+- Global values are cached per run. Forward references use the global focus.
+  The compiler checks lexical scope and execution detects circular dependencies.
+- Template parameters precede ordinary instructions. Pass values with
+  `xsl:with-param` on `xsl:call-template` or `xsl:apply-templates`.
+  `Parameters::template` supplies initial values. Tunnel values pass through
+  intermediate calls until overridden. Use `Parameters::tunnel` to seed them.
+- A `select` expression preserves XDM values. Content without `as` constructs
+  a temporary document. With `as`, sequence constructors preserve individual
+  items and use XPath function conversion. An empty untyped binding defaults
+  to the empty string. An explicitly typed empty binding defaults to `()`.
+- Use `Compiler::compile_with_static_parameters` for atomic static parameters.
+  Static expressions can reference preceding static declarations. Non-atomic
+  static values, conditional inclusion with `use-when`, and shadow attributes
+  remain unsupported.
 
 ## Boundaries and ownership
 
@@ -195,8 +229,7 @@ cross-run stylesheet cache.
    `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
    namespace aliases in source prefixes, empty selections, `position()`
    and `last()`. Require identical indexed and scan results and diagnostics.
-3. **Core language.** Add variables, parameters, named templates, conditionals,
-   iteration, copying, attribute value templates, stylesheet functions,
+3. **Core language.** Add conditionals, iteration, copying, stylesheet functions,
    includes, imports, grouping, sorting and keys. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add secondary outputs, packages, accumulators,

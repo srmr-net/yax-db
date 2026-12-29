@@ -35,7 +35,11 @@ impl Rules {
             body,
         });
     }
-    pub fn select(&self, n: &Node<'_>, scan: bool) -> Result<Option<usize>> {
+    pub fn select<'a>(
+        &self,
+        n: &Node<'a>,
+        globals: &execute::Globals<'_, 'a>,
+    ) -> Result<Option<usize>> {
         let exact = n.document().name(n.pre()).and_then(|name| {
             self.exact.get(&(
                 matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))),
@@ -48,7 +52,9 @@ impl Rules {
         let mut best: Option<&Rule> = None;
         let mut tied = false;
         for rule in exact.into_iter().flatten().chain(&self.general) {
-            if best.is_some_and(|b| b.priority > rule.priority) || !rule.pattern.matches(n, scan)? {
+            if best.is_some_and(|b| b.priority > rule.priority)
+                || !rule.pattern.matches(n, globals)?
+            {
                 continue;
             }
             if let Some(b) = best

@@ -122,6 +122,7 @@ impl<'a> Element<'a> {
                     "version"
                         | "xpath-default-namespace"
                         | "default-mode"
+                        | "expand-text"
                         | "exclude-result-prefixes"
                 )
             {
@@ -157,15 +158,104 @@ impl<'a> Element<'a> {
         }
         Ok(())
     }
-    fn body(self, calls: &mut Vec<QName>, depth: usize) -> Result<Vec<Instruction>> {
+    fn flag(self, key: &str) -> Result<bool> {
+        match self.attr(key).unwrap_or("no").trim() {
+            "yes" | "true" | "1" => Ok(true),
+            "no" | "false" | "0" => Ok(false),
+            _ => Err(error("XTSE0020", key)),
+        }
+    }
+    fn binding(self, global: bool, depth: usize) -> Result<Binding> {
+        let kind = self.name().local;
+        let param = kind == "param";
+        self.check(&["name", "select", "as", "tunnel", "required", "static"])?;
+        if self.attr("static").is_some() && !global
+            || self.attr("required").is_some() && !param
+            || self.attr("tunnel").is_some() && kind == "variable"
+        {
+            return Err(error("XTSE0090", kind));
+        }
+        if global && self.flag("tunnel")? {
+            return Err(error("XTSE0020", "global parameter cannot be tunnelled"));
+        }
+        if self.flag("static")?
+            && (self.content().next().is_some()
+                || (kind == "variable" && self.attr("select").is_none()))
+        {
+            return Err(error(
+                "XTSE0010",
+                "static bindings require a select expression or an empty parameter",
+            ));
+        }
+        let name = self.qname(self.require("name")?)?;
+        let sc = self.context();
+        let ty = self
+            .attr("as")
+            .map(|s| BindingType::compile(&sc, s).map_err(|e| query_error(e, Some(s))))
+            .transpose()?;
+        let required = self.flag("required")?;
+        let content = self.content().next().is_some();
+        if required && (content || self.attr("select").is_some()) {
+            return Err(error("XTSE0010", "required parameter with a default"));
+        }
+        let init = if let Some(expr) = self.attr("select") {
+            if content {
+                return Err(error(
+                    "XTSE0620",
+                    "select and content are mutually exclusive",
+                ));
+            }
+            Initializer::Select(xpath(&sc, expr)?)
+        } else if content {
+            Initializer::Body(self.body(depth + 1)?)
+        } else {
+            Initializer::Empty
+        };
+        Ok(Binding {
+            name,
+            param,
+            required,
+            tunnel: self.flag("tunnel")?,
+            ty,
+            init,
+        })
+    }
+    fn arguments(self, depth: usize) -> Result<Vec<Binding>> {
+        let mut args = vec![];
+        let mut names = std::collections::HashSet::new();
+        for pre in self.content() {
+            if self
+                .doc
+                .name(pre)
+                .is_none_or(|n| n.uri != XSL || n.local != "with-param")
+            {
+                return Err(unsupported(format!("{} content", self.name().local)));
+            }
+            let b = Self { pre, ..self }.binding(false, depth)?;
+            if !names.insert(b.name.clone()) {
+                return Err(error("XTSE0670", b.name.local));
+            }
+            args.push(b);
+        }
+        Ok(args)
+    }
+    fn text(self, text: &str) -> Result<Instruction> {
+        match self.option("expand-text").unwrap_or("no").trim() {
+            "yes" | "true" | "1" => Ok(Instruction::Text(avt(&self.context(), text)?)),
+            "no" | "false" | "0" => Ok(Instruction::Text(vec![Segment::Text(text.to_owned())])),
+            _ => Err(error("XTSE0020", "invalid expand-text")),
+        }
+    }
+    fn body(self, depth: usize) -> Result<Vec<Instruction>> {
         if depth > 128 {
             return Err(unsupported("stylesheet nesting limit"));
         }
         let mut out = vec![];
+        let mut params = std::collections::HashSet::new();
         for pre in self.content() {
             let e = Self { pre, ..self };
             let Some(n) = self.doc.name(pre) else {
-                out.push(Instruction::Text(self.doc.value(pre).unwrap().into()));
+                out.push(self.text(self.doc.value(pre).unwrap())?);
                 continue;
             };
             let sc = e.context();
@@ -178,17 +268,39 @@ impl<'a> Element<'a> {
                         check_version(v)?;
                     } else if !matches!(
                         a.local,
-                        "xpath-default-namespace" | "default-mode" | "exclude-result-prefixes"
+                        "xpath-default-namespace"
+                            | "default-mode"
+                            | "expand-text"
+                            | "exclude-result-prefixes"
                     ) {
                         return Err(unsupported(a.local));
                     }
                 }
-                Instruction::Literal(n.into(), attrs, e.body(calls, depth + 1)?)
+                Instruction::Literal(n.into(), attrs, e.body(depth + 1)?)
             } else {
                 match n.local {
+                    "variable" | "param" => {
+                        let b = e.binding(false, depth)?;
+                        if b.param {
+                            if self.name().uri != XSL
+                                || self.name().local != "template"
+                                || params.len() != out.len()
+                            {
+                                return Err(error("XTSE0010", "misplaced template parameter"));
+                            }
+                            if !params.insert(b.name.clone()) {
+                                return Err(error("XTSE0580", b.name.local));
+                            }
+                        }
+                        Instruction::Bind(Box::new(b))
+                    }
+                    "sequence" => {
+                        e.check(&["select"])?;
+                        e.empty()?;
+                        Instruction::Sequence(xpath(&sc, e.require("select")?)?)
+                    }
                     "apply-templates" => {
                         e.check(&["select", "mode"])?;
-                        e.empty()?;
                         let mode = match e.attr("mode").unwrap_or("#default").trim() {
                             "#current" => None,
                             s => Some(e.mode(s)?),
@@ -196,6 +308,7 @@ impl<'a> Element<'a> {
                         Instruction::Apply(
                             e.attr("select").map(|s| xpath(&sc, s)).transpose()?,
                             mode,
+                            e.arguments(depth)?,
                         )
                     }
                     "value-of" => {
@@ -220,14 +333,12 @@ impl<'a> Element<'a> {
                                 _ => (),
                             }
                         }
-                        Instruction::Text(text)
+                        e.text(&text)?
                     }
                     "call-template" => {
                         e.check(&["name"])?;
-                        e.empty()?;
                         let name = e.qname(e.require("name")?)?;
-                        calls.push(name.clone());
-                        Instruction::Call(name)
+                        Instruction::Call(name, e.arguments(depth)?)
                     }
                     _ => return Err(unsupported(format!("xsl:{}", n.local))),
                 }
@@ -240,6 +351,15 @@ impl<'a> Element<'a> {
 impl Compiler {
     /// Resolve template names and compile match patterns and XPath expressions.
     pub fn compile(xml: &str) -> Result<Executable> {
+        Self::compile_with_static_parameters(xml, HashMap::new())
+    }
+
+    /// Compile with externally supplied atomic values for static stylesheet parameters.
+    pub fn compile_with_static_parameters(
+        xml: &str,
+        mut parameters: HashMap<QName, Vec<Atomic>>,
+    ) -> Result<Executable> {
+        let mut static_context = DynamicContext::default();
         let doc = Document::from_xml(xml).map_err(|e| error("XTSE0010", e.to_string()))?;
         let pre = children(&doc, 0)
             .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
@@ -267,15 +387,27 @@ impl Compiler {
             default_mode: root.mode("#default")?,
             ..Default::default()
         };
-        let mut calls = vec![];
+        let mut globals = std::collections::HashSet::new();
         let mut declarations = std::collections::HashSet::new();
         let mut all_modes = vec![];
+        let mut pattern_vars = vec![];
         for pre in root.content() {
             let e = Element { doc: &doc, pre };
             if doc.name(pre).is_none_or(|n| n.uri != XSL) {
                 return Err(error("XTSE0010", "invalid top-level content"));
             }
             match e.name().local {
+                "variable" | "param" => {
+                    let mut b = e.binding(true, 0)?;
+                    if !globals.insert(b.name.clone()) {
+                        return Err(error("XTSE0630", b.name.local));
+                    }
+                    if e.flag("static")? {
+                        let supplied = parameters.remove(&b.name);
+                        b.freeze(&mut static_context, supplied)?;
+                    }
+                    exe.globals.push(b);
+                }
                 "mode" => {
                     e.check(&["name", "on-no-match", "on-multiple-match"])?;
                     e.empty()?;
@@ -305,7 +437,7 @@ impl Compiler {
                     {
                         return Err(error("XTSE0660", name));
                     }
-                    exe.bodies.push(e.body(&mut calls, 0)?);
+                    exe.bodies.push(e.body(0)?);
                     let Some(source) = e.attr("match") else {
                         if e.attr("name").is_none()
                             || e.attr("mode").is_some()
@@ -334,6 +466,7 @@ impl Compiler {
                             e.option("xpath-default-namespace").unwrap_or(""),
                             part,
                         )?;
+                        pattern_vars.extend(pattern.variables().cloned());
                         let p = priority.unwrap_or(p);
                         if modes == "#all" {
                             all_modes.push((pattern, p, id));
@@ -363,11 +496,12 @@ impl Compiler {
                 rules.add(pattern.clone(), p, id);
             }
         }
-        for name in calls {
-            if !exe.named.contains_key(&name) {
-                return Err(error("XTSE0650", name.local));
+        for name in pattern_vars {
+            if !globals.contains(&name) {
+                return Err(error("XPST0008", name.local));
             }
         }
+        exe.link_bindings()?;
         Ok(exe)
     }
 }

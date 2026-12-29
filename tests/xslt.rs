@@ -264,3 +264,195 @@ fn invalid_and_unsupported_stylesheet_versions_are_distinct() {
         "XTSE0010"
     );
 }
+
+#[test]
+fn lexical_variables_forward_references_and_template_boundaries() {
+    check(
+        r#"<x:variable name="a" select="$b+1"/><x:variable name="b" select="10"/>
+      <x:template match="/"><out a="{$a}">
+        <x:variable name="a" select="$a+1"/>
+        <inner><x:variable name="a" select="$a+1"/><x:value-of select="$a"/></inner>
+        <x:value-of select="$a"/><x:call-template name="use-global"/>
+      </out></x:template>
+      <x:template name="use-global"><x:value-of select="$a"/></x:template>"#,
+        "<doc/>",
+        r#"<out a="11"><inner>13</inner>1211</out>"#,
+    );
+}
+
+#[test]
+fn typed_parameters_tunnels_and_caller_focus() {
+    check(
+        r#"<x:param name="key" select="'keep'"/>
+      <x:template match="/"><out><x:apply-templates select="r/a">
+        <x:with-param name="p:n" select="count(r/a)"/>
+        <x:with-param name="style" tunnel="yes" select="'bold'"/>
+      </x:apply-templates></out></x:template>
+      <x:template match="a[@key=$key]">
+        <x:param name="p:n" as="xs:integer" required="yes"/>
+        <x:param name="desc" select="concat(position(), '/', $p:n)"/>
+        <x:call-template name="display"><x:with-param name="s" select="$desc"/></x:call-template>
+      </x:template>
+      <x:template name="display"><x:param name="s"/><x:param name="style" tunnel="yes"/>
+        <i style="{$style}"><x:value-of select="$s"/></i></x:template>"#,
+        "<r><a/><a key='keep'/></r>",
+        r#"<out><i style="bold">2/2</i></out>"#,
+    );
+}
+
+#[test]
+fn temporary_trees_and_typed_sequences() {
+    check(
+        r#"<x:variable name="tmp"><list><x:value-of select="r/@label"/></list></x:variable>
+        <x:template match="/">
+        <x:variable name="numbers" as="xs:integer+"><x:sequence select="1 to 3"/></x:variable>
+        <x:variable name="empty"/><x:variable name="none" as="item()*"/>
+        <out sum="{sum($numbers)}" empty="{$empty instance of xs:string and empty($none)}">
+          <x:sequence select="$tmp/list"/>
+        </out></x:template>"#,
+        "<r label='ok'/>",
+        r#"<out sum="6" empty="true"><list>ok</list></out>"#,
+    );
+}
+
+#[test]
+fn invocation_parameters_do_not_leak() {
+    use yax_db::{
+        query::{Atomic, Item},
+        xslt::Parameters,
+    };
+    let exe=Compiler::compile(&sheet(r#"<x:param name="p:v" as="xs:string" required="yes"/>
+      <x:template match="/"><x:param name="local" select="'default'"/><x:value-of select="($p:v,$local)"/></x:template>"#)).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    let node = Node::stored(&doc, 0).unwrap();
+    for value in ["one", "two"] {
+        let mut params = Parameters::default();
+        params.global.insert(
+            QName {
+                uri: "urn:input".into(),
+                local: "v".into(),
+            },
+            vec![Item::Atomic(Atomic::String(value.into()))],
+        );
+        params.template.insert(
+            QName {
+                uri: "".into(),
+                local: "local".into(),
+            },
+            vec![Item::Atomic(Atomic::String("test".into()))],
+        );
+        let out = exe
+            .transform_with_parameters(Some(node.clone()), Options::default(), params)
+            .unwrap();
+        assert_eq!(
+            Node::stored(&out, 0).unwrap().string_value(),
+            format!("{value} test")
+        );
+    }
+    assert_eq!(
+        exe.transform(node, Options::default()).unwrap_err().code,
+        "XTDE0050"
+    );
+}
+
+#[test]
+fn binding_errors_have_distinct_codes() {
+    for (body, code) in [
+        (r#"<x:param name="a"/><x:variable name="a"/>"#, "XTSE0630"),
+        (
+            r#"<x:template match="/"><x:param name="a"/><x:param name="a"/></x:template>"#,
+            "XTSE0580",
+        ),
+        (
+            r#"<x:template match="/"><x:variable name="a" select="1">bad</x:variable></x:template>"#,
+            "XTSE0620",
+        ),
+        (
+            r#"<x:template match="/"><x:value-of select="$a"/><x:variable name="a"/></x:template>"#,
+            "XPST0008",
+        ),
+        (
+            r#"<x:template name="t"><x:param name="a" required="yes"/></x:template><x:template match="/"><x:call-template name="t"/></x:template>"#,
+            "XTSE0690",
+        ),
+        (
+            r#"<x:template match="/"><x:apply-templates><x:with-param name="a"/><x:with-param name="a"/></x:apply-templates></x:template>"#,
+            "XTSE0670",
+        ),
+    ] {
+        assert_eq!(Compiler::compile(&sheet(body)).unwrap_err().code, code);
+    }
+    for (body, code) in [
+        (
+            r#"<x:variable name="a" select="$b"/><x:variable name="b" select="$a"/><x:template match="/"><x:value-of select="$a"/></x:template>"#,
+            "XTDE0640",
+        ),
+        (
+            r#"<x:template match="/"><x:param name="a" required="yes"/></x:template>"#,
+            "XTDE0700",
+        ),
+        (
+            r#"<x:template match="/"><x:variable name="a" as="xs:integer" select="'not a number'"/><x:value-of select="$a"/></x:template>"#,
+            "XTTE0570",
+        ),
+    ] {
+        let exe = Compiler::compile(&sheet(body)).unwrap();
+        let doc = Document::from_xml("<r/>").unwrap();
+        assert_eq!(
+            exe.transform(Node::stored(&doc, 0).unwrap(), Options::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn global_defaults_are_deferred_and_use_the_initial_context() {
+    check(
+        r#"<x:variable name="unused" select="$unused"/>
+    <x:variable name="total" select="count(r/i)"/>
+    <x:template match="i"><x:value-of select="$total"/></x:template>"#,
+        "<r><i/><i/></r>",
+        "22",
+    );
+}
+
+#[test]
+fn typed_content_preserves_items_and_identity() {
+    check(
+        r#"<x:template match="/">
+    <x:variable name="values" as="xs:double*"><x:sequence select="1 to 3"/><x:sequence select="(4,5)"/></x:variable>
+    <x:variable name="nodes" as="node()+"><x:sequence select="r"/><x:text/><a/></x:variable>
+    <out><x:value-of select="(sum($values),count($nodes),$nodes[1] is r,empty($nodes[3]/parent::node()))"/></out>
+    </x:template>"#,
+        "<r/>",
+        "<out>15 3 true true</out>",
+    );
+}
+
+#[test]
+fn static_parameters_are_frozen_in_declaration_order() {
+    use yax_db::query::Atomic;
+    let xml = sheet(
+        r#"<x:param name="seed" static="yes" required="yes"/>
+        <x:variable name="label" static="yes" select="upper-case($seed)"/>
+        <x:template match="/" expand-text="yes"><out>{$label}</out></x:template>"#,
+    );
+    let key = QName {
+        uri: String::new(),
+        local: "seed".into(),
+    };
+    let exe = Compiler::compile_with_static_parameters(
+        &xml,
+        [(key, vec![Atomic::String("ok".into())])].into(),
+    )
+    .unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    assert_eq!(run(&exe, &doc, Options::default()), "<out>OK</out>");
+    assert_eq!(Compiler::compile(&xml).unwrap_err().code, "XTDE0050");
+    let forward = sheet(
+        r#"<x:variable name="a" static="yes" select="$b"/><x:variable name="b" static="yes" select="1"/>"#,
+    );
+    assert_eq!(Compiler::compile(&forward).unwrap_err().code, "XPST0008");
+}

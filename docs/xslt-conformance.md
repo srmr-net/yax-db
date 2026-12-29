@@ -13,25 +13,33 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **970 passed (7.20%)**. Indexed and scan-only runs produced identical
+in scope, **1,491 passed (11.06%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 970 | 898 result assertions, 55 expected compile errors, 17 expected dynamic errors |
-| FAIL | 107 | 91 unexpected compiler errors, 1 unexpected dynamic error and 15 result mismatches |
-| UNSUPPORTED | 5,991 | Missing language features or unsupported catalog setup |
-| SKIP | 6,413 | Dependency or resource gates |
+| PASS | 1,491 | 1,300 result assertions, 99 expected compile errors, 92 expected dynamic errors |
+| FAIL | 273 | 230 unexpected compiler errors, 7 unexpected dynamic errors and 36 result mismatches |
+| UNSUPPORTED | 5,302 | Missing language features or unsupported catalog setup |
+| SKIP | 6,415 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`. It loads file or inline XML, resolves
 named environments and entry points, and passes the result document directly
 to assertions. Named templates can run without a context item. Initial
 selections currently require a singleton node. Unsupported features and
-fixture errors cannot satisfy expected-error assertions. Accepting 2.0 stylesheets under the 3.0 profile
-and validating version declarations added 928 passes over the initial baseline.
-The largest unsupported groups are catalog parameters (1,196 cases),
-`xsl:variable` (826) and `xsl:output` (562).
+fixture errors cannot satisfy expected-error assertions.
+
+The runner evaluates catalog parameter expressions in their namespace context.
+It supplies atomic static values before compilation, then binds stylesheet,
+initial template and tunnel parameters separately. The XSLT catalog defaults
+`assert-string-value` to whitespace normalization. Explicit
+`normalize-space="false"` preserves whitespace.
+
+[Variable and parameter support](xslt-design.md#variables-and-parameters)
+and the assertion correction added 521 passes and exposed 166 failures in
+previously unsupported cases. The largest remaining unsupported groups
+are `xsl:output` (1,576 cases), `xsl:for-each` (561) and catalog packages (325).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

@@ -170,7 +170,13 @@ impl Pattern {
         }
     }
 
-    pub fn matches(&self, node: &Node<'_>, scan: bool) -> Result<bool> {
+    pub fn variables(&self) -> impl Iterator<Item = &QName> {
+        self.steps
+            .iter()
+            .filter_map(|s| s.filter.as_ref())
+            .flat_map(Query::external_names)
+    }
+    pub fn matches<'a>(&self, node: &Node<'a>, globals: &execute::Globals<'_, 'a>) -> Result<bool> {
         if self.steps.is_empty() {
             return Ok(node.kind() == NodeKind::Document);
         }
@@ -187,7 +193,8 @@ impl Pattern {
             };
             if let Some(q) = &step.filter {
                 let Some(p) = parent(&n) else { continue };
-                if !evaluate(q, &focus(&n.at(p), 1, 1, scan))?
+                if !globals
+                    .evaluate(q, focus(&n.at(p), 1, 1, globals.scan), None)?
                     .iter()
                     .any(|v| matches!(v,Item::Node(x) if x==&n))
                 {

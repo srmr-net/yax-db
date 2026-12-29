@@ -3,7 +3,7 @@ use super::*;
 use yax_db::{
     Document,
     query::{DynamicContext, Item, Node, QName, StaticContext},
-    xslt::{Compiler, Options as RunOptions},
+    xslt::{Compiler, Options as RunOptions, Parameters},
 };
 
 const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
@@ -57,6 +57,36 @@ fn select<'a>(
     }
 }
 
+fn parameter<'a>(
+    set: &execute::Set<'_>,
+    case: &Element,
+    test: &Element,
+    parent: &Element,
+    param: &Element,
+    node: Option<&Node<'a>>,
+) -> Check<(QName, Vec<Item<'a>>)> {
+    let sc = context(&[set.set, case, test, parent, param]);
+    let name = sc
+        .variable_name(param.get("name"))
+        .map_err(|_| skip("invalid parameter QName"))?;
+    let expr = param
+        .attr("select")
+        .ok_or_else(|| unsupported("catalog parameter source"))?;
+    let mut ctx = DynamicContext::default();
+    ctx.use_indexes(!set.scan);
+    if let Some(n) = node {
+        ctx.set_focus(Item::Node(n.clone()), 1, 1).map_err(fail)?;
+    }
+    let value = sc
+        .compile(Language::XPath, expr)
+        .and_then(|q| q.evaluate(&ctx))
+        .map_err(|e| skip(format!("parameter expression: {e}")))?;
+    Ok((name, value))
+}
+fn is_static(param: &Element) -> bool {
+    matches!(param.get("static"), "yes" | "true" | "1")
+}
+
 pub(super) fn run(
     set: &execute::Set<'_>,
     case: &Element,
@@ -76,7 +106,10 @@ pub(super) fn run(
         match e.name.as_str() {
             "stylesheet" if e.get("role") != "secondary" && sheet.is_none() => sheet = Some(e),
             "source" if e.get("role") == "." && input.is_none() => input = Some(e),
-            "initial-mode" | "initial-template" if entry.is_none() && e.children.is_empty() => {
+            "param" => (),
+            "initial-mode" | "initial-template"
+                if entry.is_none() && e.children.iter().all(|c| c.name == "param") =>
+            {
                 entry = Some(e)
             }
             _ => return Err(unsupported(format!("catalog {}", e.name))),
@@ -98,7 +131,21 @@ pub(super) fn run(
         }
         results::check_result(set, case, result, &json!({"error":e.code}), None)
     };
-    let executable = match Compiler::compile(&code) {
+    let mut statics = std::collections::HashMap::new();
+    for parent in env.into_iter().chain([test]) {
+        for param in parent.named("param").filter(|p| is_static(p)) {
+            let (name, value) = parameter(set, case, test, parent, param, None)?;
+            let atoms = value
+                .into_iter()
+                .map(|v| match v {
+                    Item::Atomic(a) => Ok(a),
+                    _ => Err(unsupported("non-atomic static parameter")),
+                })
+                .collect::<Check<Vec<_>>>()?;
+            statics.insert(name, atoms);
+        }
+    }
+    let executable = match Compiler::compile_with_static_parameters(&code, statics) {
         Ok(exe) => exe,
         Err(e) => return check_error(e, detail, "compile"),
     };
@@ -122,6 +169,25 @@ pub(super) fn run(
     {
         let sc = context(&[set.set, case, env.unwrap_or(test), e]);
         node = Some(select(&sc, expr, node, set.scan)?);
+    }
+    let mut params = Parameters::default();
+    for parent in env.into_iter().chain([test]).chain(entry) {
+        for param in parent.named("param") {
+            if is_static(param) {
+                continue;
+            }
+            let (name, value) = parameter(set, case, test, parent, param, node.as_ref())?;
+            let target = if matches!(parent.name.as_str(), "initial-mode" | "initial-template") {
+                if matches!(param.get("tunnel"), "yes" | "true" | "1") {
+                    &mut params.tunnel
+                } else {
+                    &mut params.template
+                }
+            } else {
+                &mut params.global
+            };
+            target.insert(name, value);
+        }
     }
     let mut options = RunOptions {
         scan: set.scan,
@@ -150,13 +216,14 @@ pub(super) fn run(
                 _ => options.initial_mode = Some(name()?),
             }
             if let Some(expr) = e.attr("select") {
+                params.global_context = node.clone();
                 node = Some(select(&sc, expr, node, set.scan)?);
             }
         }
     } else if executable.has_template(&initial) {
         options.initial_template = Some(initial);
     }
-    let doc = match executable.transform_optional(node, options) {
+    let doc = match executable.transform_with_parameters(node, options, params) {
         Ok(doc) => doc,
         Err(e) => return check_error(e, detail, "transform"),
     };

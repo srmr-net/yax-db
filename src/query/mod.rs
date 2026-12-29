@@ -154,3 +154,43 @@ impl Document {
         Query::xpath(source)?.evaluate(&DynamicContext::document(self))
     }
 }
+
+// Compiled host-language bindings share XPath's sequence types and function conversion.
+#[derive(Debug)]
+pub(crate) struct BindingType(types::SequenceType, Arc<Bindings>);
+impl BindingType {
+    pub(crate) fn compile(sc: &StaticContext, source: &str) -> Result<Self, Error> {
+        Ok(Self(
+            parser::parse_type(source, sc)?,
+            Arc::new(Bindings {
+                prefixes: sc.namespaces.clone(),
+                schemas: sc.schemas.clone(),
+            }),
+        ))
+    }
+    pub(crate) fn allows_empty(&self) -> bool {
+        self.0.matches(&[])
+    }
+    pub(crate) fn convert<'a>(&self, values: Sequence<'a>) -> Result<Sequence<'a>, ErrorCode> {
+        types::convert(values, Some(&self.0), &self.1)
+    }
+}
+impl Query {
+    pub(crate) fn external_names(&self) -> impl Iterator<Item = &QName> {
+        self.externals.iter().map(|(name, _)| name)
+    }
+}
+impl Node<'_> {
+    pub(crate) fn copy_into(
+        &self,
+        builder: &mut crate::DocumentBuilder,
+    ) -> Result<(), crate::BuildError> {
+        construct::copy_with_defaults(
+            builder,
+            (self.document(), self.pre()),
+            CopyNamespaces::default(),
+            None,
+            None,
+        )
+    }
+}

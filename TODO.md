@@ -161,7 +161,9 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Compile XSLT 2.0 and 3.0 stylesheets under the 3.0 processor with core patterns, template priorities, modes, `xsl:apply-templates` and `xsl:value-of`.
 - [ ] Extend patterns, add module imports and import precedence, and complete namespace copying.
 - [ ] Run compiled stylesheets directly against stored and memory-mapped documents through `fn:transform()`. Compare indexed and scan-only results.
-- [ ] Add variables, parameters, grouping, sorting, keys and secondary result documents.
+- [x] Add [variables and parameters](docs/xslt-design.md#variables-and-parameters), including template arguments, tunnel parameters and atomic static values.
+- [ ] Extend static bindings to non-atomic values, `use-when` and shadow attributes.
+- [ ] Add grouping, sorting, keys and secondary result documents.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`. Add streaming and measure peak memory on large inputs.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 

@@ -1,0 +1,186 @@
+use super::*;
+use std::collections::HashSet;
+
+#[derive(Debug)]
+pub(super) struct Binding {
+    pub name: QName,
+    pub param: bool,
+    pub tunnel: bool,
+    pub required: bool,
+    pub ty: Option<BindingType>,
+    pub init: Initializer,
+}
+#[derive(Debug)]
+pub(super) enum Initializer {
+    Constant(Vec<Atomic>),
+    Empty,
+    Select(Query),
+    Body(Vec<Instruction>),
+}
+impl Binding {
+    // Static declarations see preceding static bindings only. Store owned
+    // atomic values so no catalog document can be retained by the executable.
+    pub fn freeze(
+        &mut self,
+        ctx: &mut DynamicContext<'_>,
+        supplied: Option<Vec<Atomic>>,
+    ) -> Result<()> {
+        let value = if let Some(atoms) = supplied.filter(|_| self.param) {
+            self.convert(atoms.into_iter().map(Item::Atomic).collect(), "XTTE0590")?
+        } else {
+            if self.param && self.mandatory() {
+                return Err(error("XTDE0050", &self.name.local));
+            }
+            let values = match &self.init {
+                Initializer::Select(q) => evaluate(q, ctx)?,
+                Initializer::Empty if self.ty.is_some() => vec![],
+                Initializer::Empty => vec![Item::Atomic(Atomic::String(String::new()))],
+                _ => return Err(error("XTSE0010", "invalid static initializer")),
+            };
+            self.convert(values, if self.param { "XTTE0600" } else { "XTTE0570" })?
+        };
+        let atoms = value
+            .iter()
+            .map(|item| match item {
+                Item::Atomic(a) => Ok(a.clone()),
+                _ => Err(unsupported("non-atomic static binding")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ctx.bind(self.name.clone(), value);
+        self.init = Initializer::Constant(atoms);
+        self.param = false;
+        Ok(())
+    }
+
+    pub fn mandatory(&self) -> bool {
+        self.required
+            || (matches!(self.init, Initializer::Empty)
+                && self.ty.as_ref().is_some_and(|ty| !ty.allows_empty()))
+    }
+    pub fn convert<'a>(&self, values: Sequence<'a>, code: &'static str) -> Result<Sequence<'a>> {
+        match &self.ty {
+            None => Ok(values),
+            Some(ty) => ty
+                .convert(values)
+                .map_err(|_| error(code, format!("type mismatch for ${}", self.name.local))),
+        }
+    }
+}
+
+// Traverse compiled expressions rather than searching XPath source for dollar signs.
+// Template calls start fresh local scopes. Literal constructors only extend a scope.
+#[derive(Default)]
+struct Scope {
+    locals: HashSet<QName>,
+    free: HashSet<QName>,
+}
+impl Scope {
+    fn query(&mut self, q: &Query) {
+        self.free.extend(
+            q.external_names()
+                .filter(|n| !self.locals.contains(*n))
+                .cloned(),
+        );
+    }
+    fn segments(&mut self, parts: &[Segment]) {
+        for part in parts {
+            if let Segment::Expression(q) = part {
+                self.query(q)
+            }
+        }
+    }
+    fn binding(&mut self, b: &Binding, exe: &Executable) -> Result<()> {
+        match &b.init {
+            Initializer::Select(q) => self.query(q),
+            Initializer::Body(body) => self.body(body, exe)?,
+            Initializer::Empty | Initializer::Constant(_) => (),
+        }
+        Ok(())
+    }
+    fn body(&mut self, body: &[Instruction], exe: &Executable) -> Result<()> {
+        let saved = self.locals.clone();
+        for ins in body {
+            match ins {
+                Instruction::Text(parts) => self.segments(parts),
+                Instruction::Sequence(q) => self.query(q),
+                Instruction::Value(q, sep) => {
+                    self.query(q);
+                    self.segments(sep);
+                }
+                Instruction::Bind(b) => {
+                    self.binding(b, exe)?;
+                    self.locals.insert(b.name.clone());
+                }
+                Instruction::Literal(_, attrs, body) => {
+                    for (_, v) in attrs {
+                        self.segments(v);
+                    }
+                    self.body(body, exe)?;
+                }
+                Instruction::Apply(select, _, args) => {
+                    if let Some(q) = select {
+                        self.query(q);
+                    }
+                    for b in args {
+                        self.binding(b, exe)?;
+                    }
+                }
+                Instruction::Call(name, args) => {
+                    let id = exe
+                        .named
+                        .get(name)
+                        .ok_or_else(|| error("XTSE0650", &name.local))?;
+                    let params = exe.bodies[*id]
+                        .iter()
+                        .filter_map(|ins| match ins {
+                            Instruction::Bind(b) if b.param && !b.tunnel => Some(b),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    for b in args {
+                        self.binding(b, exe)?;
+                        if !b.tunnel && !params.iter().any(|p| p.name == b.name) {
+                            return Err(error("XTSE0680", &b.name.local));
+                        }
+                    }
+                    for p in params {
+                        if p.required && !args.iter().any(|a| !a.tunnel && a.name == p.name) {
+                            return Err(error("XTSE0690", &p.name.local));
+                        }
+                    }
+                }
+            }
+        }
+        self.locals = saved;
+        Ok(())
+    }
+}
+impl Executable {
+    pub(super) fn link_bindings(&self) -> Result<()> {
+        let globals: HashSet<_> = self.globals.iter().map(|b| b.name.clone()).collect();
+        let check = |scope: Scope| {
+            if let Some(n) = scope
+                .free
+                .iter()
+                .filter(|n| !globals.contains(*n))
+                .min_by_key(|n| (&n.uri, &n.local))
+            {
+                return Err(error(
+                    "XPST0008",
+                    format!("undeclared variable ${}", n.local),
+                ));
+            }
+            Ok(())
+        };
+        for body in &self.bodies {
+            let mut scope = Scope::default();
+            scope.body(body, self)?;
+            check(scope)?;
+        }
+        self.globals.iter().try_for_each(|b| {
+            let mut scope = Scope::default();
+            scope.binding(b, self)?;
+            check(scope)
+        })
+    }
+}

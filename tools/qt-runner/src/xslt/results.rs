@@ -93,6 +93,11 @@ fn compare(
     } else {
         return Err(skip("processor supplied no XDM value"));
     };
+    // The XSLT catalog defaults normalize-space to true, unlike FOTS.
+    if kind == "assert-string-value" && a.attr("normalize-space").is_none() {
+        return Ok(assertions::normalize(&assertions::string_value(&items))
+            == assertions::normalize(&a.text));
+    }
     if let [item] = items.as_slice() {
         ctx.set_focus(item.clone(), 1, 1).map_err(fail)?;
     }

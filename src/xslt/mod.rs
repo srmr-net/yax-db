@@ -1,6 +1,10 @@
 //! Compile a core XSLT 3.0 stylesheet once and dispatch against borrowed XDM nodes.
+mod bindings;
+use crate::query::{Atomic, BindingType, Sequence};
+use bindings::{Binding, Initializer};
 mod compiler;
 mod execute;
+mod output;
 mod patterns;
 mod templates;
 
@@ -40,6 +44,7 @@ pub struct Executable {
     named: HashMap<QName, usize>,
     bodies: Vec<Vec<Instruction>>,
     default_mode: Mode,
+    globals: Vec<Binding>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -52,13 +57,28 @@ pub struct Options {
     pub initial_template: Option<QName>,
 }
 
+/// Expanded names and XDM values supplied for one transformation.
+#[derive(Default, Clone, Debug)]
+pub struct Parameters<'a> {
+    /// Set when the initial match selection differs from the global context item.
+    pub global_context: Option<Node<'a>>,
+    /// Stylesheet parameters, visible to global initializers.
+    pub global: HashMap<QName, Sequence<'a>>,
+    /// Ordinary parameters for the initial template invocation.
+    pub template: HashMap<QName, Sequence<'a>>,
+    /// Tunnel parameters inherited by subsequent invocations.
+    pub tunnel: HashMap<QName, Sequence<'a>>,
+}
+
 type Mode = Option<QName>;
 #[derive(Debug)]
 enum Instruction {
-    Text(String),
+    Text(Vec<Segment>),
     Value(Query, Vec<Segment>),
-    Apply(Option<Query>, Option<Mode>), // None retains the current mode
-    Call(QName),
+    Bind(Box<Binding>),
+    Sequence(Query),
+    Apply(Option<Query>, Option<Mode>, Vec<Binding>), // None retains the current mode
+    Call(QName, Vec<Binding>),
     Literal(Tag, Vec<(Tag, Vec<Segment>)>, Vec<Instruction>),
 }
 #[derive(Debug)]
