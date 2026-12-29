@@ -194,3 +194,72 @@ fn xslt30_catalog_inventory() {
         "initial-template"
     );
 }
+
+#[test]
+fn xslt30_native_snapshot() {
+    let inventory = read(&repo().join("tests/baselines/xslt-30.json"));
+    let native = read(&repo().join("tests/baselines/xslt-30-native.json"));
+    let config = &native["config"];
+    for key in ["suite", "profile", "catalog_order_sha256", "revision"] {
+        assert_eq!(config[key], inventory["config"][key]);
+    }
+    assert_eq!(config["backend"], "native");
+    assert_eq!(config["inventory"], false);
+    assert_eq!(config["scan"], false);
+    let mut counts = BTreeMap::new();
+    let rows = native["sets"].as_object().unwrap();
+    assert_eq!(rows.len(), inventory["sets"].as_object().unwrap().len());
+    for (set, row) in rows {
+        let statuses = row.as_str().unwrap();
+        assert_eq!(
+            statuses.len(),
+            inventory["sets"][set].as_str().unwrap().len()
+        );
+        for code in statuses.chars() {
+            let status = match code {
+                'N' => "NA",
+                'S' => "SKIP",
+                'U' => "UNSUPPORTED",
+                'P' => "PASS",
+                'F' => "FAIL",
+                _ => panic!("invalid native status {code}"),
+            };
+            *counts.entry(status).or_insert(0usize) += 1;
+        }
+    }
+    assert!(counts["PASS"] > 0);
+    assert_eq!(serde_json::to_value(counts).unwrap(), native["counts"]);
+}
+
+#[test]
+#[ignore = "requires the pinned XSLT 3.0 submodule"]
+fn xslt30_native_execution() {
+    let dir = repo().join("target/qt-regression");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("xslt30-native.json");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_qt-runner"))
+            .current_dir(repo())
+            .args([
+                "--suite",
+                "xslt30",
+                "--xslt-native",
+                "--compare-baseline",
+                "tests/baselines/xslt-30-native.json",
+                "--report"
+            ])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let report = read(&path);
+    for (key, phase) in [
+        ("mode/mode-1405", "assert"),
+        ("error/error-0044a", "transform"),
+        ("error/error-0545a", "compile"),
+    ] {
+        assert_eq!(report["cases"][key]["status"], "PASS");
+        assert_eq!(report["xslt"][key]["phase"], phase);
+    }
+}

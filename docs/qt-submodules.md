@@ -9,7 +9,7 @@
 Git stores each URL in `.gitmodules`. The parent repository records the
 exact suite commit in a separate entry at the checkout path. Both are
 required to reproduce a checkout. Each suite has a top-level `catalog.xml`.
-The [XSLT runner](xslt-conformance.md) tracks its own inventory baseline.
+The [XSLT runner](xslt-conformance.md) tracks separate inventory and native execution baselines.
 
 Run these commands from the YAX-DB repository root unless cloning a new
 checkout. Ordinary `cargo test` runs do not require any of the suites.

@@ -56,7 +56,7 @@ deep-skip and fail. Dispatch uses decimal priorities and declaration order.
 
 The remaining sections describe the target architecture. Imports, variables,
 parameters, full pattern grammar, namespace copying, raw sequence results,
-`fn:transform()` integration and native catalog execution remain pending.
+and `fn:transform()` integration remain pending.
 The current executor selects nodes only and limits template depth to 4,096.
 Stylesheet sequence constructors are limited to 128 levels of nesting.
 
@@ -187,8 +187,8 @@ cross-run stylesheet cache.
 ## Delivery and acceptance
 
 1. **Runner.** The [XSLT catalog adapter](xslt-conformance.md) tracks the
-   pinned suite inventory. Connect the native compiler and record a separate
-   execution baseline with processor capabilities and per-case outcomes.
+   pinned suite inventory and a separate native execution baseline with
+   processor capabilities and per-case outcomes.
 2. **First transformation.** Run the example above through Rust and
    `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
    namespace aliases in source prefixes, empty selections, `position()`

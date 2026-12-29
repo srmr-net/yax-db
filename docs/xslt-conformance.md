@@ -1,5 +1,52 @@
 # XSLT 3.0 conformance runner
 
+## Run the native compiler
+
+Initialize the suite with `git submodule update --init tests/suites/xslt30`.
+Run the [native execution baseline](../tests/baselines/xslt-30-native.json)
+from the repository root.
+
+```sh
+cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
+  --compare-baseline tests/baselines/xslt-30-native.json \
+  --report target/xslt-native.json
+```
+
+The first baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
+in scope, **42 passed (0.31%)**. Indexed and scan-only runs produced identical
+case outcomes and diagnostics.
+
+| Status | Cases | Interpretation |
+| --- | ---: | --- |
+| PASS | 42 | 27 result assertions, 10 expected compile errors, 5 expected dynamic errors |
+| FAIL | 33 | 31 unexpected compiler errors and 2 result mismatches |
+| UNSUPPORTED | 6,997 | Missing language features or unsupported catalog setup |
+| SKIP | 6,409 | Dependency or resource gates |
+| NA | 1,120 | Outside the XSLT 3.0 profile |
+
+The native profile declares `XPath_3.1`. It loads file or inline XML, resolves
+named environments and entry points, and passes the result document directly
+to assertions. Named templates can run without a context item. Initial
+selections currently require a singleton node. Unsupported features and
+fixture errors cannot satisfy expected-error assertions. The largest blockers
+are the explicit 3.0 stylesheet version requirement (3,819 cases) and catalog
+parameters (1,196 cases).
+
+Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
+single case or check scan-only execution with these commands.
+
+```sh
+cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native --set mode --case mode-1405
+cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native --scan --report target/xslt-scan.json
+```
+
+An unbaselined run exits unsuccessfully on case failures. CI compares the
+indexed profile and rejects lost passes or new crashes. To refresh the
+snapshot, replace `--compare-baseline` and its path with
+`--write-baseline target/xslt-native-candidate.json`. Review per-case changes
+before replacing the tracked file. Scan, inventory and external configurations
+cannot be compared against the native indexed snapshot.
+
 ## Check the pinned catalog
 
 Run from the repository root.
@@ -13,13 +60,13 @@ cargo run --locked -p qt-runner -- --suite xslt30 \
 
 The default run inventories the suite without executing stylesheets. At
 `fddf1cf92008` it covers 14,601 cases across 234 sets, including the empty
-`aspiring` set. There is no native XSLT pass rate yet.
+`aspiring` set. Use `--xslt-native` for execution.
 
 | Status | Cases | Meaning |
 | --- | ---: | --- |
 | NA | 1,120 | Specification dependency excludes XSLT 3.0 |
 | SKIP | 6,475 | Unmet feature, unmodelled dependency or unavailable fixture |
-| UNSUPPORTED | 7,006 | Eligible cases awaiting native runner integration |
+| UNSUPPORTED | 7,006 | Eligible cases with no processor selected |
 
 Use `--set copy-of --case copy-of-001` without baseline comparison to inspect
 one case. The report keys `cases` and `xslt` share the same set/case IDs.

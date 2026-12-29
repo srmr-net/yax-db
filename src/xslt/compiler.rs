@@ -211,6 +211,16 @@ impl Compiler {
             .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
             .ok_or_else(|| error("XTSE0150", "missing stylesheet"))?;
         let root = Element { doc: &doc, pre };
+        if root.name().uri == XSL && root.name().local == "package" {
+            return Err(unsupported("xsl:package"));
+        }
+        if root.name().uri != XSL
+            && root
+                .attrs()
+                .any(|(n, _)| n.uri == XSL && n.local == "version")
+        {
+            return Err(unsupported("simplified stylesheet"));
+        }
         if root.name().uri != XSL || !matches!(root.name().local, "stylesheet" | "transform") {
             return Err(error(
                 "XTSE0150",

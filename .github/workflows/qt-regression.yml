@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Install ICU development files
         run: sudo apt-get update && sudo apt-get install -y libicu-dev
-      - name: Check QT3 and QT4 regressions and the XSLT 3.0 inventory
+      - name: Check QT3, QT4 and native XSLT 3.0 regressions and catalog inventory
         run: |
           ulimit -s 65536
           cargo test --release --locked -p qt-runner --test baseline -- --include-ignored --test-threads=4

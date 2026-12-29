@@ -73,3 +73,95 @@ fn inherited_features_and_spec_exclusions() {
     opt.features.insert("b".into());
     assert_eq!(eligible(&set, &case, &opt).unwrap_err().0, "SKIP");
 }
+
+fn transform(style: &str, source: &str, entry: &str, expected: &str) -> Check<()> {
+    let tree=catalog::parse(&format!(r#"<test-set name="fixture" xmlns:m="urn:mode">
+      <environment name="env">{source}</environment>
+      <test-case name="native"><environment ref="env"/>
+        <test><stylesheet><content><![CDATA[<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:t="urn:mode">{style}</xsl:stylesheet>]]></content></stylesheet>
+        {entry}</test><result>{expected}</result>
+      </test-case></test-set>"#)).unwrap();
+    let set = execute::Set {
+        catalog: &tree,
+        set: &tree,
+        root: Path::new("."),
+        dir: Path::new("."),
+        filename: "test.xml",
+        lang: Language::XPath,
+        scan: true,
+        updates: false,
+    };
+    run(
+        &set,
+        tree.child("test-case").unwrap(),
+        &Options {
+            native: true,
+            ..Default::default()
+        },
+        &mut BTreeMap::new(),
+    )
+}
+
+#[test]
+fn native_mode_selection_and_document_fragments() {
+    transform(r#"<xsl:template match="a" mode="t:items"><b/><c/></xsl:template>"#,
+        r#"<source role="."><content><![CDATA[<r><a/></r>]]></content></source>"#,
+        r#"<initial-mode name="m:items" select="/r/a"/>"#,
+        r#"<all-of><assert>count($result/*) = 2</assert><assert-serialization>&lt;b/&gt;&lt;c/&gt;</assert-serialization></all-of>"#).unwrap();
+}
+#[test]
+fn native_absent_focus_and_named_entry() {
+    transform(
+        r#"<xsl:template name="xsl:initial-template">hello</xsl:template>"#,
+        "",
+        "",
+        "<assert>string(.) = 'hello'</assert>",
+    )
+    .unwrap();
+    transform(
+        r#"<xsl:template name="t:read"><xsl:value-of select="."/></xsl:template>"#,
+        "",
+        r#"<initial-template name="m:read"/>"#,
+        r#"<error code="XPDY0002"/>"#,
+    )
+    .unwrap();
+}
+#[test]
+fn native_only_expected_processor_errors_pass() {
+    let expected = r#"<error code="*"/>"#;
+    transform(
+        r#"<xsl:template match="a/"/>"#,
+        "",
+        "",
+        r#"<error code="XTSE0340"/>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        transform("<xsl:variable/>", "", "", expected)
+            .unwrap_err()
+            .0,
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        transform(
+            "",
+            r#"<source role="."><content>bad XML</content></source>"#,
+            "",
+            expected
+        )
+        .unwrap_err()
+        .0,
+        "SKIP"
+    );
+    assert_eq!(
+        transform(
+            "",
+            "",
+            r#"<initial-template name="missing"/>"#,
+            r#"<error code="XTDE0045"/>"#
+        )
+        .unwrap_err()
+        .0,
+        "FAIL"
+    );
+}

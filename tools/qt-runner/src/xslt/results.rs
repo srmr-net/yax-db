@@ -5,7 +5,13 @@ use yax_db::{
     query::{Atomic, DynamicContext, Item, QName, StaticContext},
 };
 
-fn compare(set: &execute::Set<'_>, case: &Element, a: &Element, value: &Value) -> Check<bool> {
+fn compare(
+    set: &execute::Set<'_>,
+    case: &Element,
+    a: &Element,
+    value: &Value,
+    native: Option<&Document>,
+) -> Check<bool> {
     let kind = a.name.as_str();
     match kind {
         "result" | "all-of" | "any-of" => {
@@ -15,7 +21,7 @@ fn compare(set: &execute::Set<'_>, case: &Element, a: &Element, value: &Value) -
             let any = kind == "any-of";
             let mut unknown = None;
             for child in &a.children {
-                match compare(set, case, child, value) {
+                match compare(set, case, child, value, native) {
                     Ok(b) if b == any => return Ok(any),
                     Err(("SKIP", why)) => unknown = Some(skip(why)),
                     Err(e) => return Err(e),
@@ -24,7 +30,9 @@ fn compare(set: &execute::Set<'_>, case: &Element, a: &Element, value: &Value) -
             }
             return unknown.map_or(Ok(!any), Err);
         }
-        "not" if a.children.len() == 1 => return Ok(!compare(set, case, &a.children[0], value)?),
+        "not" if a.children.len() == 1 => {
+            return Ok(!compare(set, case, &a.children[0], value, native)?);
+        }
         "assert-result-document" => {
             let Some(doc) = value.get("documents").and_then(|v| v.get(a.get("uri"))) else {
                 return Ok(false);
@@ -73,7 +81,9 @@ fn compare(set: &execute::Set<'_>, case: &Element, a: &Element, value: &Value) -
     let doc;
     let mut ctx = DynamicContext::default();
     ctx.use_indexes(!set.scan);
-    let items = if let Some(xml) = value["xml"].as_str() {
+    let items = if let Some(tree) = native {
+        vec![Item::Node(yax_db::query::Node::stored(tree, 0).unwrap())]
+    } else if let Some(xml) = value["xml"].as_str() {
         doc = Document::from_xml(xml).map_err(|e| fail(format!("invalid result XML: {e}")))?;
         vec![Item::Node(yax_db::query::Node::stored(&doc, 0).unwrap())]
     } else if let Some(text) = value["string"].as_str() {
@@ -114,7 +124,7 @@ fn nested(set: &execute::Set<'_>, case: &Element, a: &Element, value: &Value) ->
     if a.children.len() != 1 {
         return Err(skip(format!("complex {}", a.name)));
     }
-    compare(set, case, &a.children[0], value)
+    compare(set, case, &a.children[0], value, None)
 }
 
 pub(super) fn verify(
@@ -127,7 +137,17 @@ pub(super) fn verify(
         return Err(("UNSUPPORTED", reason.to_owned()));
     }
     validate(response)?;
-    if compare(set, case, result, response)? {
+    check_result(set, case, result, response, None)
+}
+
+pub(super) fn check_result(
+    set: &execute::Set<'_>,
+    case: &Element,
+    result: &Element,
+    response: &Value,
+    native: Option<&Document>,
+) -> Check<()> {
+    if compare(set, case, result, response, native)? {
         Ok(())
     } else if let Some(code) = response["error"].as_str() {
         Err(fail(format!("unexpected transformation error {code}")))

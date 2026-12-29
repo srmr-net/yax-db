@@ -46,6 +46,8 @@ pub struct Executable {
 pub struct Options {
     /// Disable XPath index lookups for this run.
     pub scan: bool,
+    /// Explicitly use #unnamed even when the module declares a default mode.
+    pub unnamed_mode: bool,
     pub initial_mode: Option<QName>,
     pub initial_template: Option<QName>,
 }

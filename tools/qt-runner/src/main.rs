@@ -20,7 +20,7 @@ type Check<T> = std::result::Result<T, (&'static str, String)>;
 
 const HELP: &str =
     "qt-runner [--suite qt3|qt4|xslt30] [--language xpath31|xquery31|xquf30|xslt30] [--scan]
-          [--xslt-processor PROGRAM] [--xslt-feature NAME]...
+          [--xslt-native | --xslt-processor PROGRAM] [--xslt-feature NAME]...
           [--set NAME] [--case NAME] [--report FILE]
           [--write-baseline FILE | --compare-baseline FILE]";
 #[derive(Default)]
@@ -28,6 +28,7 @@ struct Options {
     suite: String,
     profile: String,
     scan: bool,
+    native: bool,
     processor: Option<String>,
     features: std::collections::BTreeSet<String>,
     set: Option<String>,
@@ -49,6 +50,7 @@ impl Options {
             match key.as_str() {
                 "--suite" => opt.suite = value()?,
                 "--language" => opt.profile = value()?,
+                "--xslt-native" => opt.native = true,
                 "--xslt-processor" => opt.processor = Some(value()?),
                 "--xslt-feature" => {
                     opt.features.insert(value()?);
@@ -76,12 +78,16 @@ impl Options {
         }
         if !matches!(opt.suite.as_str(), "qt3" | "qt4" | "xslt30")
             || (opt.suite == "xslt30") != (opt.profile == "xslt30")
+            || (opt.native && (opt.suite != "xslt30" || opt.processor.is_some()))
             || (opt.processor.is_some() && opt.suite != "xslt30")
             || (!opt.features.is_empty() && opt.processor.is_none())
             || (opt.write.is_some() && opt.compare.is_some())
             || (opt.report.is_some() && (opt.report == opt.compare || opt.report == opt.write))
         {
             return Err(HELP.into());
+        }
+        if opt.native {
+            opt.features.insert("XPath_3.1".into());
         }
         if let Some(program) = &mut opt.processor {
             let path = Path::new(program).canonicalize()?;
@@ -110,7 +116,7 @@ fn save(path: &str, doc: &Value) -> Result<()> {
 fn main() -> Result<()> {
     let opt = Options::parse()?;
     let xslt = opt.suite == "xslt30";
-    let inventory = xslt && opt.processor.is_none();
+    let inventory = xslt && !opt.native && opt.processor.is_none();
     let lang = match opt.profile.as_str() {
         "xslt30" => Language::XPath,
         "xpath31" => Language::XPath,
@@ -282,7 +288,11 @@ fn main() -> Result<()> {
     let mut meta = json!({"suite":opt.suite,"revision":revision,"profile":opt.profile,"scan":opt.scan,
         "catalog_order_sha256":format!("{:x}",hash.finalize()),"format":1});
     if xslt {
-        meta["backend"] = json!(opt.processor.as_deref().unwrap_or("inventory"));
+        meta["backend"] = json!(opt.processor.as_deref().unwrap_or(if opt.native {
+            "native"
+        } else {
+            "inventory"
+        }));
         meta["features"] = json!(opt.features);
         meta["inventory"] = json!(inventory);
     }
@@ -328,14 +338,14 @@ fn main() -> Result<()> {
         )
         .into());
     }
-    if let Some(path) = opt.write {
+    if let Some(ref path) = opt.write {
         if (passed == 0 && !inventory)
             || totals.contains_key("CRASH")
             || (inventory && failures > 0)
         {
             return Err("refusing empty or crashed baseline".into());
         }
-        save(&path, &doc)?;
+        save(path, &doc)?;
     }
     if let Some(path) = opt.compare {
         let old: Value = serde_json::from_slice(&fs::read(path)?)?;
@@ -369,7 +379,10 @@ fn main() -> Result<()> {
         if changes.0 > 0 {
             return Err("baseline regressions".into());
         }
-    } else if (failures > 0 && (xslt || opt.case.is_some() || opt.set.is_some()))
+    } else if (failures > 0
+        && ((xslt && (!opt.native || opt.write.is_none()))
+            || opt.case.is_some()
+            || opt.set.is_some()))
         || (!inventory && opt.case.is_some() && passed + known_count != ids.len())
         || totals.contains_key("CRASH")
     {

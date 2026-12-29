@@ -3,6 +3,7 @@ use super::*;
 use std::io::Write;
 use std::process::Stdio;
 
+mod native;
 mod results;
 #[cfg(test)]
 mod tests;
@@ -157,10 +158,13 @@ pub fn run(
             fixture(set.root, set.dir, file)?;
         }
     }
+    if opt.native {
+        return native::run(set, case, env, test, result, details.get_mut(&key));
+    }
     let Some(program) = opt.processor.as_deref() else {
         return Err((
             "UNSUPPORTED",
-            "native stylesheet execution not connected to runner".into(),
+            "inventory only (no processor selected)".into(),
         ));
     };
     let request = json!({"version":1,"case":key,"root":set.root,"directory":set.dir,
