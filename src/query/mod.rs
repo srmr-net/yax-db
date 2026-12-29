@@ -438,14 +438,17 @@ fn resolve_eqname(name: &str, ns: &HashMap<String, String>) -> Result<QName, Err
 }
 
 impl StaticContext {
+    // qual:api
     /// Supply in-scope schema definitions for XPath and XQuery.
     pub fn set_schema_registry(&mut self, registry: crate::schema::SchemaRegistry) {
         self.schemas = registry.into();
     }
+    // qual:api
     /// Access the schema definitions used to compile expressions in this context.
     pub fn schema_registry(&self) -> &crate::schema::SchemaRegistry {
         &self.schemas
     }
+    // qual:api
     /// Resolve XQuery schema hints and nested XSD imports and includes under host policy.
     /// Unavailable hints are skipped. Imports still require a matching schema.
     pub fn set_schema_resolver(
@@ -454,6 +457,7 @@ impl StaticContext {
     ) {
         self.schema_resolver = Some(Arc::new(resolver));
     }
+    // qual:api
     /// Register an XSD at an absolute location for explicit XQuery imports.
     pub fn register_schema(&mut self, location: &str, source: &str) -> Result<(), ErrorCode> {
         iri_string::types::IriAbsoluteStr::new(location).map_err(|_| FORG0002)?;
@@ -468,6 +472,7 @@ impl StaticContext {
         Ok(())
     }
 
+    // qual:api
     /// Set the default string collation for subsequently compiled expressions.
     /// An invalid URI leaves the current default unchanged.
     pub fn set_default_collation(&mut self, uri: &str) -> Result<(), ErrorCode> {
@@ -479,6 +484,7 @@ impl StaticContext {
     pub fn namespace(&mut self, prefix: &str, uri: &str) {
         self.namespaces.insert(prefix.into(), uri.into());
     }
+    // qual:api
     /// Resolve a variable EQName using the static namespaces. Unprefixed
     /// variables always belong to the empty namespace.
     pub fn variable_name(&self, name: &str) -> Result<QName, ErrorCode> {
@@ -618,22 +624,26 @@ struct Resources<'a> {
 /// A host-compiled stylesheet with a single principal document result.
 pub type Stylesheet = fn(&Node<'_>) -> Result<Document, ErrorCode>;
 impl<'a> DynamicContext<'a> {
+    // qual:api
     /// Expose one variable without reading the process environment.
     pub fn bind_environment_variable(&mut self, name: impl Into<String>, value: impl Into<String>) {
         Arc::make_mut(&mut self.resources)
             .environment
             .insert(name.into(), value.into());
     }
+    // qual:api
     /// Install a trace receiver. By default trace() produces no diagnostics.
     pub fn set_trace_handler(&mut self, handler: fn(&str, &[Item<'_>])) {
         Arc::make_mut(&mut self.resources).trace = Some(handler);
     }
+    // qual:api
     /// Register a compiled stylesheet by URI for transform() with source-node.
     pub fn bind_stylesheet(&mut self, uri: impl Into<String>, stylesheet: Stylesheet) {
         Arc::make_mut(&mut self.resources)
             .stylesheets
             .insert(uri.into(), stylesheet);
     }
+    // qual:api
     /// Register public exports for load-xquery-module(). Overloads are keyed by arity.
     pub fn bind_module(
         &mut self,
@@ -683,6 +693,7 @@ impl<'a> DynamicContext<'a> {
         Ok(())
     }
 
+    // qual:api
     /// Expose an existing snapshot to doc() under this URI.
     pub fn bind_document(&mut self, uri: impl Into<String>, doc: &'a Document) {
         self.bind_document_node(uri, Node::stored(doc, 0).unwrap())
@@ -703,6 +714,7 @@ impl<'a> DynamicContext<'a> {
             .insert(uri.into(), node);
         Ok(())
     }
+    // qual:api
     /// Resolve unbound doc() and doc-available() URIs. The host controls access.
     /// Results are cached for the evaluation to preserve document identity.
     pub fn set_document_resolver(
@@ -711,12 +723,14 @@ impl<'a> DynamicContext<'a> {
     ) {
         Arc::make_mut(&mut self.resources).document_resolver = Some(Arc::new(resolver));
     }
+    // qual:api
     /// Expose UTF-8 text to unparsed-text() and json-doc(). No implicit I/O occurs.
     pub fn bind_text(&mut self, uri: impl Into<String>, text: impl Into<String>) {
         Arc::make_mut(&mut self.resources)
             .texts
             .insert(uri.into(), TextResource::Text(text.into()));
     }
+    // qual:api
     /// Bind raw resource bytes for decoding on access. An explicit unparsed-text
     /// encoding overrides the supplied default. Otherwise use a BOM or UTF-8.
     pub fn bind_text_bytes(
@@ -730,6 +744,7 @@ impl<'a> DynamicContext<'a> {
             TextResource::Bytes(bytes.into(), encoding.map(str::to_owned)),
         );
     }
+    // qual:api
     /// Resolve unbound text resources after URI resolution. Explicit bindings
     /// take precedence. The host must enforce its own access policy.
     /// Return FOUT1200 for malformed UTF-8. Explicit encoding arguments
@@ -747,6 +762,7 @@ impl<'a> DynamicContext<'a> {
     ) {
         Arc::make_mut(&mut self.resources).parameter_resolver = Some(Arc::new(resolver));
     }
+    // qual:api
     /// Opt into external general entities in parse-xml(). The callback must
     /// restrict allowed absolute URIs and bound its own I/O. External subsets
     /// and parameter entities are never fetched.
@@ -756,6 +772,7 @@ impl<'a> DynamicContext<'a> {
     ) {
         Arc::make_mut(&mut self.resources).entity_resolver = Some(Arc::new(resolver));
     }
+    // qual:api
     /// Register document URIs in order. The empty name selects the default collection.
     pub fn bind_collection(&mut self, name: impl Into<String>, uris: Vec<String>) {
         Arc::make_mut(&mut self.resources)
@@ -763,6 +780,7 @@ impl<'a> DynamicContext<'a> {
             .insert(name.into(), Collection { uris, items: None });
     }
 
+    // qual:api
     /// Bind an XDM collection directly, with its separate uri-collection() result.
     pub fn bind_collection_items(
         &mut self,
@@ -784,6 +802,7 @@ impl<'a> DynamicContext<'a> {
         std::ptr::eq(*owner, doc).then_some(index)
     }
 
+    // qual:api
     /// Check a stored document and use its typed root as the query focus.
     pub fn validated_document(
         doc: &'a Document,
@@ -802,6 +821,7 @@ impl<'a> DynamicContext<'a> {
             ..Self::default()
         }
     }
+    // qual:api
     /// Set the offset in minutes east of UTC for timezone-less comparisons
     /// and subtraction. The default is UTC.
     pub fn set_implicit_timezone(&mut self, minutes: i16) -> Result<(), &'static str> {
@@ -812,6 +832,7 @@ impl<'a> DynamicContext<'a> {
         Ok(())
     }
 
+    // qual:api
     /// Disable indexed lookups for differential testing and one-off scans.
     pub fn use_indexes(&mut self, enabled: bool) {
         self.scan_only = !enabled;
@@ -876,6 +897,7 @@ impl Query {
             .map_err(|(code, message)| Error::new(&self.source, self.expr.offset, code, message))
     }
 
+    // qual:api
     /// Evaluate and serialize using the declared method (XML by default).
     pub fn evaluate_serialized(&self, context: &DynamicContext<'_>) -> Result<String, Error> {
         self.serialize_result(&self.evaluate(context)?, context)
@@ -887,6 +909,7 @@ impl Query {
             .map_err(|(code, message)| Error::new(&self.source, self.expr.offset, code, message))
     }
 
+    // qual:api
     /// Legacy fragment output omits the XML declaration by default.
     pub fn evaluate_xml(&self, context: &DynamicContext<'_>) -> Result<String, Error> {
         functions::serialize_query(&self.evaluate(context)?, self, context, true)
@@ -1356,6 +1379,7 @@ pub fn effective_boolean(items: &[Item<'_>]) -> Option<bool> {
 }
 
 impl Document {
+    // qual:api
     /// Evaluate the shared typed XPath subset against this snapshot.
     pub fn query_typed(&self, source: &str) -> Result<Sequence<'_>, Error> {
         Query::xpath(source)?.evaluate(&DynamicContext::document(self))

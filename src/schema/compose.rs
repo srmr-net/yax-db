@@ -26,6 +26,7 @@ fn absolute(base: &str, reference: &str) -> Result<String, SchemaError> {
 }
 
 impl SchemaRegistry {
+    // qual:api
     /// Load an XSD at an absolute URI. Only the supplied resolver can read dependencies.
     pub fn load_xsd_with_resolver(
         &mut self,

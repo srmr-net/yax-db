@@ -328,6 +328,7 @@ pub(super) fn handles(name: &str) -> bool {
 }
 
 impl Query {
+    // qual:api
     /// Pull result items on demand. Dropping the iterator stops evaluation.
     /// Dynamic errors are yielded once, then iteration ends.
     pub fn evaluate_iter<'q, 'a: 'q>(

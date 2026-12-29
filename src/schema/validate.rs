@@ -156,6 +156,7 @@ impl SchemaRegistry {
     pub fn validate<'a>(&'a self, doc: &'a Document) -> Result<Annotations<'a>> {
         self.validate_as(doc, None, false, true)
     }
+    // qual:api
     /// Validate known declarations and xsi:type, leaving unknown elements untyped.
     pub fn validate_lax<'a>(&'a self, doc: &'a Document) -> Result<Annotations<'a>> {
         self.validate_as(doc, None, true, true)

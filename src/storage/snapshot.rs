@@ -225,6 +225,7 @@ impl Document {
         )
     }
 
+    // qual:api
     /// Map a snapshot read-only. Records and blob bytes stay file-backed.
     /// Use [Document::open] if other writers may modify the file in place.
     ///

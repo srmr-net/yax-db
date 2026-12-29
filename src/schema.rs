@@ -94,6 +94,7 @@ pub struct TypeDefinition {
     fixed_facets: std::collections::HashSet<String>,
 }
 
+// qual:api
 #[derive(Debug, Clone)]
 pub struct Notation {
     pub public: String,
@@ -172,6 +173,7 @@ impl SchemaRegistry {
     pub fn load_xsd(&mut self, xml: &str) -> Result<(), SchemaError> {
         self.load_schema(xml, None)
     }
+    // qual:api
     /// Check the catalog's expected target namespace before publishing any components.
     pub fn load_xsd_for_namespace(&mut self, xml: &str, uri: &str) -> Result<(), SchemaError> {
         self.load_schema(xml, Some(uri))
@@ -190,6 +192,7 @@ impl SchemaRegistry {
     pub fn definition(&self, id: TypeId) -> Option<&TypeDefinition> {
         self.types.get(id.0)
     }
+    // qual:api
     pub fn notation(&self, uri: &str, local: &str) -> Option<&Notation> {
         self.notations.get(&name(uri, local))
     }
@@ -210,6 +213,7 @@ impl SchemaRegistry {
         false
     }
 
+    // qual:api
     /// Infer declared types by expanded name and parent type. Missing or
     /// ambiguous declarations remain untyped. No validity claim is made.
     pub fn annotate<'a>(&'a self, doc: &'a Document) -> Annotations<'a> {
@@ -319,6 +323,7 @@ pub(crate) fn type_key(q: &QName) -> String {
     }
 }
 impl<'a> Annotations<'a> {
+    // qual:api
     /// Return a query node only for a successfully validated snapshot.
     pub fn validated_node(&self, pre: usize) -> Option<crate::query::Node<'a>> {
         let types = self.validated.clone()?;

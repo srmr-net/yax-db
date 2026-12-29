@@ -387,6 +387,7 @@ pub enum CommitError {
 }
 
 impl CommitError {
+    // qual:api
     /// A rename may have succeeded. Reconcile this token with the live
     /// snapshot before considering a retry.
     pub fn outcome_unknown(&self) -> Option<&OutcomeUnknown> {

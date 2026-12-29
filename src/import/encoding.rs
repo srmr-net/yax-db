@@ -232,6 +232,7 @@ pub(super) fn reader<'a>(
     Ok(Box::new(Cursor::new(header).chain(stream)))
 }
 
+// qual:api
 /// Decode XML bytes for APIs that require Unicode text, such as XSD source
 /// registration. Normalizes the declared encoding to UTF-8 without parsing
 /// the body. Use Document::from_reader for streaming document imports.

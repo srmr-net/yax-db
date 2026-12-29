@@ -98,6 +98,7 @@ pub enum UpdateError {
 
 type Result<T> = std::result::Result<T, UpdateError>;
 
+// qual:api
 /// Programmatic planning interface for precomputed actions.
 #[derive(Debug, Clone)]
 pub enum UpdateExpr<'a> {
@@ -312,6 +313,7 @@ pub struct PendingUpdateList<'a> {
     sink: Sink<'a>,
 }
 
+// qual:api
 /// A serialized write request. The host decides which URIs to publish.
 #[derive(Debug)]
 pub struct PutOutput {
@@ -562,11 +564,13 @@ impl<'a> PendingUpdateList<'a> {
     pub fn push(&mut self, update: PendingUpdate<'a>) -> Result<()> {
         self.sink.push(update, CopyNamespaces::default())
     }
+    // qual:api
     /// Inspect resolved destinations without performing any writes.
     pub fn put_uris(&self) -> impl Iterator<Item = &str> {
         self.sink.puts.iter().map(|p| p.uri.as_str())
     }
 
+    // qual:api
     /// Stage candidate documents and serialized outputs without external I/O.
     pub fn apply_with_puts(&self) -> Result<UpdateResult<'a>> {
         construct::apply_batch(&self.sink, 1)
@@ -826,6 +830,7 @@ impl Query {
         Ok(PendingUpdateList { base, sink })
     }
 
+    // qual:api
     /// Apply one update list to independently bound documents in memory.
     /// The caller supplies focus and variable bindings in `context`. Each
     /// document must have a distinct database UUID. Results follow input
@@ -842,6 +847,7 @@ impl Query {
         Ok(construct::apply_batch(&sink, documents.len())?.documents)
     }
 
+    // qual:api
     /// Evaluate one update snapshot and stage all fn:put outputs in memory.
     /// Constructed targets are returned separately from mutable documents.
     pub fn apply_updates_with_puts<'a>(
@@ -861,6 +867,7 @@ impl Query {
         construct::apply_batch(&sink, documents.len())
     }
 
+    // qual:api
     /// Evaluate an updating or vacuous query without supplying a database.
     /// Only constructed nodes can be targets. Return the rebuilt roots once
     /// each, in first-target order, after validating the entire update list.

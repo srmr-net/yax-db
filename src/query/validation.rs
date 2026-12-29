@@ -357,6 +357,7 @@ impl crate::schema::Annotations<'_> {
 }
 
 impl SchemaRegistry {
+    // qual:api
     /// Validate an instance and return an owned, persistently typed snapshot.
     /// A materialized tree (defaults or whitespace changes) gets a fresh identity.
     /// The input document is never changed.

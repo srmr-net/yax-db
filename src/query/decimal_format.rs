@@ -114,6 +114,7 @@ pub(super) struct DecimalFormats {
 }
 
 impl StaticContext {
+    // qual:api
     /// Configure the default (None) or a named decimal format for future
     /// compilations. Accepts a lexical QName or EQName and XQuery property names.
     pub fn set_decimal_format(

@@ -171,6 +171,7 @@ impl Node32 {
         self.payload[4..6].copy_from_slice(&count.to_le_bytes());
     }
 
+    // qual:api
     pub fn namespace_id(&self) -> Option<u16> {
         matches!(self.kind(), NodeKind::Element(_))
             .then(|| u16::from_le_bytes(self.payload[6..8].try_into().unwrap()))

@@ -105,6 +105,7 @@ impl Atomic {
     }
 }
 
+// qual:api
 /// A transient tree owns its records and never exposes persistent references.
 pub struct ConstructedTree(Document);
 impl ConstructedTree {

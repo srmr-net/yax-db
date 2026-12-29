@@ -20,6 +20,7 @@ pub(super) struct Sources {
 }
 
 impl StaticContext {
+    // qual:api
     /// Register an in-memory library for namespace imports. Its absolute
     /// location supplies the static base URI and identifies the module.
     /// Registered sources take precedence over location hints.
