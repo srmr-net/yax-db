@@ -309,6 +309,8 @@ and diagnostic with the scan-only run. Review baseline changes separately.
 
 ## Immediate next steps
 
+See the [QT3 coverage audit](qt3-audit.md) for prioritized runner and engine fixes.
+
 1. Review the whitespace expectation in QT4 `analyzeString-041` for both languages.
 2. Add isolated conformance workers and per-case timeouts.
 3. Review the two QT4 namespace expectations.

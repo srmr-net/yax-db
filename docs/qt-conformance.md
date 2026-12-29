@@ -6,6 +6,8 @@ evaluator. [Tracked baselines](#2-run-and-compare) cover XPath and XQuery
 The separate XQuery Update profile uses QT4 only. Version 4.0 evaluation is
 still planned.
 
+See the [QT3 coverage audit](qt3-audit.md) for every skipped, unsupported or rejected 3.1 case and the results of diagnostic runs.
+
 ## XQuery Update 3.0
 
 The `xquf30` profile runs the 45 `upd/` sets in the pinned QT4 catalog,
