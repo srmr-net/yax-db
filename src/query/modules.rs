@@ -177,9 +177,12 @@ impl StaticContext {
         }
         for (index, q) in std::iter::once(&mut main).chain(&mut libraries).enumerate() {
             let d = Arc::get_mut(&mut q.declarations).unwrap();
+            // Main is index zero. A same-namespace import exposes sibling
+            // libraries, while this unit's own exports are already local.
+            let current_library = index.checked_sub(1);
             let visible: HashSet<_> = d.imports.iter().map(|i| i.namespace.as_str()).collect();
             for (key, id) in &functions {
-                if visible.contains(key.0.uri.as_str()) {
+                if Some(*id) != current_library && visible.contains(key.0.uri.as_str()) {
                     if d.functions.contains_key(key) {
                         return Err(Error::new(
                             &q.source,
@@ -192,7 +195,7 @@ impl StaticContext {
                 }
             }
             for (name, id) in &variables {
-                if visible.contains(name.uri.as_str()) {
+                if Some(*id) != current_library && visible.contains(name.uri.as_str()) {
                     if d.globals.iter().any(|(n, _)| n == name) {
                         return Err(Error::new(
                             &q.source,

@@ -185,9 +185,44 @@ fn split_modules_share_exports_and_external_values_are_per_evaluation() {
 }
 
 #[test]
+fn same_namespace_imports_link_siblings_without_reimporting_local_exports() {
+    let mut sc = StaticContext::default();
+    sc.register_module(
+        "urn:m",
+        "urn:one",
+        "module namespace m='urn:m'; import module namespace other='urn:m';
+         declare function m:read(){ $other:value };",
+    )
+    .unwrap();
+    sc.register_module(
+        "urn:m",
+        "urn:two",
+        "module namespace m='urn:m'; import module namespace m='urn:m';
+         declare variable $m:value := 42;
+         declare variable $m:result := m:read();",
+    )
+    .unwrap();
+    let query = sc
+        .compile(
+            Language::XQuery,
+            "import module namespace m='urn:m'; $m:result",
+        )
+        .unwrap();
+    assert_eq!(
+        query.evaluate_xml(&DynamicContext::default()).unwrap(),
+        "42"
+    );
+}
+
+#[test]
 fn invalid_imports_and_library_bodies_are_rejected() {
     for (lib, code) in [
         ("module namespace m='other';", XQST0059),
+        (
+            "module namespace m='m'; import module namespace m='other';",
+            XQST0033,
+        ),
+        ("module namespace m='m'; declare namespace m='m';", XQST0033),
         ("module namespace m='m'; 42", XPST0003),
         (
             "module namespace m='m'; declare function local:wrong(){1};",

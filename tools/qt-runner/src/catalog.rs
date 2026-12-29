@@ -135,6 +135,7 @@ pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) ->
                 return Err(("SKIP", format!("dependency revalidation {value}")));
             }
         } else if updates && d.get("type") == "feature" && value == "XQUpdate"
+            || lang == Language::XQuery && d.get("type") == "feature" && value == "moduleImport"
             || matches!(
                 (d.get("type"), value),
                 ("default-language", "en")
@@ -144,7 +145,9 @@ pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) ->
             || d.get("type") == "feature"
                 && matches!(
                     value,
-                    "schemaImport"
+                    "non_empty_sequence_collection"
+                        | "collection-stability"
+                        | "schemaImport"
                         | "schema-location-hint"
                         | "schemaValidation"
                         | "typedData"
@@ -172,6 +175,25 @@ pub fn eligible(set: &Element, case: &Element, lang: Language, updates: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_collections_and_static_module_imports() {
+        let set = parse(r#"<test-set><dependency type="feature" value="non_empty_sequence_collection"/></test-set>"#).unwrap();
+        let case = parse("<test-case/>").unwrap();
+        let unstable = parse(r#"<test-case><dependency type="feature" value="collection-stability" satisfied="false"/></test-case>"#).unwrap();
+        for lang in [Language::XPath, Language::XQuery] {
+            eligible(&set, &case, lang, false).unwrap();
+            assert_eq!(
+                eligible(&set, &unstable, lang, false).unwrap_err().0,
+                "SKIP"
+            );
+        }
+        let imports =
+            parse(r#"<test-set><dependency type="feature" value="moduleImport"/></test-set>"#)
+                .unwrap();
+        eligible(&imports, &case, Language::XQuery, false).unwrap();
+        assert!(eligible(&imports, &case, Language::XPath, false).is_err());
+    }
+
     #[test]
     fn versions_and_exclusions() {
         let set =

@@ -380,11 +380,13 @@ pub(super) fn parse(
     let mut formats = Vec::new();
     let mut declarations = Declarations::default();
     let mut module_uri = None;
+    let mut module_prefix = None;
     if target.is_some() {
         if !p.take("module") || !p.take("namespace") {
             return Err(p.coded(XQST0059, "expected a library module"));
         }
-        let namespace = p.module_namespace(true, &mut compiled, &mut declared)?;
+        module_prefix = Some(p.peek());
+        let namespace = p.module_namespace(true, &mut compiled, &mut declared, None)?;
         module_uri = Some(namespace);
         p.expect(";")?;
     } else if language == Language::XQuery && p.peek() == "module" && p.next_is("namespace") {
@@ -411,7 +413,12 @@ pub(super) fn parse(
             let offset = p.tokens[p.pos - 1].start;
             p.expect("module")?;
             let prefix = p.take("namespace");
-            let namespace = p.module_namespace(prefix, &mut compiled, &mut declared)?;
+            let namespace = p.module_namespace(
+                prefix,
+                &mut compiled,
+                &mut declared,
+                module_prefix.zip(module_uri.as_deref()),
+            )?;
             if declarations
                 .imports
                 .iter()
@@ -1583,6 +1590,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         prefixed: bool,
         context: &mut StaticContext,
         declared: &mut std::collections::HashSet<&'a str>,
+        module_binding: Option<(&str, &str)>,
     ) -> Result<String, Error> {
         let prefix = if prefixed {
             let prefix = self.peek();
@@ -1606,7 +1614,8 @@ impl<'a, 'c> Parser<'a, 'c> {
             {
                 return Err(self.coded(XQST0070, "reserved module namespace binding"));
             }
-            if !declared.insert(prefix) {
+            // A module import may repeat the library declaration's own binding.
+            if !declared.insert(prefix) && module_binding != Some((prefix, uri.as_str())) {
                 return Err(self.coded(XQST0033, "duplicate namespace declaration"));
             }
             context.namespace(prefix, &uri);
@@ -2749,7 +2758,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 && matches!(start, Start::Root)
                 && (matches!(self.peek(), "" | ")" | "," | "]" | "}" | "}`" | ";")
                     || precedence(self.peek()) > 0
-                        && !matches!(self.peek(), "*" | "<")
+                        && self.peek() != "*"
+                        // Only XQuery can start a constructor step with '<'.
+                        && !(self.language == Language::XQuery && self.peek() == "<")
                         && !ncname(self.peek()))
             {
                 break;

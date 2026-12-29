@@ -235,3 +235,27 @@ fn parenthesized_steps_use_the_path_focus_and_normalize_nodes() {
     }
     assert!(Query::xpath("/r/g/(a").is_err());
 }
+
+#[test]
+fn lone_root_before_less_than_is_xpath_specific() {
+    let doc = Document::from_xml("<a>2</a>").unwrap();
+    let ctx = DynamicContext::document(&doc);
+    for (predicate, expected) in [
+        ("/ < 5", "1"),
+        ("/ < a", "0"),
+        ("/ < /b", "0"),
+        ("/<a div 3", "0"),
+    ] {
+        let source = format!("count(.[{predicate}])");
+        let result = Query::xpath(&source).unwrap().evaluate(&ctx).unwrap();
+        assert_eq!(result[0].string_value(), expected, "{source}");
+        assert_eq!(
+            Query::xquery(&source).unwrap_err().code,
+            yax_db::query::ErrorCode::XPST0003,
+            "{source}"
+        );
+    }
+    for source in ["// < 5", "/a/ < 5"] {
+        assert!(Query::xpath(source).is_err(), "{source}");
+    }
+}
