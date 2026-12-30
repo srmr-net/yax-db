@@ -76,6 +76,8 @@ pub struct Executable {
     default_mode: Mode,
     globals: Vec<Binding>,
     outputs: serialization::Definitions,
+    sets: HashMap<QName, Vec<AttributeSet>>,
+    schemas: std::sync::Arc<crate::schema::SchemaRegistry>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -86,6 +88,15 @@ pub struct Options {
     pub unnamed_mode: bool,
     pub initial_mode: Option<QName>,
     pub initial_template: Option<QName>,
+}
+
+impl Executable {
+    /// Compile XPath assertions against the same schema definitions as the stylesheet.
+    pub fn result_context(&self) -> StaticContext {
+        let mut context = StaticContext::default();
+        context.schemas = self.schemas.clone();
+        context
+    }
 }
 
 /// Expanded names and XDM values supplied for one transformation.
@@ -114,7 +125,57 @@ enum Instruction {
     Group(Query, Box<Grouping>, Vec<Sort>, Vec<Instruction>),
     Apply(Option<Query>, Option<Mode>, Vec<Binding>, Vec<Sort>), // None retains the current mode
     Call(QName, Vec<Binding>),
-    Literal(Tag, Vec<(Tag, Vec<Segment>)>, Vec<Instruction>),
+    Literal(
+        Tag,
+        Vec<(Tag, Vec<Segment>)>,
+        Vec<Instruction>,
+        ElementOptions,
+    ),
+    Build(Box<Construction>),
+}
+#[derive(Debug)]
+struct AttributeSet {
+    uses: Vec<QName>,
+    body: usize,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Validation {
+    #[default]
+    Preserve,
+    Strip,
+    Strict,
+    Lax,
+    Type(crate::schema::TypeId),
+}
+#[derive(Debug, Default)]
+struct ElementOptions {
+    validation: Validation,
+    sets: Vec<QName>,
+    inherit: bool,
+    namespaces: Vec<(String, String)>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Constructor {
+    Copy,
+    CopyOf,
+    Element,
+    Attribute,
+    Namespace,
+    Comment,
+    Pi,
+    Document,
+    Value,
+}
+#[derive(Debug)]
+struct Construction {
+    kind: Constructor,
+    select: Option<Query>,
+    body: Vec<Instruction>,
+    name: Vec<Segment>,
+    namespace: Option<Vec<Segment>>,
+    separator: Option<Vec<Segment>>,
+    options: ElementOptions,
+    preserve: bool,
 }
 #[derive(Debug)]
 enum Segment {

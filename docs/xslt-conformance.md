@@ -13,18 +13,18 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **3,548 passed (26.32%)**. Indexed and scan-only runs produced identical
+in scope, **4,616 passed (34.24%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 3,548 | 2,969 result assertions and expected errors during compilation (143), transformation (422) and serialization (14) |
-| FAIL | 347 | 268 unexpected compiler errors, 20 unexpected dynamic errors and 59 result mismatches |
-| UNSUPPORTED | 3,545 | Missing language features or unsupported catalog setup |
-| SKIP | 6,041 | Dependency or resource gates |
+| PASS | 4,616 | 3,820 result assertions and expected errors during compilation (197), transformation (584) and serialization (15) |
+| FAIL | 523 | 411 unexpected compiler errors, 21 unexpected dynamic errors and 91 result mismatches |
+| UNSUPPORTED | 2,856 | Missing language features or unsupported catalog setup |
+| SKIP | 5,486 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
-The native profile declares `XPath_3.1` and `serialization`. It loads file or inline XML, resolves
+The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
 named environments and entry points, and passes trees, raw sequences
 or serialized strings to assertions according to catalog output settings. Named templates can run without a context item. Initial
 selections currently require a singleton node. Unsupported features and
@@ -36,25 +36,27 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Sorting and grouping](xslt-design.md#sorting-and-grouping), XSLT focus
-functions and an XML assertion fix added 170 passes. All 3,378 previous
-passes remain green. Of the new passes, 137 were previously unsupported
-and 33 were failures. Seven newly executed cases fail. Three former
-failures now reach unsupported instructions.
+[Schema-aware construction](xslt-design.md#schema-aware-construction),
+attribute sets and namespace aliases added 405 passes. Two earlier passes
+(`validation-0103b` and `validation-0105b`) now skip because they require
+a non-schema-aware processor. No earlier pass became a failure. Of 586
+previously skipped cases now exercised, 305 passed, 115 failed and 166
+reached an unsupported feature.
 
-The `sort` set has 60 passes, 17 unsupported cases and three failures
-involving stylesheet functions. The `for-each-group` set has 32 passes,
-45 unsupported cases, three skips, four out of scope and one failure
-(`for-each-group-084`). XML assertions ignore whitespace between the XML
-declaration and document element while preserving text inside the root.
+All executed attribute-set (43) and namespace-alias (19) cases pass.
+The `import-schema` set has 135 passes and 16 failures. The `validation`
+set has 20 passes and 12 failures. Remaining gaps include schema-aware
+patterns, XSD derivation and external schema resolution.
+The runner validates strict and lax source documents against catalog
+schemas and evaluates result assertions with the stylesheet's schema registry.
 
 The [XML reader](xslt-design.md#streaming-xml-input) has a bounded input
 path for independent child records and adjacent groups. The catalog's
 general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
-The largest unsupported groups are catalog packages (326), `xsl:copy-of`
-(263), `xsl:strip-space` (204) and `xsl:element` (204).
+The largest unsupported groups are catalog packages (329), `xsl:strip-space`
+(210), catalog sources (210) and `xsl:result-document` (169).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

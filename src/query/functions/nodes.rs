@@ -319,7 +319,7 @@ pub(super) fn call<'a>(
                 }
             }
             if let Some(types) = &n.types {
-                for (&pre, values) in &types.values {
+                for (&pre, values) in types.values.iter().chain(&types.stripped_ids) {
                     let target = if name == "idref" { "IDREF" } else { "ID" };
                     if name != "idref" && values.len() != 1 {
                         continue;

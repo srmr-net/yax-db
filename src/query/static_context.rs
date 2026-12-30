@@ -46,7 +46,7 @@ impl std::ops::Deref for Bindings {
 #[derive(Clone)]
 pub struct StaticContext {
     pub(crate) xslt: bool,
-    pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
+    pub(crate) schemas: Arc<crate::schema::SchemaRegistry>,
     pub(super) schema_resolver: Option<Arc<TextResolver>>,
     pub(super) schema_sources: Arc<std::collections::BTreeMap<String, (String, Arc<str>)>>,
     pub(super) sources: Arc<modules::Sources>,

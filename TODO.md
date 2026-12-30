@@ -159,7 +159,10 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Pin the W3C XSLT 3.0 suite and record the [runner inventory baseline](docs/xslt-conformance.md).
 - [x] Connect the native stylesheet compiler to the runner and record a separate [execution baseline](docs/xslt-conformance.md#run-the-native-compiler).
 - [x] Compile XSLT 2.0 and 3.0 stylesheets under the 3.0 processor with core patterns, template priorities, modes, `xsl:apply-templates` and `xsl:value-of`.
-- [ ] Extend patterns, add module imports and import precedence, and complete namespace copying.
+- [ ] Extend patterns, add module imports and implement import precedence.
+- [x] Implement [node copying and dynamic XML construction](docs/xslt-design.md#copying-and-xml-construction), including namespace fixup and copy modes.
+- [x] Add [attribute sets and namespace aliases](docs/xslt-design.md#attribute-sets-and-namespace-aliases) and [schema-aware construction](docs/xslt-design.md#schema-aware-construction).
+- [ ] Extend schema-aware match patterns, schema discovery without a location and module import precedence for sets and aliases.
 - [ ] Run compiled stylesheets directly against stored and memory-mapped documents through `fn:transform()`. Compare indexed and scan-only results.
 - [x] Add [variables and parameters](docs/xslt-design.md#variables-and-parameters), including template arguments, tunnel parameters and atomic static values.
 - [ ] Extend static bindings to non-atomic values, `use-when` and shadow attributes.

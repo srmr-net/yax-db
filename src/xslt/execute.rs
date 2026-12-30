@@ -1,4 +1,5 @@
 use super::*;
+mod construction;
 mod iteration;
 mod reader;
 use output::Output;
@@ -139,6 +140,9 @@ enum Frame<'s, 'a> {
     ),
     Body(&'s [Instruction], Focus<'a>),
     End,
+    EndStrip,
+    Validate(Validation, Box<Output<'a>>),
+    EndDocument(Box<Output<'a>>),
 }
 fn string(items: Sequence<'_>, separator: &str) -> Result<String> {
     let mut values = vec![];
@@ -313,17 +317,7 @@ impl Executable {
             Initializer::Empty if b.ty.is_some() => vec![],
             Initializer::Empty => vec![Item::Atomic(Atomic::String(String::new()))],
             Initializer::Select(q) => f.evaluate(q, globals)?,
-            Initializer::Body(body) => {
-                let mut nested = f.clone();
-                nested.depth += 1;
-                if nested.depth > 4096 {
-                    return Err(unsupported("template depth limit"));
-                }
-                stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
-                    self.render(Frame::Body(body, nested), globals, b.ty.is_some())?
-                        .value()
-                })?
-            }
+            Initializer::Body(body) => self.nested(body, f.clone(), globals, b.ty.is_some())?,
         };
         b.convert(value, if b.param { "XTTE0600" } else { "XTTE0570" })
     }
@@ -371,6 +365,15 @@ impl Executable {
         while let Some(frame) = stack.pop() {
             match frame {
                 Frame::End => output.end()?,
+                Frame::EndStrip => output.stripping = false,
+                Frame::Validate(mode, parent) => {
+                    let items = std::mem::replace(output, *parent).value()?;
+                    output.sequence(self.validate(mode, items)?)?;
+                }
+                Frame::EndDocument(parent) => {
+                    let doc = std::mem::replace(output, *parent).value()?;
+                    output.sequence(doc)?;
+                }
                 Frame::Iterate(body, mut items) => {
                     if let Some(next) = items.next() {
                         let current = next?;
@@ -393,7 +396,14 @@ impl Executable {
                     match (rules.policy, node.kind()) {
                         (Policy::Fail, _) => return Err(error("XTDE0555", "no matching template")),
                         (Policy::DeepSkip, _) => (),
-                        (Policy::ShallowSkip, NodeKind::Element(_)) => {
+                        (Policy::DeepCopy, _) | (Policy::ShallowCopy, NodeKind::Value(_)) => {
+                            output.append(vec![Item::Node(node.clone())], true, true)?
+                        }
+                        (Policy::ShallowSkip | Policy::ShallowCopy, NodeKind::Element(_)) => {
+                            if matches!(rules.policy, Policy::ShallowCopy) {
+                                output.start_copy(node, true, true)?;
+                                stack.push(Frame::End);
+                            }
                             let mut nodes: Vec<_> = node
                                 .document()
                                 .table()
@@ -403,6 +413,17 @@ impl Executable {
                                 .collect();
                             nodes.extend(select_children(node));
                             apply(&mut stack, nodes, &f.mode, f.depth + 1, &f.passed)
+                        }
+                        (Policy::ShallowCopy, NodeKind::Document) => {
+                            let parent = std::mem::replace(output, Output::new(false));
+                            stack.push(Frame::EndDocument(Box::new(parent)));
+                            apply(
+                                &mut stack,
+                                select_children(node),
+                                &f.mode,
+                                f.depth + 1,
+                                &f.passed,
+                            );
                         }
                         (_, NodeKind::Document | NodeKind::Element(_)) => apply(
                             &mut stack,
@@ -547,12 +568,13 @@ impl Executable {
                                 &self.arguments(args, &f, globals)?,
                             );
                         }
-                        Instruction::Literal(tag, attrs, body) => {
-                            output.start(tag.name())?;
+                        Instruction::Build(c) => self.build(c, f, globals, output, &mut stack)?,
+                        Instruction::Literal(tag, attrs, body, options) => {
+                            self.begin_result(options, output, &mut stack);
+                            output.start(tag.name(), options)?;
+                            self.apply_sets(&options.sets, &f, globals, output)?;
                             for (name, parts) in attrs {
-                                output
-                                    .builder
-                                    .attribute(name.name(), &expand(parts, &f, globals)?)?;
+                                output.attribute(name.name(), &expand(parts, &f, globals)?)?;
                             }
                             stack.push(Frame::End);
                             stack.push(Frame::Body(body, f));

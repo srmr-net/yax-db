@@ -301,6 +301,12 @@ impl Document {
                         !prefix.is_empty() && prefixes.get(prefix).is_some_and(|v| *v == uri)
                     };
                     for (prefix, uri) in self.declarations(pre).chain(scope) {
+                        // HTML5 serializes HTML, SVG and MathML elements without
+                        // prefixes. Attribute names below still declare any bindings
+                        // they require.
+                        if options.html5 && !prefix.is_empty()
+                            && matches!(uri, XHTML | "http://www.w3.org/2000/svg" | "http://www.w3.org/1998/Math/MathML")
+                        { continue; }
                         if original.prefix != n.prefix
                             && (prefix == original.prefix || prefix.is_empty())
                         {

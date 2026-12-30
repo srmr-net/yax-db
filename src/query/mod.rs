@@ -24,7 +24,7 @@ mod map;
 pub use function_item::FunctionItem;
 mod types;
 pub mod update;
-mod validation;
+pub(crate) mod validation;
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 mod lexer;
 mod operators;
@@ -185,14 +185,26 @@ impl Query {
     }
 }
 impl Node<'_> {
+    pub(crate) fn copied(&self, preserve: bool) -> Result<Node<'static>, ErrorCode> {
+        let mut copy = construct::copy_root(self, CopyNamespaces { preserve, inherit: true })?;
+        if let Some(types) = &self.types {
+            let mut mapped = crate::schema::Validated::default();
+            mapped.copy_range(types, self.pre(), copy.pre(), copy.document().table().records().len() - copy.pre());
+            copy = copy.with_types(mapped.into());
+        }
+        Ok(copy)
+    }
+
     pub(crate) fn copy_into(
         &self,
         builder: &mut crate::DocumentBuilder,
+        preserve: bool,
+        inherit: bool,
     ) -> Result<(), crate::BuildError> {
         construct::copy_with_defaults(
             builder,
             (self.document(), self.pre()),
-            CopyNamespaces::default(),
+            CopyNamespaces { preserve, inherit },
             None,
             None,
         )

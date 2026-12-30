@@ -124,11 +124,13 @@ impl<'a> Model<'a> {
 
 #[derive(Default)]
 struct Identities {
+    deferred: bool,
     ids: std::collections::HashSet<String>,
     references: Vec<(usize, String)>,
 }
 impl Identities {
     fn record(&mut self, pre: usize, value: &value::Value) -> Result<()> {
+        if self.deferred { return Ok(()); }
         for item in &value.items {
             match item.type_name() {
                 "ID" if !self.ids.insert(item.string_value()) => {
@@ -167,6 +169,18 @@ impl SchemaRegistry {
         explicit: Option<TypeId>,
         lax: bool,
         document_scope: bool,
+    ) -> Result<Annotations<'a>> {
+        self.validate_tree(doc, explicit, lax, document_scope, false)
+    }
+
+    // XSLT checks document-wide constraints only at a document validation boundary.
+    pub(crate) fn validate_tree<'a>(
+        &'a self,
+        doc: &'a Document,
+        explicit: Option<TypeId>,
+        lax: bool,
+        document_scope: bool,
+        defer_constraints: bool,
     ) -> Result<Annotations<'a>> {
         let mut data = Validated::default();
         let mut result = Annotations {
@@ -207,7 +221,7 @@ impl SchemaRegistry {
         } else {
             return Err(error(root, format!("undeclared root {q:?}")));
         };
-        let mut identities = Identities::default();
+        let mut identities = Identities { deferred: defer_constraints, ..Default::default() };
         let mut scopes = vec![];
         let mut virtual_attributes = HashMap::new();
         let mut pending = vec![(root, decl)];
@@ -478,7 +492,9 @@ impl SchemaRegistry {
             });
             data.types.insert(pre, names.clone());
         }
-        identity::validate(doc, &data, &self.constraints, &scopes, &virtual_attributes)?;
+        if !defer_constraints {
+            identity::validate(doc, &data, &self.constraints, &scopes, &virtual_attributes)?;
+        }
         result.validated = Some(data.into());
         Ok(result)
     }
@@ -506,5 +522,37 @@ impl SchemaRegistry {
             return Err("fixed value mismatch".into());
         }
         Ok(value)
+    }
+}
+
+impl SchemaRegistry {
+    pub(crate) fn validate_attribute(
+        &self,
+        pre: usize,
+        name: crate::Name<'_>,
+        text: &str,
+        explicit: Option<TypeId>,
+        lax: bool,
+    ) -> std::result::Result<Validated, String> {
+        let mut data = Validated::default();
+        let ns = HashMap::new();
+        let (id, value) = if let Some(id) = explicit {
+            if self.types[id.0].complex {
+                return Err("attribute requires a simple type".into());
+            }
+            (id, self.value(id, text, &ns)?)
+        } else if let Some(d) = self.attribute(name.uri, name.local) {
+            (d.type_id, self.check_value(d, d.type_id, text, &ns, false)?)
+        } else if lax {
+            return Ok(data);
+        } else {
+            return Err(format!("no declaration for attribute {}", name.local));
+        };
+        let names: Vec<_> = std::iter::successors(Some(id), |i| self.types[i.0].base)
+            .map(|i| self.annotation_key(i))
+            .collect();
+        data.types.insert(pre, names.into());
+        data.values.insert(pre, value.items);
+        Ok(data)
     }
 }

@@ -29,7 +29,7 @@ enum Tree<'a> {
 #[derive(Clone, Debug)]
 pub struct Node<'a> {
     tree: Tree<'a>,
-    pub(super) types: Option<std::sync::Arc<crate::schema::Validated>>,
+    pub(crate) types: Option<std::sync::Arc<crate::schema::Validated>>,
     pre: usize,
     stored: bool,
     root: usize,

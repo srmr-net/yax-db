@@ -308,6 +308,8 @@ fn namespaces(doc: &Document, pre: usize) -> HashMap<String, String> {
 
 #[derive(Debug, Default)]
 pub(crate) struct Validated {
+    // XDM is-id and is-idrefs survive stripping even when atomization is untyped.
+    pub stripped_ids: HashMap<usize, Vec<crate::atomic::Atomic>>,
     pub values: HashMap<usize, Vec<crate::atomic::Atomic>>,
     pub defaults: HashMap<usize, Defaults>,
     pub nil: std::collections::HashSet<usize>,

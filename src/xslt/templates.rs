@@ -13,6 +13,8 @@ pub(super) enum Policy {
     #[default]
     Text,
     ShallowSkip,
+    ShallowCopy,
+    DeepCopy,
     DeepSkip,
     Fail,
 }

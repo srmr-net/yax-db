@@ -15,6 +15,9 @@ impl Validated {
         for i in 0..count {
             let src = root + i;
             let target = dest + i;
+            if let Some(ids) = from.stripped_ids.get(&src) {
+                self.stripped_ids.insert(target, ids.clone());
+            }
             if let Some(names) = from.types.get(&src) {
                 self.types.insert(target, names.clone());
             }
@@ -32,7 +35,7 @@ impl Validated {
             }
         }
     }
-    fn constructed_element(&mut self, pre: usize, strip: bool) {
+    pub(crate) fn constructed_element(&mut self, pre: usize, strip: bool) {
         if !strip {
             static ANY: std::sync::OnceLock<Arc<[String]>> = std::sync::OnceLock::new();
             self.types.insert(
@@ -42,7 +45,7 @@ impl Validated {
         }
     }
     fn attach<'a>(self, node: Node<'a>) -> Node<'a> {
-        if self.types.is_empty() {
+        if self.types.is_empty() && self.stripped_ids.is_empty() {
             node
         } else {
             node.with_types(self.into())

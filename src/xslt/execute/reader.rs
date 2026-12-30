@@ -16,19 +16,32 @@ fn local(body: &[Instruction]) -> bool {
         })
     };
     body.iter().all(|ins| match ins {
+        Instruction::Build(c) => {
+            c.select.as_ref().is_none_or(Query::record_local)
+                && parts(&c.name)
+                && [&c.namespace, &c.separator]
+                    .into_iter()
+                    .flatten()
+                    .all(|v| parts(v))
+                && local(&c.body)
+        }
         Instruction::Text(v) => parts(v),
         Instruction::Value(q, v) => q.record_local() && parts(v),
         Instruction::Sequence(q) => q.record_local(),
         Instruction::Choose(branches, other) => {
             branches.iter().all(|(q, b)| q.record_local() && local(b)) && local(other)
         }
-        Instruction::Literal(_, attrs, b) => attrs.iter().all(|(_, v)| parts(v)) && local(b),
+        Instruction::Literal(_, attrs, b, _) => attrs.iter().all(|(_, v)| parts(v)) && local(b),
         _ => false,
     })
 }
 
 impl Executable {
     fn record_plan(&self, options: &Options) -> Option<Plan<'_>> {
+        // Set bodies can access ancestors or the complete caller focus.
+        if !self.sets.is_empty() {
+            return None;
+        }
         if options.initial_template.is_some()
             || !self.globals.is_empty()
             || self
@@ -51,7 +64,13 @@ impl Executable {
         let id = self.modes.get(&mode)?.sole_document_rule()?;
         let mut body = self.bodies[id].as_slice();
         let mut wrappers = vec![];
-        while let [ins @ Instruction::Literal(_, attrs, inner)] = body {
+        while let [ins @ Instruction::Literal(_, attrs, inner, settings)] = body {
+            if !matches!(
+                settings.validation,
+                Validation::Preserve | Validation::Strip
+            ) {
+                return None;
+            }
             if attrs
                 .iter()
                 .any(|(_, v)| v.iter().any(|p| matches!(p, Segment::Expression(_))))
@@ -115,13 +134,13 @@ impl Executable {
         let globals = Globals::new(self, initial.clone(), HashMap::new(), options.scan)?;
         let mut out = Output::new(false);
         for wrapper in &plan.wrappers {
-            let Instruction::Literal(tag, attrs, _) = wrapper else {
+            let Instruction::Literal(tag, attrs, _, options) = wrapper else {
                 unreachable!()
             };
-            out.start(tag.name())?;
+            out.stripping |= options.validation == Validation::Strip;
+            out.start(tag.name(), options)?;
             for (name, parts) in attrs {
-                out.builder
-                    .attribute(name.name(), &expand(parts, &initial, &globals)?)?;
+                out.attribute(name.name(), &expand(parts, &initial, &globals)?)?;
             }
         }
         let mut position = 0;

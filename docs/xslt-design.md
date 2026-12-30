@@ -1,6 +1,6 @@
 # Native XSLT design
 
-**Status — initial implementation.** The [native compiler](../src/xslt/) supports a non-schema-aware subset of
+**Status — initial implementation.** The [native compiler](../src/xslt/) supports a subset of
 [XSLT 3.0](https://www.w3.org/TR/xslt-30/) using the native XPath 3.1 evaluator.
 Compile a stylesheet once and run it against many YAX-DB snapshots. Keep
 the [XSLT roadmap](../TODO.md#native-xslt-30-and-future-40-support) as the
@@ -53,9 +53,9 @@ Rules support child and attribute name tests, wildcards, basic node kinds,
 unions, paths and step predicates. Templates can apply or call other
 templates, emit literal elements with attribute value templates, and use
 `xsl:text` and `xsl:value-of`. Modes support text-only-copy, shallow-skip,
-deep-skip and fail. Dispatch uses decimal priorities and declaration order.
+deep-skip, shallow-copy, deep-copy and fail. Dispatch uses decimal priorities and declaration order.
 
-Imports, full pattern grammar, namespace copying
+Imports, full pattern grammar
 and `fn:transform()` integration remain pending.
 Template dispatch requires nodes and limits template depth to 4,096.
 Stylesheet sequence constructors are limited to 128 levels of nesting.
@@ -76,6 +76,75 @@ iteration starts with the enclosing bindings and sets its own context item,
 Unsorted loops pull from the native XPath iterator when the body cannot
 observe the total size. The executor buffers selections for sorting and
 when focus size may be needed, including indirect template calls.
+
+## Copying and XML construction
+
+Use `shallow-copy` to retain a tree while overriding selected nodes.
+For example, this mode replaces each `status` attribute and preserves
+the rest of the input.
+
+```xml
+<xsl:mode on-no-match="shallow-copy"/>
+<xsl:template match="@status">
+  <xsl:attribute name="status" select="'checked'"/>
+</xsl:template>
+```
+
+The `deep-copy` rule copies the entire subtree without dispatching descendants.
+An explicit `xsl:copy` evaluates its body for an element or document.
+Use `xsl:copy-of` or the XSLT XPath function `copy-of()` for independent
+copies with fresh node identities.
+
+`xsl:element`, `xsl:attribute`, `xsl:namespace` and `xsl:processing-instruction`
+accept attribute value templates for names. Use `xsl:document` to wrap
+a sequence and `xsl:comment` to emit comment nodes. Supply namespaces
+and attributes before children. The last attribute with a given expanded
+name wins. Namespace fixup retains bindings needed by names even when
+`copy-namespaces="no"` or `exclude-result-prefixes` omits other bindings.
+Use `inherit-namespaces="no"` to limit propagation to children.
+
+## Schema-aware construction
+
+Import an inline `xs:schema` or supply a `schema-location` through
+`Compiler::compile_with_resolver`. Only the host resolver can load external
+schemas, including nested XSD imports and includes. XPath expressions and
+typed bindings share the compiled registry. Use `Executable::result_context()`
+to evaluate XPath over the result with the same schema definitions.
+
+- `validation="strict"` requires a matching declaration. `lax` checks known
+  declarations and accepts undeclared names.
+- `type="xs:integer"` selects an explicit type. Use `xsl:type` or
+  `xsl:validation` on literal result elements. Specifying both is an error.
+- `default-validation` accepts `strip` (the default) or `preserve`.
+  Stripping retains ID lookup while removing the type annotation.
+  Explicit document validation checks document-wide identity constraints.
+
+Validation uses the native XSD subset. Imports with neither an inline schema
+nor a location, some complex derivations and schema-aware match patterns
+remain unsupported.
+
+## Attribute sets and namespace aliases
+
+```xml
+<xsl:attribute-set name="metadata">
+  <xsl:attribute name="source" select="@id"/>
+</xsl:attribute-set>
+<xsl:template match="book">
+  <entry xsl:use-attribute-sets="metadata" kind="book"/>
+</xsl:template>
+```
+
+Sets see global bindings and the caller's focus. Declarations with the same
+name merge in stylesheet order. Referenced sets run first, then the set's
+own attributes. Literal attributes and later constructed attributes override
+earlier values. Use unprefixed `use-attribute-sets` on `xsl:element` and
+`xsl:copy`. The reader uses the full tree when a stylesheet declares sets.
+
+`xsl:namespace-alias` maps the namespace identified by `stylesheet-prefix`
+to the one identified by `result-prefix`. Both accept `#default`. The compiler
+rewrites literal result names and namespace bindings. XPath, computed names
+and copied source nodes keep their original namespaces. Import precedence
+awaits stylesheet module support.
 
 ## Sorting and grouping
 
@@ -233,8 +302,8 @@ wildcard and general patterns. Test candidates, then rank matches by import
 precedence and explicit or computed priority. Resolve remaining ties using
 the mode's `on-multiple-match` policy, normally the last declaration.
 Keep ordered alternatives for future `xsl:next-match` and `xsl:apply-imports`.
-When no rule matches, implement the default `text-only-copy` behavior first.
-Test other `on-no-match` policies independently.
+When no rule matches, the current mode selects the built-in rule.
+The default policy is `text-only-copy`.
 
 Use an explicit stack of execution frames. Each frame holds its instruction
 position, lexical bindings, focus, current mode and rule, parameters and
@@ -319,7 +388,7 @@ cross-run stylesheet cache.
    `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
    namespace aliases in source prefixes, empty selections, `position()`
    and `last()`. Require identical indexed and scan results and diagnostics.
-3. **Core language.** Add copying, stylesheet functions, includes, imports
+3. **Core language.** Add stylesheet functions, includes, imports
    and keys. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add secondary outputs, packages, accumulators,

@@ -162,8 +162,14 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Unsorted loops pull items lazily when possible. The [streaming reader](xslt-design.md#streaming-xml-input)
   processes independent child records and adjacent groups incrementally.
   Other stylesheets use a complete source document. Results remain buffered.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 3,548 passes
-  and 347 failures. `fn:transform()` integration and version 4.0 remain pending.
+  [Copying and XML construction](xslt-design.md#copying-and-xml-construction)
+  support shallow and deep copies, dynamic names and namespace fixup.
+  [Schema-aware construction](xslt-design.md#schema-aware-construction)
+  supports inline and host-resolved schemas, typed results, defaults and
+  document identity checks. Attribute sets and namespace aliases work within
+  one stylesheet module. Schema-aware patterns and some XSD derivations remain pending.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 4,616 passes
+  and 523 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

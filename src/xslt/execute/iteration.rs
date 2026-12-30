@@ -9,10 +9,19 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
             .any(|s| matches!(s, Segment::Expression(q) if q.needs_focus_size()))
     };
     body.iter().any(|ins| match ins {
+        Instruction::Build(c) => {
+            c.select.as_ref().is_some_and(Query::needs_focus_size)
+                || parts(&c.name)
+                || [&c.namespace, &c.separator]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| parts(v))
+                || needs_size(&c.body)
+        }
         Instruction::Sequence(q) => q.needs_focus_size(),
         Instruction::Text(v) => parts(v),
         Instruction::Value(q, sep) => q.needs_focus_size() || parts(sep),
-        Instruction::Literal(_, attrs, body) => {
+        Instruction::Literal(_, attrs, body, _) => {
             attrs.iter().any(|(_, v)| parts(v)) || needs_size(body)
         }
         Instruction::Choose(branches, other) => {
@@ -133,16 +142,7 @@ impl Executable {
     ) -> Result<Sequence<'a>> {
         match input {
             Initializer::Select(q) => f.evaluate(q, g),
-            Initializer::Body(body) => {
-                let mut nested = f.clone();
-                nested.depth += 1;
-                if nested.depth > 4096 {
-                    return Err(unsupported("template depth limit"));
-                }
-                stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
-                    self.render(Frame::Body(body, nested), g, true)?.value()
-                })
-            }
+            Initializer::Body(body) => self.nested(body, f.clone(), g, true),
             _ => unreachable!(),
         }
     }

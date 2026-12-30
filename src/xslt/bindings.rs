@@ -176,7 +176,17 @@ impl Scope {
                     self.binding(b, exe)?;
                     self.locals.insert(b.name.clone());
                 }
-                Instruction::Literal(_, attrs, body) => {
+                Instruction::Build(c) => {
+                    if let Some(q) = &c.select {
+                        self.query(q);
+                    }
+                    self.segments(&c.name);
+                    for v in [&c.namespace, &c.separator].into_iter().flatten() {
+                        self.segments(v);
+                    }
+                    self.body(&c.body, exe)?;
+                }
+                Instruction::Literal(_, attrs, body, _) => {
                     for (_, v) in attrs {
                         self.segments(v);
                     }

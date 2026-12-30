@@ -107,7 +107,7 @@ fn native_mode_selection_and_document_fragments() {
     transform(r#"<xsl:output omit-xml-declaration="yes"/><xsl:template match="a" mode="t:items"><b/><c/></xsl:template>"#,
         r#"<source role="."><content><![CDATA[<r><a/></r>]]></content></source>"#,
         r#"<initial-mode name="m:items" select="/r/a"/>"#,
-        r#"<all-of><assert>count($result/*) = 2</assert><assert-serialization>&lt;b/&gt;&lt;c/&gt;</assert-serialization></all-of>"#).unwrap();
+        r#"<all-of><assert>count($result/*) = 2</assert><assert-serialization>&lt;b xmlns:t="urn:mode"/&gt;&lt;c xmlns:t="urn:mode"/&gt;</assert-serialization></all-of>"#).unwrap();
 }
 #[test]
 fn native_absent_focus_and_named_entry() {

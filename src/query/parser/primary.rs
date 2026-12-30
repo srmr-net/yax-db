@@ -349,6 +349,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             let start = self.tokens[self.pos].start;
             let name = self.name(&self.context.function_namespace)?;
             let args = self.arguments()?;
+            if self.context.xslt && name.uri == FN && name.local == "copy-of"
+                && args.len() <= 1 && args.iter().all(Option::is_some)
+            {
+                return Ok(Kind::Call(name.local, args.into_iter().flatten().collect()));
+            }
             if self.context.xslt && name.uri == FN && args.is_empty()
                 && matches!(name.local.as_str(), "current" | "current-group" | "current-grouping-key")
             {

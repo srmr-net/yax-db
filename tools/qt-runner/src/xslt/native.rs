@@ -108,6 +108,11 @@ pub(super) fn run(
             "stylesheet" if e.get("role") != "secondary" && sheet.is_none() => sheet = Some(e),
             "source" if e.get("role") == "." && input.is_none() => input = Some(e),
             "param" => (),
+            "schema"
+                if matches!(
+                    e.get("role"),
+                    "" | "stylesheet-import" | "source-reference" | "secondary"
+                ) => {}
             "output" if matches!(e.get("result-var"), "" | "result") => {
                 output.get_or_insert(e);
             }
@@ -168,7 +173,7 @@ pub(super) fn run(
     let doc = if let Some(e) = input {
         if matches!(e.get("streaming"), "true" | "1")
             || matches!(e.get("defines-stylesheet"), "true" | "1")
-            || !matches!(e.get("validation"), "" | "skip")
+            || !matches!(e.get("validation"), "" | "skip" | "strict" | "lax")
         {
             return Err(unsupported("special source processing"));
         }
@@ -177,6 +182,48 @@ pub(super) fn run(
         None
     };
     let mut node = doc.as_ref().and_then(|d| Node::stored(d, 0));
+    let mut source_schemas;
+    let materialized;
+    if let (Some(e), Some(doc)) = (input, doc.as_ref())
+        && matches!(e.get("validation"), "strict" | "lax")
+    {
+        source_schemas = yax_db::schema::SchemaRegistry::default();
+        let mut roots = vec![];
+        for schema in env
+            .into_iter()
+            .chain([test])
+            .flat_map(|el| el.named("schema"))
+            .filter(|s| matches!(s.get("role"), "" | "source-reference"))
+        {
+            let file = schema
+                .attr("file")
+                .ok_or_else(|| unsupported("inline source schema"))?;
+            roots.push((format!("fixture:/{file}"), xml(set, schema)?.into(), None));
+        }
+        source_schemas
+            .load_xsd_sources(roots, |uri| {
+                let path = fixture(set.root, set.dir, uri.strip_prefix("fixture:/")?).ok()?;
+                yax_db::decode_xml(&fs::read(path).ok()?).ok()
+            })
+            .map_err(|e| unsupported(format!("source schema: {e}")))?;
+        let validate = |d| {
+            if e.get("validation") == "strict" {
+                source_schemas.validate(d)
+            } else {
+                source_schemas.validate_lax(d)
+            }
+            .map_err(|e| skip(format!("source validation: {e}")))
+        };
+        let annotations = validate(doc)?;
+        materialized = annotations
+            .materialized_document()
+            .map_err(|e| skip(format!("source defaults: {e:?}")))?;
+        node = if let Some(d) = &materialized {
+            validate(d)?.validated_node(0)
+        } else {
+            annotations.validated_node(0)
+        };
+    }
     if let Some(e) = input
         && let Some(expr) = e.attr("select")
     {
@@ -279,6 +326,6 @@ pub(super) fn run(
         case,
         result,
         &response,
-        Some(serialized.as_deref().unwrap_or(&items)),
+        Some((serialized.as_deref().unwrap_or(&items), &executable)),
     )
 }

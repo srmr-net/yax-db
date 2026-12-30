@@ -7,7 +7,7 @@ use yax_db::{
 
 fn sheet(body: &str) -> String {
     format!(
-        r#"<x:stylesheet xmlns:x="http://www.w3.org/1999/XSL/Transform" version="3.0" xmlns:p="urn:input">{body}</x:stylesheet>"#
+        r#"<x:stylesheet xmlns:x="http://www.w3.org/1999/XSL/Transform" version="3.0" xmlns:p="urn:input" exclude-result-prefixes="p">{body}</x:stylesheet>"#
     )
 }
 fn run(exe: &Executable, doc: &Document, opts: Options) -> String {
@@ -943,5 +943,347 @@ fn sort_and_group_collation_attributes_are_evaluated_in_the_caller() {
     </x:template>"#,
         "<r/>",
         r#"<g key="a">a A</g><g key="b">b B</g>"#,
+    );
+}
+
+#[test]
+fn shallow_and_deep_copy_have_distinct_identities() {
+    check(
+        r#"<x:template match="/">
+        <x:variable name="nodes" as="element()*"><x:copy-of select="r/a,r/a"/></x:variable>
+        <result fresh="{not($nodes[1] is r/a)}" distinct="{not($nodes[1] is $nodes[2])}">
+           <x:copy select="r/a"><x:copy-of select="@*"/><changed/></x:copy>
+           <x:sequence select="$nodes[1]"/>
+        </result>
+    </x:template>"#,
+        r#"<r><a k="1"><b/>content</a></r>"#,
+        r#"<result fresh="true" distinct="true"><a k="1"><changed/></a><a k="1"><b/>content</a></result>"#,
+    );
+    check(
+        r#"<x:template match="/"><x:copy><x:apply-templates/></x:copy></x:template>
+        <x:template match="@*|node()"><x:copy><x:apply-templates select="@*|node()"/></x:copy></x:template>"#,
+        r#"<r a="1"><b/>hi<!--note--><?go now?></r>"#,
+        r#"<r a="1"><b/>hi<!--note--><?go now?></r>"#,
+    );
+}
+
+#[test]
+fn constructed_names_and_simple_content() {
+    check(
+        r#"<x:template match="/">
+        <x:element name="p:{r/@name}">
+            <x:attribute name="k">ignored</x:attribute>
+            <x:attribute name="k" select="1 to 3" separator=":"/>
+            <x:namespace name="q" select="'urn:q'"/>
+            <x:attribute name="q:flag" namespace="urn:q">yes</x:attribute>
+            <x:comment select="'a---b-'"/>
+            <x:processing-instruction name="{'go'}">   a?&gt;b</x:processing-instruction>
+            <x:value-of><x:text>done</x:text></x:value-of>
+        </x:element>
+    </x:template>"#,
+        r#"<r name="book"/>"#,
+        r#"<p:book xmlns:q="urn:q" xmlns:p="urn:input" k="1:2:3" q:flag="yes"><!--a- - -b- --><?go a? >b?>done</p:book>"#,
+    );
+}
+
+#[test]
+fn document_and_detached_nodes_can_be_reused() {
+    check(
+        r#"<x:template match="/">
+      <x:variable name="attrs" as="attribute()*"><x:attribute name="id">abc</x:attribute><x:copy-of select="r/@k"/></x:variable>
+      <x:variable name="ns" as="namespace-node()"><x:namespace name="zz">urn:z</x:namespace></x:variable>
+      <x:variable name="doc" as="document-node()"><x:document><a/><b/></x:document></x:variable>
+      <out detached="{empty($attrs/parent::*)}" n="{count($doc/*)}">
+        <x:sequence select="$ns,$attrs,$doc"/>
+      </out>
+    </x:template>"#,
+        r#"<r k="x"/>"#,
+        r#"<out xmlns:zz="urn:z" detached="true" n="2" id="abc" k="x"><a/><b/></out>"#,
+    );
+}
+
+#[test]
+fn namespace_copy_inheritance_and_fixup() {
+    check(
+        r#"<x:template match="/">
+        <x:variable name="v" as="element()"><out x:inherit-namespaces="no">
+            <x:namespace name="z">urn:z</x:namespace>
+            <x:copy-of select="r/a"/>
+            <x:copy-of select="r/a" copy-namespaces="no"/>
+        </out></x:variable>
+        <test a="{namespace-uri-for-prefix('p',$v/a[1])}" b="{namespace-uri-for-prefix('p',$v/a[2])}" z="{namespace-uri-for-prefix('z',$v/a[1])}"/>
+    </x:template>"#,
+        r#"<r xmlns:p="urn:extra"><a/></r>"#,
+        r#"<test a="urn:extra" b="" z=""/>"#,
+    );
+    check(
+        r#"<x:template match="/"><p:a><x:attribute name="p:id" namespace="urn:other">1</x:attribute></p:a></x:template>"#,
+        "<r/>",
+        r#"<p:a xmlns:p="urn:input" xmlns:p_1="urn:other" p_1:id="1"/>"#,
+    );
+}
+
+#[test]
+fn invalid_constructor_order_names_and_bindings() {
+    for (body, code) in [
+        ("<x:attribute name='a'/>", "XTDE0420"),
+        ("<a>text<x:attribute name='b'/></a>", "XTDE0410"),
+        (
+            "<a><b/><x:namespace name='p'>urn:p</x:namespace></a>",
+            "XTDE0410",
+        ),
+        (
+            "<a><x:namespace name='p'>a</x:namespace><x:namespace name='p'>b</x:namespace></a>",
+            "XTDE0430",
+        ),
+        (
+            "<a><x:namespace name=''>urn:p</x:namespace></a>",
+            "XTDE0440",
+        ),
+        ("<x:element name='a:b:c'/>", "XTDE0820"),
+        ("<x:element name='missing:a'/>", "XTDE0830"),
+        ("<a><x:attribute name='xmlns'/></a>", "XTDE0855"),
+        ("<x:processing-instruction name='Xml'/>", "XTDE0890"),
+        (
+            "<a><x:namespace name='xml'>bad</x:namespace></a>",
+            "XTDE0925",
+        ),
+        ("<x:comment select='1'>body</x:comment>", "XTSE0940"),
+    ] {
+        let sheet = format!("<x:template match='/'>{body}</x:template>");
+        assert_eq!(serialized(&sheet).unwrap_err().code, code, "{body}");
+    }
+}
+
+#[test]
+fn copy_modes_dispatch_only_for_shallow_descendants() {
+    for (mode, expected) in [
+        ("shallow-copy", r#"<r k="1"><changed/></r>"#),
+        ("deep-copy", r#"<r k="1"><a/></r>"#),
+    ] {
+        check(
+            &format!(
+                r#"<x:mode on-no-match="{mode}"/><x:template match="a"><changed/></x:template>"#
+            ),
+            r#"<r k="1"><a/></r>"#,
+            expected,
+        );
+    }
+    check(
+        r#"<x:template match="/"><x:for-each select="r"><out fresh="{not(copy-of() is .)}"><x:sequence select="copy-of(a)"/></out></x:for-each></x:template>"#,
+        "<r><a/></r>",
+        r#"<out fresh="true"><a/></out>"#,
+    );
+}
+
+#[test]
+fn stream_dynamic_construction_and_subtree_copy() {
+    let exe = Compiler::compile(&sheet(r#"<x:mode streamable="yes"/><x:template match="/">
+        <x:for-each select="/r/a"><x:element name="{@name}"><x:copy-of select="@id|b"/></x:element></x:for-each>
+    </x:template>"#)).unwrap();
+    let xml = r#"<r><a name="one" id="1"><b/></a><a name="two" id="2"/></r>"#;
+    assert!(exe.streams_input(&Options::default()));
+    let result = exe
+        .transform_reader(xml.as_bytes(), Options::default())
+        .unwrap();
+    let mut actual = Vec::new();
+    result.write_xml(&mut actual).unwrap();
+    assert_eq!(actual, br#"<one id="1"><b/></one><two id="2"/>"#);
+}
+
+#[test]
+fn attribute_sets_merge_in_order_and_use_global_scope() {
+    check(
+        r#"
+    <x:variable name="v" select="'global'"/>
+    <x:template match="/">
+      <x:variable name="v" select="'local'"/>
+      <x:for-each select="r/a">
+        <b x:use-attribute-sets="extra" k="literal"/>
+        <x:element name="c" use-attribute-sets="base extra"/>
+        <x:copy use-attribute-sets="base"><x:attribute name="k">last</x:attribute></x:copy>
+      </x:for-each>
+    </x:template>
+    <x:attribute-set name="extra" use-attribute-sets="base">
+      <x:attribute name="v" select="$v"/>
+    </x:attribute-set>
+    <x:attribute-set name="base"><x:attribute name="k" select="@id"/></x:attribute-set>
+    <x:attribute-set name="extra"><x:attribute name="k">extra</x:attribute></x:attribute-set>"#,
+        r#"<r><a id="src"/></r>"#,
+        r#"<b k="literal" v="global"/><c k="extra" v="global"/><a k="last"/>"#,
+    );
+}
+
+#[test]
+fn namespace_aliases_only_rewrite_literal_names() {
+    check(
+        r#"<x:template match="/"><p:a p:b="1"><x:element name="p:dynamic"/></p:a></x:template>
+    <x:namespace-alias xmlns:t="urn:target" stylesheet-prefix="p" result-prefix="t"/>"#,
+        "<r/>",
+        r#"<t:a xmlns:t="urn:target" t:b="1"><p:dynamic xmlns:p="urn:input"/></t:a>"#,
+    );
+}
+
+#[test]
+fn typed_constructors_and_copy_validation() {
+    check(
+        r#"<x:template match="/" xmlns:xs="http://www.w3.org/2001/XMLSchema" exclude-result-prefixes="xs">
+      <x:variable name="v" as="element()"><n x:type="xs:integer">004</n></x:variable>
+      <x:variable name="a" as="attribute()"><x:attribute name="a" type="xs:integer" select="'005'"/></x:variable>
+      <x:variable name="p" as="element()"><x:copy-of select="$v" validation="preserve"/></x:variable>
+      <x:variable name="u" as="element()"><x:copy-of select="$v" validation="strip"/></x:variable>
+      <x:variable name="tree" as="element()"><root x:validation="preserve"><x:sequence select="$a,$p"/></root></x:variable>
+      <result a="{data($tree/@a) instance of xs:integer}" b="{data($tree/n) instance of xs:integer}" c="{data($u) instance of xs:untypedAtomic}" sum="{$v + $a}"/>
+    </x:template>"#,
+        "<r/>",
+        r#"<result a="true" b="true" c="true" sum="9"/>"#,
+    );
+}
+
+#[test]
+fn imported_schema_checks_content_and_inserts_defaults() {
+    let body = r#"<x:import-schema>
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:element name="r"><xs:complexType><xs:sequence><xs:element name="n" type="xs:int"/></xs:sequence><xs:attribute name="k" default="ok"/></xs:complexType></xs:element>
+    </xs:schema></x:import-schema>
+    <x:template match="/"><x:document validation="strict"><r><n>3</n></r></x:document></x:template>"#;
+    check(body, "<input/>", r#"<r k="ok"><n>3</n></r>"#);
+    assert_eq!(
+        serialized(&body.replace(">3<", ">bad<")).unwrap_err().code,
+        "XTTE1510"
+    );
+    check(
+        r#"<x:template match="/"><x:element name="unknown" validation="lax"/></x:template>"#,
+        "<r/>",
+        "<unknown/>",
+    );
+}
+
+#[test]
+fn construction_declaration_errors() {
+    for (body, code) in [
+        (
+            "<x:attribute-set name='a' use-attribute-sets='b'/><x:attribute-set name='b' use-attribute-sets='a'/>",
+            "XTSE0720",
+        ),
+        (
+            "<x:template match='/'><a x:use-attribute-sets='missing'/></x:template>",
+            "XTSE0710",
+        ),
+        (
+            "<x:namespace-alias stylesheet-prefix='bad' result-prefix='p'/>",
+            "XTSE0812",
+        ),
+        (
+            "<x:namespace-alias stylesheet-prefix='p' result-prefix='p'/><x:namespace-alias stylesheet-prefix='p' result-prefix='x'/>",
+            "XTSE0810",
+        ),
+        (
+            "<x:template match='/'><a x:type='p:missing'/></x:template>",
+            "XTSE1520",
+        ),
+        (
+            "<x:template match='/'><x:element name='n' type='xs:int' validation='strip'/></x:template>",
+            "XTSE1505",
+        ),
+        (
+            "<x:template match='/'><x:attribute name='k' type='xs:int'>bad</x:attribute></x:template>",
+            "XTTE1540",
+        ),
+        (
+            "<x:template match='/'><x:document validation='strict'><a/><b/></x:document></x:template>",
+            "XTTE1550",
+        ),
+    ] {
+        assert_eq!(serialized(body).unwrap_err().code, code, "{body}");
+    }
+}
+
+#[test]
+fn schema_resolver_links_relative_includes_and_typed_attributes() {
+    let code = sheet(
+        r#"<x:import-schema schema-location="models/root.xsd"/>
+    <x:template match="/">
+       <x:variable name="v" as="element()"><r x:validation="preserve">
+          <x:attribute name="id" validation="strict">004</x:attribute>
+          <x:element name="n" type="small">2</x:element>
+       </r></x:variable>
+       <result sum="{$v/n + $v/@id}" typed="{data($v/@id) instance of xs:int}"/>
+    </x:template>"#,
+    );
+    let compile = |xml: &str| {
+        Compiler::compile_with_resolver(xml, Default::default(), |uri| {
+            Some(match uri{
+        "models/root.xsd"=>r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="types.xsd"/><xs:attribute name="id" type="xs:int"/></xs:schema>"#,
+        "models/types.xsd"=>r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:simpleType name="small"><xs:restriction base="xs:int"><xs:maxInclusive value="5"/></xs:restriction></xs:simpleType></xs:schema>"#,
+        _=>return None,
+    }.into())
+        })
+    };
+    let doc = Document::from_xml("<doc/>").unwrap();
+    let exe = compile(&code).unwrap();
+    assert_eq!(
+        run(&exe, &doc, Options::default()),
+        r#"<result sum="6" typed="true"/>"#
+    );
+    let bad = compile(&code.replace(">2<", ">6<")).unwrap();
+    assert_eq!(
+        bad.transform(Node::stored(&doc, 0).unwrap(), Options::default())
+            .unwrap_err()
+            .code,
+        "XTTE1540"
+    );
+}
+
+#[test]
+fn validation_reports_missing_invalid_and_namespace_sensitive_types() {
+    let schema = r#"<x:import-schema><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:element name="n" type="xs:integer"/>
+      <xs:attribute name="n" type="xs:integer"/>
+    </xs:schema></x:import-schema>"#;
+    for (body, code) in [
+        ("<missing x:validation='strict'/>", "XTTE1512"),
+        ("<n x:validation='lax'>invalid</n>", "XTTE1515"),
+        (
+            "<a><x:attribute name='n' validation='lax'>bad</x:attribute></a>",
+            "XTTE1515",
+        ),
+        (
+            "<a><x:attribute name='v' type='xs:QName'>p:name</x:attribute></a>",
+            "XTTE1545",
+        ),
+    ] {
+        let xml = format!("{schema}<x:template match='/'>{body}</x:template>");
+        assert_eq!(serialized(&xml).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn document_validation_checks_identity_constraints_at_the_document_boundary() {
+    let body = r#"<x:import-schema>
+    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:element name="r"><xs:complexType><xs:sequence><xs:element name="n" maxOccurs="2">
+        <xs:complexType><xs:attribute name="ref" type="xs:ID"/></xs:complexType>
+      </xs:element></xs:sequence></xs:complexType></xs:element>
+    </xs:schema></x:import-schema>
+    <x:template match="/"><x:document validation="preserve"><r x:validation="strict"><n ref="a"/><n ref="a"/></r></x:document></x:template>"#;
+    check(body, "<doc/>", r#"<r><n ref="a"/><n ref="a"/></r>"#);
+    assert_eq!(
+        serialized(&body.replace("preserve", "strict"))
+            .unwrap_err()
+            .code,
+        "XTTE1555"
+    );
+}
+
+#[test]
+fn stripping_preserves_id_lookup_but_removes_type_annotations() {
+    check(
+        r#"<x:template match="/">
+      <x:variable name="tree"><a x:validation="strip"><b><x:attribute name="ref" type="xs:ID">id1</x:attribute></b></a></x:variable>
+      <out found="{count(id('id1',$tree))}" stripped="{data($tree/a/b/@ref) instance of xs:untypedAtomic}"/>
+    </x:template>"#,
+        "<r/>",
+        r#"<out found="1" stripped="true"/>"#,
     );
 }

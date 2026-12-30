@@ -1,6 +1,8 @@
 use super::*;
 use patterns::Pattern;
 use templates::Policy;
+mod result;
+use result::Declarations;
 const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
 
 // XSLT 3.0 section 3.9.2 gives 2.0 and 3.0 identical semantics. Validate
@@ -32,6 +34,7 @@ fn check_version(value: &str) -> Result<()> {
 #[derive(Clone, Copy)]
 struct Element<'a> {
     doc: &'a Document,
+    declarations: &'a Declarations,
     pre: usize,
 }
 impl<'a> Element<'a> {
@@ -63,7 +66,7 @@ impl<'a> Element<'a> {
                 .map(|pre| Self { pre, ..*e })
         })
         .find_map(|e| {
-            let uri = if key == "space" {
+            let uri = if matches!(key, "space" | "base") {
                 "http://www.w3.org/XML/1998/namespace"
             } else if e.name().uri == XSL {
                 ""
@@ -81,6 +84,13 @@ impl<'a> Element<'a> {
     fn context(self) -> Result<StaticContext> {
         let mut sc = StaticContext::default();
         sc.xslt = true;
+        if let Some(base) = self.option("base") {
+            // Relative references require an absolute ancestor or module URI.
+            if iri_string::types::IriAbsoluteStr::new(base).is_ok() {
+                sc.set_base_uri(base).map_err(|_| error("XTSE0020", base))?;
+            }
+        }
+        sc.schemas = self.declarations.schemas.clone();
         let mut seen = std::collections::HashSet::new();
         for (p, u) in self.doc.namespace_scope(self.pre) {
             if !p.is_empty() && seen.insert(p) {
@@ -150,7 +160,8 @@ impl<'a> Element<'a> {
         children(self.doc, self.pre).filter(move |&i| match self.doc.table().records()[i].kind() {
             NodeKind::Element(_) => true,
             NodeKind::Value(ValueKind::Text) => {
-                self.option("space") == Some("preserve")
+                (self.option("space") == Some("preserve")
+                    && !(self.name().uri == XSL && self.name().local == "attribute-set"))
                     || !self
                         .doc
                         .value(i)
@@ -316,7 +327,7 @@ impl<'a> Element<'a> {
                 let mut attrs = vec![];
                 for (a, v) in e.attrs() {
                     if a.uri != XSL {
-                        attrs.push((a.into(), avt(&sc, v)?));
+                        attrs.push((e.alias(a, true), avt(&sc, v)?));
                     } else if a.local == "version" {
                         check_version(v)?;
                     } else if !matches!(
@@ -325,12 +336,21 @@ impl<'a> Element<'a> {
                             | "default-collation"
                             | "default-mode"
                             | "expand-text"
+                            | "use-attribute-sets"
+                            | "validation"
+                            | "type"
+                            | "inherit-namespaces"
                             | "exclude-result-prefixes"
                     ) {
                         return Err(unsupported(a.local));
                     }
                 }
-                Instruction::Literal(n.into(), attrs, e.body(depth + 1)?)
+                Instruction::Literal(
+                    e.alias(n, false),
+                    attrs,
+                    e.body(depth + 1)?,
+                    e.literal_options()?,
+                )
             } else {
                 match n.local {
                     "variable" | "param" => {
@@ -378,14 +398,25 @@ impl<'a> Element<'a> {
                             sorts,
                         )
                     }
-                    "value-of" => {
+                    "value-of" if e.attr("select").is_some() => {
                         e.check(&["select", "separator"])?;
-                        e.empty()?;
+                        if e.content().next().is_some() {
+                            return Err(error("XTSE0870", "select with content"));
+                        }
                         Instruction::Value(
                             xpath(&sc, e.require("select")?)?,
                             avt(&sc, e.attr("separator").unwrap_or(" "))?,
                         )
                     }
+                    "copy"
+                    | "copy-of"
+                    | "element"
+                    | "attribute"
+                    | "namespace"
+                    | "comment"
+                    | "processing-instruction"
+                    | "document"
+                    | "value-of" => e.construction(&sc, depth)?,
                     "text" => {
                         e.check(&[])?;
                         let mut text = String::new();
@@ -415,6 +446,7 @@ impl<'a> Element<'a> {
     }
 }
 
+mod construction;
 mod declarations;
 mod iteration;
 
@@ -432,7 +464,7 @@ impl Compiler {
         Self::compile_with_resolver(xml, parameters, |_| None)
     }
 
-    /// Resolve xsl:output parameter documents at compile time. The host supplies
+    /// Resolve xsl:import-schema and xsl:output documents. The host supplies
     /// XML for the declared URI, or None for an unavailable resource.
     pub fn compile_with_resolver(
         xml: &str,
@@ -444,7 +476,12 @@ impl Compiler {
         let pre = children(&doc, 0)
             .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
             .ok_or_else(|| error("XTSE0150", "missing stylesheet"))?;
-        let root = Element { doc: &doc, pre };
+        let mut env = Declarations::default();
+        let root = Element {
+            doc: &doc,
+            pre,
+            declarations: &env,
+        };
         if root.name().uri == XSL && root.name().local == "package" {
             return Err(unsupported("xsl:package"));
         }
@@ -462,9 +499,16 @@ impl Compiler {
             ));
         }
         root.require("version")?;
-        root.check(&[])?;
+        root.check(&["default-validation"])?;
+        env = root.declarations(&resolve)?;
+        let root = Element {
+            doc: &doc,
+            pre,
+            declarations: &env,
+        };
         let mut exe = Executable {
             default_mode: root.mode("#default")?,
+            schemas: env.schemas.clone(),
             ..Default::default()
         };
         let mut globals = std::collections::HashSet::new();
@@ -472,11 +516,13 @@ impl Compiler {
         let mut all_modes = vec![];
         let mut pattern_vars = vec![];
         for pre in root.content() {
-            let e = Element { doc: &doc, pre };
+            let e = Element { pre, ..root };
             if doc.name(pre).is_none_or(|n| n.uri != XSL) {
                 return Err(error("XTSE0010", "invalid top-level content"));
             }
             match e.name().local {
+                "import-schema" | "namespace-alias" => (),
+                "attribute-set" => e.attribute_set(&mut exe)?,
                 "output" => e.output(&mut exe.outputs, &resolve)?,
                 "character-map" => e.character_map(&mut exe.outputs)?,
                 "variable" | "param" => {
@@ -507,6 +553,8 @@ impl Compiler {
                     rules.policy = match e.attr("on-no-match").unwrap_or("text-only-copy") {
                         "text-only-copy" => Policy::Text,
                         "shallow-skip" => Policy::ShallowSkip,
+                        "shallow-copy" => Policy::ShallowCopy,
+                        "deep-copy" => Policy::DeepCopy,
                         "deep-skip" => Policy::DeepSkip,
                         "fail" => Policy::Fail,
                         other => return Err(unsupported(other)),
@@ -584,6 +632,7 @@ impl Compiler {
                 return Err(error("XPST0008", name.local));
             }
         }
+        exe.check_sets()?;
         exe.outputs.link()?;
         exe.link_bindings()?;
         Ok(exe)

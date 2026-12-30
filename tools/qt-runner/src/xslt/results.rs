@@ -10,7 +10,7 @@ fn compare(
     case: &Element,
     a: &Element,
     value: &Value,
-    native: Option<&[Item<'_>]>,
+    native: Option<(&[Item<'_>], &yax_db::xslt::Executable)>,
 ) -> Check<bool> {
     let kind = a.name.as_str();
     match kind {
@@ -69,8 +69,8 @@ fn compare(
     if kind == "error" {
         return Ok(false);
     }
-    if let Some(seq) = native {
-        return check_items(set, case, a, value, seq.to_vec());
+    if let Some((seq, exe)) = native {
+        return check_items(set, case, a, value, seq.to_vec(), exe.result_context());
     }
     let doc;
     let items = if let Some(xml) = value["xml"].as_str() {
@@ -83,7 +83,7 @@ fn compare(
     } else {
         return Err(skip("processor supplied no XDM value"));
     };
-    check_items(set, case, a, value, items)
+    check_items(set, case, a, value, items, StaticContext::default())
 }
 
 fn check_items(
@@ -92,10 +92,10 @@ fn check_items(
     a: &Element,
     value: &Value,
     items: Vec<Item<'_>>,
+    mut sc: StaticContext,
 ) -> Check<bool> {
     let kind = a.name.as_str();
     let output = value["serialized"].as_str().map(Ok);
-    let mut sc = StaticContext::default();
     for el in [set.set, case, case.child("result").unwrap_or(a), a] {
         for (key, uri) in &el.attributes {
             if let Some(prefix) = key.strip_prefix("xmlns:") {
@@ -168,7 +168,7 @@ pub(super) fn check_result(
     case: &Element,
     result: &Element,
     response: &Value,
-    native: Option<&[Item<'_>]>,
+    native: Option<(&[Item<'_>], &yax_db::xslt::Executable)>,
 ) -> Check<()> {
     if compare(set, case, result, response, native)? {
         Ok(())

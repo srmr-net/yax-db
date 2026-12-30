@@ -106,6 +106,7 @@ fn call<'a>(
         && matches!(
             name,
             "data"
+                | "copy-of"
                 | "string"
                 | "number"
                 | "normalize-space"
@@ -144,6 +145,10 @@ fn call<'a>(
         "error" => return Err((FOER0000, "explicit error")),
         "true" | "false" => Boolean(name == "true"),
         "default-collation" => String(default.uri().into()),
+        "copy-of" => return input.into_iter().map(|item| match item {
+            Item::Node(n) => n.copied(true).map(Item::Node).map_err(|code| (code, "cannot copy node")),
+            other => Ok(other),
+        }).collect(),
         "current" => return ctx.current.clone().map(|item| vec![item])
             .ok_or((crate::query::ErrorCode::XTDE1360, "absent current item")),
         "current-group" => return ctx.group.as_ref().map(|g| g.members.clone())

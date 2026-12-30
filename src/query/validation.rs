@@ -64,7 +64,7 @@ impl StaticContext {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Mode {
+pub(crate) enum Mode {
     Strict,
     Lax,
     Type(TypeId),
@@ -75,6 +75,14 @@ impl Mode {
         self,
         registry: &SchemaRegistry,
         input: &[Item<'a>],
+    ) -> Result<Node<'a>, (ErrorCode, String)> {
+        self.validate_node(registry, input, false)
+    }
+    pub(crate) fn validate_node<'a>(
+        self,
+        registry: &SchemaRegistry,
+        input: &[Item<'a>],
+        xslt: bool,
     ) -> Result<Node<'a>, (ErrorCode, String)> {
         let bad = || (XQTY0030, "validate requires one element or document".into());
         let [Item::Node(n)] = input else {
@@ -122,15 +130,23 @@ impl Mode {
             ));
         }
         let validate = |doc: &Document| {
+            let document = n.kind() == NodeKind::Document;
+            let lax = self == Mode::Lax;
             registry
-                .validate_as(
-                    doc,
-                    explicit,
-                    self == Mode::Lax,
-                    n.kind() == NodeKind::Document,
-                )
+                .validate_tree(doc, explicit, lax, document, xslt && !document)
                 .map(|a| a.validated.unwrap_or_default())
-                .map_err(|e| (XQDY0027, e.to_string()))
+                .map_err(|e| {
+                    // Retry a failed document without identity checks to distinguish
+                    // document-level constraints from invalid element content.
+                    let code = if xslt && document
+                        && registry.validate_tree(doc, explicit, lax, false, true).is_ok()
+                    {
+                        ErrorCode::XTTE1555
+                    } else {
+                        XQDY0027
+                    };
+                    (code, e.to_string())
+                })
         };
         let types = validate(doc)?;
         if !types.defaults.is_empty() || !types.unavailable.is_empty() {
@@ -204,7 +220,7 @@ impl SchemaRegistry {
         }
         true
     }
-    pub(super) fn namespace_sensitive(&self, key: &str) -> bool {
+    pub(crate) fn namespace_sensitive(&self, key: &str) -> bool {
         if let Some(id) = self.by_key(key) {
             matches!(
                 self.annotation_key(self.base_kind(id)).as_str(),
