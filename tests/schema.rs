@@ -242,3 +242,37 @@ fn attribution_checks_cover_extensions_repetition_and_substitution_groups() {
     }
     SchemaRegistry::default().load_xsd(&schema("<s:complexType name='A'><s:sequence><s:element name='x' minOccurs='2' maxOccurs='2'/><s:element name='x'/></s:sequence></s:complexType>")).unwrap();
 }
+
+#[test]
+fn mixed_content_can_be_restricted_to_a_simple_value_only_if_emptiable() {
+    let body = r#"<s:complexType name="Base" mixed="true"><s:sequence><s:element name="a" minOccurs="0"/></s:sequence>
+    <s:attribute name="key" use="required" type="s:int"/></s:complexType>
+    <s:complexType name="Number"><s:simpleContent><s:restriction base="t:Base">
+      <s:simpleType><s:restriction base="s:int"><s:minInclusive value="1"/></s:restriction></s:simpleType>
+    </s:restriction></s:simpleContent></s:complexType>
+    <s:complexType name="Extended"><s:simpleContent><s:extension base="t:Number"><s:attribute name="unit"/></s:extension></s:simpleContent></s:complexType>
+    <s:complexType name="Narrow"><s:simpleContent><s:restriction base="t:Extended">
+      <s:maxInclusive value="10"/>
+    </s:restriction></s:simpleContent></s:complexType>
+    <s:element name="r" type="t:Narrow"/>"#;
+    let mut registry = SchemaRegistry::default();
+    registry.load_xsd(&schema(body)).unwrap();
+    for (value, valid) in [
+        ("3", true),
+        ("0", false),
+        ("11", false),
+        ("NaN", false),
+        ("<a/>", false),
+    ] {
+        let doc = Document::from_xml(&format!("<r xmlns='urn:test' key='4' unit='m'>{value}</r>"))
+            .unwrap();
+        assert_eq!(registry.validate(&doc).is_ok(), valid, "{value}");
+    }
+    for bad in [
+        body.replace("maxInclusive value=\"10\"", "minInclusive value=\"0\""),
+        body.replace("minOccurs=\"0\"", "minOccurs=\"1\""),
+        body.replace("mixed=\"true\"", "mixed=\"false\""),
+    ] {
+        assert!(SchemaRegistry::default().load_xsd(&schema(&bad)).is_err());
+    }
+}

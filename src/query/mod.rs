@@ -172,6 +172,9 @@ impl BindingType {
             }),
         ))
     }
+    pub(crate) fn matches_node(&self, node: &Node<'_>) -> bool {
+        self.0.matches(&[Item::Node(node.clone())])
+    }
     pub(crate) fn allows_empty(&self) -> bool {
         self.0.matches(&[])
     }

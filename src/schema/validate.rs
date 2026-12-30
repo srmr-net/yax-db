@@ -429,7 +429,7 @@ impl SchemaRegistry {
                         .rev()
                         .map(|(i, q)| (*i, self.elements.get(q).unwrap_or(&wildcard))),
                 );
-            } else if current != any {
+            } else if current != any || self.types[id.0].simple_content {
                 if !model.input.is_empty() {
                     return Err(error(pre, "element inside simple content"));
                 }

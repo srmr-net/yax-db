@@ -166,10 +166,12 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   support shallow and deep copies, dynamic names and namespace fixup.
   [Schema-aware construction](xslt-design.md#schema-aware-construction)
   supports inline and host-resolved schemas, typed results, defaults and
-  document identity checks. Attribute sets and namespace aliases work within
-  one stylesheet module. Schema-aware patterns and some XSD derivations remain pending.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 4,616 passes
-  and 523 failures. `fn:transform()` integration and version 4.0 remain pending.
+  document identity checks. Typed match patterns share XPath schema tests.
+  XSD supports simple restrictions of emptiable mixed content.
+  [Stylesheet modules](xslt-design.md#stylesheet-modules-and-import-precedence)
+  support includes, imports, precedence, `xsl:apply-imports` and `xsl:next-match`.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 4,877 passes
+  and 444 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

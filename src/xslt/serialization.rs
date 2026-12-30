@@ -19,6 +19,21 @@ pub(super) struct Definition {
     pub uses: Vec<QName>,
 }
 impl Definitions {
+    // Each level has already checked conflicts between declarations of equal precedence.
+    pub fn overlay(&mut self, higher: Self) {
+        fn merge(low: &mut Definition, high: Definition) {
+            low.params.values.extend(high.params.values);
+            low.params.cdata.extend(high.params.cdata);
+            low.params.suppress.extend(high.params.suppress);
+            low.params.replacements.extend(high.params.replacements);
+            low.uses.extend(high.uses);
+        }
+        merge(&mut self.principal, higher.principal);
+        for (name, definition) in higher.named {
+            merge(self.named.entry(name).or_default(), definition);
+        }
+        self.maps.extend(higher.maps);
+    }
     pub fn link(&mut self) -> Result<()> {
         // Resolve forward references once. Later maps override earlier ones,
         // and explicit entries override every inherited mapping.

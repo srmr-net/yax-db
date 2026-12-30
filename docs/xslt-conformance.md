@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **4,616 passed (34.24%)**. Indexed and scan-only runs produced identical
+in scope, **4,877 passed (36.18%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 4,616 | 3,820 result assertions and expected errors during compilation (197), transformation (584) and serialization (15) |
-| FAIL | 523 | 411 unexpected compiler errors, 21 unexpected dynamic errors and 91 result mismatches |
-| UNSUPPORTED | 2,856 | Missing language features or unsupported catalog setup |
-| SKIP | 5,486 | Dependency or resource gates |
+| PASS | 4,877 | 4,045 result assertions and expected errors during compilation (222), transformation (595) and serialization (15) |
+| FAIL | 444 | 327 unexpected compiler errors, 23 unexpected dynamic errors and 94 result mismatches |
+| UNSUPPORTED | 2,672 | Missing language features or unsupported catalog setup |
+| SKIP | 5,488 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -36,17 +36,18 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Schema-aware construction](xslt-design.md#schema-aware-construction),
-attribute sets and namespace aliases added 405 passes. Two earlier passes
-(`validation-0103b` and `validation-0105b`) now skip because they require
-a non-schema-aware processor. No earlier pass became a failure. Of 586
-previously skipped cases now exercised, 305 passed, 115 failed and 166
-reached an unsupported feature.
+[Module linking and dispatch](xslt-design.md#stylesheet-modules-and-import-precedence),
+schema-aware patterns and XSD derivation changes added 261 passes. All 4,616
+previous passes remain green. Of the new passes, 170 were unsupported and
+91 were failures. Another 21 previously unsupported cases now fail.
 
-All executed attribute-set (43) and namespace-alias (19) cases pass.
-The `import-schema` set has 135 passes and 16 failures. The `validation`
-set has 20 passes and 12 failures. Remaining gaps include schema-aware
-patterns, XSD derivation and external schema resolution.
+The `import` and `include` sets pass 29 and 10 cases respectively, with
+no failures. Nine import cases and four include cases remain unsupported.
+The `next-match` set has 31 passes, eight unsupported cases and one failure
+involving a stylesheet function. The `import-schema` set has 153 passes
+and eight failures. The `validation` set has 24 passes and three failures.
+Two newly executed attribute-set cases still report result mismatches.
+
 The runner validates strict and lax source documents against catalog
 schemas and evaluates result assertions with the stylesheet's schema registry.
 
@@ -56,7 +57,7 @@ general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
 The largest unsupported groups are catalog packages (329), `xsl:strip-space`
-(210), catalog sources (210) and `xsl:result-document` (169).
+(212), catalog sources (211) and `xsl:result-document` (179).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

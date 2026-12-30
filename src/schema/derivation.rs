@@ -120,7 +120,10 @@ impl SchemaRegistry {
                         let def = &self.types[id.0];
                         def.inline_value.or((!def.complex).then_some(id))
                     });
-                if value_base.is_none_or(|id| !self.simple_subtype(item, id)) {
+                // A restriction may replace emptiable mixed content with an
+                // inline simple type. The effective particle is checked below.
+                let mixed_base = base.mixed && t.simple_content && t.method == RESTRICTION;
+                if !mixed_base && value_base.is_none_or(|id| !self.simple_subtype(item, id)) {
                     return Err(invalid(
                         "inline simple content does not restrict base value type",
                     ));
@@ -129,7 +132,8 @@ impl SchemaRegistry {
             if t.simple_content {
                 if t.mixed
                     || t.content.is_some()
-                    || (base.complex && !base.simple_content)
+                    || (base.complex && !base.simple_content
+                        && !(base.mixed && t.method == RESTRICTION && t.inline_value.is_some()))
                     || (!base.complex && t.method == RESTRICTION)
                 {
                     return Err(invalid("illegal simple content derivation"));
@@ -456,7 +460,13 @@ impl SchemaRegistry {
             return Ok(());
         }
         let invalid = |msg: &str| Invalid(format!("{msg} for {:?}", t.name));
-        let Some(root) = self.chain(parent).find(|d| {
+        // Facets follow the effective simple value. The complex base chain
+        // independently determines inherited attributes and particle restrictions.
+        let value_chain = || std::iter::successors(Some(parent), |id| {
+            let d = &self.types[id.0];
+            d.inline_value.or(d.base)
+        });
+        let Some(root) = value_chain().map(|id| &self.types[id.0]).find(|d| {
             d.list_item.is_some()
                 || !d.union_members.is_empty()
                 || d.name.as_ref().is_some_and(|q| q.uri == XSD)
@@ -464,10 +474,11 @@ impl SchemaRegistry {
             return Ok(());
         };
         let local = root.name.as_ref().map_or("", |q| q.local.as_str());
-        let decimal = self.derives_from(parent, self.names[&name(XSD, "decimal")]);
-        let integer = self.derives_from(parent, self.names[&name(XSD, "integer")]);
+        let has_base = |local| value_chain().any(|id| id == self.names[&name(XSD, local)]);
+        let decimal = has_base("decimal");
+        let integer = has_base("integer");
         let length_allowed = root.list_item.is_some()
-            || self.derives_from(parent, self.names[&name(XSD, "string")])
+            || has_base("string")
             || matches!(
                 local,
                 "hexBinary" | "base64Binary" | "anyURI" | "QName" | "NOTATION"
@@ -515,8 +526,8 @@ impl SchemaRegistry {
             return Err(invalid("conflicting facets"));
         }
         let mut fixed = HashMap::new();
-        for d in self
-            .chain(parent)
+        for d in value_chain()
+            .map(|id| &self.types[id.0])
             .collect::<Vec<_>>()
             .into_iter()
             .rev()

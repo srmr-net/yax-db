@@ -7,7 +7,6 @@ pub(super) struct Declarations {
     pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
     aliases: HashMap<String, (String, String)>,
     sets: HashSet<QName>,
-    validation: Validation,
 }
 
 fn mode(s: &str) -> Result<Validation> {
@@ -37,111 +36,99 @@ impl<'a> Element<'a> {
         Ok((prefix.into(), uri.into()))
     }
     pub(super) fn declarations(
-        self,
+        graph: &'a modules::Modules,
+        empty: &'a Declarations,
         resolve: &impl Fn(&str) -> Option<String>,
     ) -> Result<Declarations> {
         let mut env = Declarations {
             schemas: StaticContext::default().schemas,
-            validation: match self.attr("default-validation").unwrap_or("strip").trim() {
-                "strip" => Validation::Strip,
-                "preserve" => Validation::Preserve,
-                other => return Err(error("XTSE0020", other)),
-            },
             ..Default::default()
         };
         let mut sources = vec![];
-        for pre in self.content() {
-            if self.doc.name(pre).is_none_or(|n| n.uri != XSL) {
-                continue;
-            }
-            let e = Self { pre, ..self };
-            match e.name().local {
-                "attribute-set" => {
-                    let name = e.require("name")?;
-                    env.sets.insert(e.qname(name).map_err(|err| {
-                        if name.contains(':') {
-                            err
-                        } else {
-                            error("XTSE0020", name)
-                        }
-                    })?);
-                }
-                "namespace-alias" => {
-                    e.check(&["stylesheet-prefix", "result-prefix"])?;
-                    e.empty()?;
-                    let (_, uri) = e.prefix("stylesheet-prefix")?;
-                    let result = e.prefix("result-prefix")?;
-                    if env.aliases.get(&uri).is_some_and(|old| old.1 != result.1) {
-                        return Err(error("XTSE0810", uri));
+        let mut highest = HashMap::new();
+        for (rank, level) in graph.levels.iter().enumerate() {
+            let mut aliases = HashMap::new();
+            for &(file, pre) in &level.entries {
+                let e = graph.files[file].element(pre, empty);
+                match e.name().local {
+                    "attribute-set" => {
+                        let name = e.require("name")?;
+                        env.sets.insert(e.qname(name).map_err(|err| {
+                            if name.contains(':') {
+                                err
+                            } else {
+                                error("XTSE0020", name)
+                            }
+                        })?);
                     }
-                    env.aliases.insert(uri, result);
-                }
-                "import-schema" => {
-                    e.check(&["namespace", "schema-location"])?;
-                    let mut content = e.content();
-                    let mut namespace = e.attr("namespace").unwrap_or("");
-                    let xml = match (e.attr("schema-location"), content.next(), content.next()) {
-                        (Some(loc), None, None) => {
-                            resolve(loc).ok_or_else(|| error("XTSE0165", loc))?
+                    "namespace-alias" => {
+                        e.check(&["stylesheet-prefix", "result-prefix"])?;
+                        e.empty()?;
+                        let (_, uri) = e.prefix("stylesheet-prefix")?;
+                        let result = e.prefix("result-prefix")?;
+                        if aliases
+                            .insert(uri.clone(), result.1.clone())
+                            .is_some_and(|old| old != result.1)
+                        {
+                            return Err(error("XTSE0810", uri));
                         }
-                        (None, Some(child), None) => {
-                            let schema = Self { pre: child, ..e };
-                            if self.doc.name(child).is_none_or(|n| {
-                                n.local != "schema" || n.uri != "http://www.w3.org/2001/XMLSchema"
-                            }) {
-                                return Err(error("XTSE0010", "expected xs:schema"));
+                        env.aliases.insert(uri, result);
+                    }
+                    "import-schema" => {
+                        e.check(&["namespace", "schema-location"])?;
+                        let mut content = e.content();
+                        let mut namespace = e.attr("namespace").unwrap_or("");
+                        let xml = match (e.attr("schema-location"), content.next(), content.next())
+                        {
+                            (Some(loc), None, None) => {
+                                resolve(modules::resource(&e.location(loc)?))
+                                    .ok_or_else(|| error("XTSE0165", loc))?
                             }
-                            let target = schema.attr("targetNamespace").unwrap_or("");
-                            if e.attr("namespace").is_some() && namespace != target {
-                                return Err(error("XTSE0215", "schema namespace mismatch"));
+                            (None, Some(child), None) => {
+                                let schema = Self { pre: child, ..e };
+                                if e.doc.name(child).is_none_or(|n| {
+                                    n.local != "schema"
+                                        || n.uri != "http://www.w3.org/2001/XMLSchema"
+                                }) {
+                                    return Err(error("XTSE0010", "expected xs:schema"));
+                                }
+                                let target = schema.attr("targetNamespace").unwrap_or("");
+                                if e.attr("namespace").is_some() && namespace != target {
+                                    return Err(error("XTSE0215", "schema namespace mismatch"));
+                                }
+                                namespace = target;
+                                let mut bytes = Vec::new();
+                                e.doc
+                                    .write_subtree(child, &mut bytes)
+                                    .map_err(|v| error("XTSE0165", v.to_string()))?;
+                                String::from_utf8(bytes)
+                                    .map_err(|v| error("XTSE0165", v.to_string()))?
                             }
-                            namespace = target;
-                            let mut bytes = Vec::new();
-                            e.doc
-                                .write_subtree(child, &mut bytes)
-                                .map_err(|v| error("XTSE0165", v.to_string()))?;
-                            String::from_utf8(bytes)
-                                .map_err(|v| error("XTSE0165", v.to_string()))?
-                        }
-                        (None, None, None) => {
-                            return Err(unsupported("schema import without a location"));
-                        }
-                        _ => return Err(error("XTSE0010", "invalid schema import")),
-                    };
-                    let location = e
-                        .attr("schema-location")
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("inline-{pre}.xsd"));
-                    let location = if iri_string::types::IriAbsoluteStr::new(&location).is_ok() {
-                        location
-                    } else {
-                        let base = iri_string::types::IriAbsoluteStr::new("xslt:/module/").unwrap();
-                        let base = e
-                            .option("base")
-                            .map(|s| {
-                                iri_string::types::IriReferenceStr::new(s)
-                                    .map(|r| r.resolve_against(base).to_string())
-                            })
-                            .transpose()
-                            .map_err(|_| error("XTSE0220", "invalid schema base"))?
-                            .unwrap_or_else(|| base.to_string());
-                        let base = iri_string::types::IriAbsoluteStr::new(&base)
-                            .map_err(|_| error("XTSE0220", "invalid schema base"))?;
-                        iri_string::types::IriReferenceStr::new(&location)
-                            .map_err(|_| error("XTSE0220", "invalid schema location"))?
-                            .resolve_against(base)
-                            .to_string()
-                    };
-                    sources.push((location, Arc::from(xml), Some(namespace.to_owned())));
+                            (None, None, None) => {
+                                return Err(unsupported("schema import without a location"));
+                            }
+                            _ => return Err(error("XTSE0010", "invalid schema import")),
+                        };
+                        let location = e
+                            .attr("schema-location")
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("inline-{file}-{pre}.xsd"));
+                        let location = e.location(&location)?;
+                        highest.insert(namespace.to_owned(), rank);
+                        sources.push((rank, location, Arc::from(xml), namespace.to_owned()));
+                    }
+                    _ => (),
                 }
-                _ => (),
             }
         }
         if !sources.is_empty() {
+            let sources = sources
+                .into_iter()
+                .filter(|(rank, _, _, ns)| highest[ns] == *rank)
+                .map(|(_, location, xml, ns)| (location, xml, Some(ns)))
+                .collect();
             Arc::make_mut(&mut env.schemas)
-                .load_xsd_sources(sources, |uri| {
-                    resolve(uri.strip_prefix("xslt:/module/").unwrap_or(uri))
-                })
+                .load_xsd_sources(sources, |uri| resolve(modules::resource(uri)))
                 .map_err(|v| match v {
                     crate::schema::SchemaError::Unsupported(message) => {
                         unsupported(format!("schema component: {message}"))
@@ -195,7 +182,7 @@ impl<'a> Element<'a> {
                 "type and validation are mutually exclusive",
             )),
             (Some(s), None) => mode(s),
-            (None, None) => Ok(self.declarations.validation),
+            (None, None) => mode(self.option("default-validation").unwrap_or("strip")),
             (None, Some(s)) => {
                 let mut q = self.qname(s).map_err(|_| error("XTSE1520", s))?;
                 if !s.contains(':') && !s.starts_with("Q{") {

@@ -1,6 +1,7 @@
 use super::*;
 use patterns::Pattern;
 use templates::Policy;
+mod modules;
 mod result;
 use result::Declarations;
 const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
@@ -34,6 +35,7 @@ fn check_version(value: &str) -> Result<()> {
 #[derive(Clone, Copy)]
 struct Element<'a> {
     doc: &'a Document,
+    uri: &'a str,
     declarations: &'a Declarations,
     pre: usize,
 }
@@ -433,6 +435,10 @@ impl<'a> Element<'a> {
                         }
                         e.text(&text)?
                     }
+                    "apply-imports" | "next-match" => {
+                        e.check(&[])?;
+                        Instruction::Resume(n.local == "apply-imports", e.arguments(depth, 0)?)
+                    }
                     "call-template" => {
                         e.check(&["name"])?;
                         let name = e.qname(e.require("name")?)?;
@@ -464,7 +470,7 @@ impl Compiler {
         Self::compile_with_resolver(xml, parameters, |_| None)
     }
 
-    /// Resolve xsl:import-schema and xsl:output documents. The host supplies
+    /// Resolve stylesheet modules, XML schemas and output documents. The host supplies
     /// XML for the declared URI, or None for an unavailable resource.
     pub fn compile_with_resolver(
         xml: &str,
@@ -472,159 +478,165 @@ impl Compiler {
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Executable> {
         let mut static_context = DynamicContext::default();
-        let doc = Document::from_xml(xml).map_err(|e| error("XTSE0010", e.to_string()))?;
-        let pre = children(&doc, 0)
-            .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
-            .ok_or_else(|| error("XTSE0150", "missing stylesheet"))?;
-        let mut env = Declarations::default();
-        let root = Element {
-            doc: &doc,
-            pre,
-            declarations: &env,
-        };
-        if root.name().uri == XSL && root.name().local == "package" {
-            return Err(unsupported("xsl:package"));
-        }
-        if root.name().uri != XSL
-            && root
-                .attrs()
-                .any(|(n, _)| n.uri == XSL && n.local == "version")
-        {
-            return Err(unsupported("simplified stylesheet"));
-        }
-        if root.name().uri != XSL || !matches!(root.name().local, "stylesheet" | "transform") {
-            return Err(error(
-                "XTSE0150",
-                "expected xsl:stylesheet or xsl:transform",
-            ));
-        }
-        root.require("version")?;
-        root.check(&["default-validation"])?;
-        env = root.declarations(&resolve)?;
-        let root = Element {
-            doc: &doc,
-            pre,
-            declarations: &env,
-        };
+        let empty = Declarations::default();
+        let graph = modules::Modules::load(xml, &resolve, &empty)?;
+        let env = Element::declarations(&graph, &empty, &resolve)?;
+        let root = graph.files[0].root(&env);
         let mut exe = Executable {
             default_mode: root.mode("#default")?,
             schemas: env.schemas.clone(),
             ..Default::default()
         };
         let mut globals = std::collections::HashSet::new();
-        let mut declarations = std::collections::HashSet::new();
+        let mut global_ids = HashMap::new();
         let mut all_modes = vec![];
         let mut pattern_vars = vec![];
-        for pre in root.content() {
-            let e = Element { pre, ..root };
-            if doc.name(pre).is_none_or(|n| n.uri != XSL) {
-                return Err(error("XTSE0010", "invalid top-level content"));
-            }
-            match e.name().local {
-                "import-schema" | "namespace-alias" => (),
-                "attribute-set" => e.attribute_set(&mut exe)?,
-                "output" => e.output(&mut exe.outputs, &resolve)?,
-                "character-map" => e.character_map(&mut exe.outputs)?,
-                "variable" | "param" => {
-                    let mut b = e.binding(true, 0)?;
-                    if !globals.insert(b.name.clone()) {
-                        return Err(error("XTSE0630", b.name.local));
-                    }
-                    if e.flag("static")? {
-                        let supplied = parameters.remove(&b.name);
-                        b.freeze(&mut static_context, supplied)?;
-                    }
-                    exe.globals.push(b);
-                }
-                "mode" => {
-                    e.check(&["name", "on-no-match", "on-multiple-match", "streamable"])?;
-                    e.flag("streamable")?;
-                    e.empty()?;
-                    let mode = e.attr("name").map(|s| e.qname(s)).transpose()?;
-                    if !declarations.insert(mode.clone()) {
-                        return Err(error("XTSE0545", "duplicate mode"));
-                    }
-                    let rules = exe.modes.entry(mode).or_default();
-                    rules.fail_ties = match e.attr("on-multiple-match").unwrap_or("use-last") {
-                        "use-last" => false,
-                        "fail" => true,
-                        _ => return Err(error("XTSE0020", "invalid on-multiple-match")),
-                    };
-                    rules.policy = match e.attr("on-no-match").unwrap_or("text-only-copy") {
-                        "text-only-copy" => Policy::Text,
-                        "shallow-skip" => Policy::ShallowSkip,
-                        "shallow-copy" => Policy::ShallowCopy,
-                        "deep-copy" => Policy::DeepCopy,
-                        "deep-skip" => Policy::DeepSkip,
-                        "fail" => Policy::Fail,
-                        other => return Err(unsupported(other)),
-                    };
-                }
-                "template" => {
-                    e.check(&["name", "match", "priority", "mode"])?;
-                    let id = exe.bodies.len();
-                    if let Some(name) = e.attr("name")
-                        && exe.named.insert(e.qname(name)?, id).is_some()
-                    {
-                        return Err(error("XTSE0660", name));
-                    }
-                    exe.bodies.push(e.body(0)?);
-                    let Some(source) = e.attr("match") else {
-                        if e.attr("name").is_none()
-                            || e.attr("mode").is_some()
-                            || e.attr("priority").is_some()
-                        {
-                            return Err(error("XTSE0500", "invalid named template"));
+        for (rank, level) in graph.levels.iter().enumerate() {
+            let mut declarations = std::collections::HashSet::new();
+            let mut names = std::collections::HashSet::new();
+            let mut variables = std::collections::HashSet::new();
+            let mut outputs = serialization::Definitions::default();
+            let precedence = templates::Precedence {
+                rank,
+                first: level.first,
+            };
+            for &(file, pre) in &level.entries {
+                let e = graph.files[file].element(pre, &env);
+                match e.name().local {
+                    "import-schema" | "namespace-alias" => (),
+                    "attribute-set" => e.attribute_set(&mut exe)?,
+                    "output" => e.output(&mut outputs, &|uri| {
+                        resolve(modules::resource(&e.location(uri).ok()?))
+                    })?,
+                    "character-map" => e.character_map(&mut outputs)?,
+                    "variable" | "param" => {
+                        let mut b = e.binding(true, 0)?;
+                        if !variables.insert(b.name.clone()) {
+                            return Err(error("XTSE0630", b.name.local));
                         }
-                        continue;
-                    };
-                    let priority = e
-                        .attr("priority")
-                        .map(|s| {
-                            s.trim()
-                                .parse::<Decimal>()
-                                .map_err(|_| error("XTSE0530", s))
-                        })
-                        .transpose()?;
-                    let modes = e.attr("mode").unwrap_or("#default").trim();
-                    if modes.is_empty() {
-                        return Err(error("XTSE0550", "empty mode"));
-                    }
-                    let sc = e.context()?;
-                    for part in patterns::split(source, '|')? {
-                        let (pattern, p) = Pattern::compile(
-                            &sc,
-                            e.option("xpath-default-namespace").unwrap_or(""),
-                            part,
-                        )?;
-                        pattern_vars.extend(pattern.variables().cloned());
-                        let p = priority.unwrap_or(p);
-                        if modes == "#all" {
-                            all_modes.push((pattern, p, id));
-                            continue;
+                        if e.flag("static")? {
+                            let supplied = parameters.remove(&b.name);
+                            b.freeze(&mut static_context, supplied)?;
                         }
-                        let mut seen = std::collections::HashSet::new();
-                        for s in modes.split_ascii_whitespace() {
-                            let mode = e.mode(s)?;
-                            if !seen.insert(mode.clone()) {
-                                return Err(error("XTSE0550", s));
+                        globals.insert(b.name.clone());
+                        if let Some(&id) = global_ids.get(&b.name) {
+                            exe.globals[id] = b;
+                        } else {
+                            global_ids.insert(b.name.clone(), exe.globals.len());
+                            exe.globals.push(b);
+                        }
+                    }
+                    "mode" => {
+                        e.check(&["name", "on-no-match", "on-multiple-match", "streamable"])?;
+                        e.flag("streamable")?;
+                        e.empty()?;
+                        let mode = e.attr("name").map(|s| e.qname(s)).transpose()?;
+                        if !declarations.insert(mode.clone()) {
+                            return Err(error("XTSE0545", "duplicate mode"));
+                        }
+                        let rules = exe.modes.entry(mode).or_default();
+                        if let Some(policy) = e.attr("on-multiple-match") {
+                            rules.fail_ties = match policy {
+                                "use-last" => false,
+                                "fail" => true,
+                                _ => return Err(error("XTSE0020", "invalid on-multiple-match")),
+                            };
+                        }
+                        if let Some(policy) = e.attr("on-no-match") {
+                            rules.policy = match policy {
+                                "text-only-copy" => Policy::Text,
+                                "shallow-skip" => Policy::ShallowSkip,
+                                "shallow-copy" => Policy::ShallowCopy,
+                                "deep-copy" => Policy::DeepCopy,
+                                "deep-skip" => Policy::DeepSkip,
+                                "fail" => Policy::Fail,
+                                other => return Err(unsupported(other)),
+                            };
+                        }
+                    }
+                    "template" => {
+                        e.check(&["name", "match", "priority", "mode"])?;
+                        let id = exe.bodies.len();
+                        if let Some(name) = e.attr("name") {
+                            let q = e.qname(name)?;
+                            if !names.insert(q.clone()) {
+                                return Err(error("XTSE0660", name));
                             }
-                            exe.modes
-                                .entry(mode)
-                                .or_default()
-                                .add(pattern.clone(), p, id);
+                            exe.named.insert(q, id);
+                        }
+                        exe.bodies.push(e.body(0)?);
+                        let Some(source) = e.attr("match") else {
+                            if e.attr("name").is_none()
+                                || e.attr("mode").is_some()
+                                || e.attr("priority").is_some()
+                            {
+                                return Err(error("XTSE0500", "invalid named template"));
+                            }
+                            continue;
+                        };
+                        let priority = e
+                            .attr("priority")
+                            .map(|s| {
+                                s.trim()
+                                    .parse::<Decimal>()
+                                    .map_err(|_| error("XTSE0530", s))
+                            })
+                            .transpose()?;
+                        let modes = e.attr("mode").unwrap_or("#default").trim();
+                        if modes.is_empty() {
+                            return Err(error("XTSE0550", "empty mode"));
+                        }
+                        let sc = e.context()?;
+                        let parts = patterns::split(source, '|')?;
+                        if parts.len() > 1 && parts.iter().any(|s| s.starts_with('.')) {
+                            return Err(error(
+                                "XTSE0340",
+                                "predicate pattern cannot be a union branch",
+                            ));
+                        }
+                        for (branch, part) in parts.into_iter().enumerate() {
+                            // With an explicit priority a union is one rule. Otherwise
+                            // each alternative participates separately in next-match.
+                            let branch = if priority.is_some() { 0 } else { branch };
+                            let (pattern, p) = Pattern::compile(
+                                &sc,
+                                e.option("xpath-default-namespace").unwrap_or(""),
+                                part,
+                            )?;
+                            pattern_vars.extend(pattern.variables().cloned());
+                            let p = priority.unwrap_or(p);
+                            if modes == "#all" {
+                                all_modes.push((pattern, p, id, precedence, branch));
+                                continue;
+                            }
+                            let mut seen = std::collections::HashSet::new();
+                            for s in modes.split_ascii_whitespace() {
+                                let mode = e.mode(s)?;
+                                if !seen.insert(mode.clone()) {
+                                    return Err(error("XTSE0550", s));
+                                }
+                                exe.modes.entry(mode).or_default().add(
+                                    pattern.clone(),
+                                    p,
+                                    id,
+                                    precedence,
+                                    branch,
+                                );
+                            }
                         }
                     }
+                    name => return Err(unsupported(format!("xsl:{name}"))),
                 }
-                name => return Err(unsupported(format!("xsl:{name}"))),
             }
+            exe.outputs.overlay(outputs);
         }
         exe.modes.entry(None).or_default();
         exe.modes.entry(exe.default_mode.clone()).or_default();
-        for (pattern, p, id) in all_modes {
-            exe.all_modes.add(pattern.clone(), p, id);
+        for (pattern, p, id, precedence, branch) in all_modes {
+            exe.all_modes
+                .add(pattern.clone(), p, id, precedence, branch);
             for rules in exe.modes.values_mut() {
-                rules.add(pattern.clone(), p, id);
+                rules.add(pattern.clone(), p, id, precedence, branch);
             }
         }
         for name in pattern_vars {

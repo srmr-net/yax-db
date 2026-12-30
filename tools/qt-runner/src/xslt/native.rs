@@ -105,7 +105,8 @@ pub(super) fn run(
         .chain(env.into_iter().flat_map(|v| &v.children))
     {
         match e.name.as_str() {
-            "stylesheet" if e.get("role") != "secondary" && sheet.is_none() => sheet = Some(e),
+            "stylesheet" if e.get("role") == "secondary" => (),
+            "stylesheet" if sheet.is_none() => sheet = Some(e),
             "source" if e.get("role") == "." && input.is_none() => input = Some(e),
             "param" => (),
             "schema"

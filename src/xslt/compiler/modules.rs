@@ -1,0 +1,199 @@
+//! Includes splice declarations into the same precedence level. Imports form
+//! a postorder tree, so every subtree occupies a contiguous interval.
+use super::*;
+use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
+
+pub(super) struct Module {
+    doc: Document,
+    root: usize,
+    uri: String,
+}
+impl Module {
+    pub(super) fn element<'a>(&'a self, pre: usize, declarations: &'a Declarations) -> Element<'a> {
+        Element {
+            doc: &self.doc,
+            pre,
+            declarations,
+            uri: &self.uri,
+        }
+    }
+    pub(super) fn root<'a>(&'a self, declarations: &'a Declarations) -> Element<'a> {
+        self.element(self.root, declarations)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Level {
+    pub first: usize,
+    pub entries: Vec<(usize, usize)>,
+}
+#[derive(Default)]
+pub(super) struct Modules {
+    pub files: Vec<Module>,
+    pub levels: Vec<Level>,
+}
+const BASE: &str = "xslt:/module/";
+pub(super) fn resource(uri: &str) -> &str {
+    uri.strip_prefix(BASE).unwrap_or(uri)
+}
+fn join(base: &str, href: &str) -> Result<String> {
+    let base = IriAbsoluteStr::new(base).map_err(|_| error("XTSE0165", base))?;
+    Ok(IriReferenceStr::new(href)
+        .map_err(|_| error("XTSE0165", href))?
+        .resolve_against(base)
+        .to_string())
+}
+impl Element<'_> {
+    pub(super) fn location(self, href: &str) -> Result<String> {
+        let mut base = self.uri.to_owned();
+        let mut path = vec![];
+        let mut current = Some(self.pre);
+        while let Some(pre) = current {
+            let e = Self { pre, ..self };
+            if let Some((_, s)) = e
+                .attrs()
+                .find(|(a, _)| a.uri == "http://www.w3.org/XML/1998/namespace" && a.local == "base")
+            {
+                path.push(s);
+            }
+            current = self.doc.table().parent(pre).filter(|p| *p != 0);
+        }
+        for s in path.into_iter().rev() {
+            base = join(&base, s)?;
+        }
+        join(&base, href)
+    }
+}
+
+impl Modules {
+    pub(super) fn load(
+        xml: &str,
+        resolve: &impl Fn(&str) -> Option<String>,
+        env: &Declarations,
+    ) -> Result<Self> {
+        let mut graph = Self::default();
+        let mut level = Level::default();
+        graph.expand(xml, BASE.to_owned(), resolve, env, &mut vec![], &mut level)?;
+        graph.levels.push(level);
+        Ok(graph)
+    }
+    fn expand(
+        &mut self,
+        xml: &str,
+        uri: String,
+        resolve: &impl Fn(&str) -> Option<String>,
+        env: &Declarations,
+        path: &mut Vec<String>,
+        level: &mut Level,
+    ) -> Result<()> {
+        if path.len() >= 128 || self.files.len() >= 2048 {
+            return Err(unsupported("stylesheet module limit"));
+        }
+        path.push(uri.clone());
+        let (document_uri, fragment) = uri
+            .split_once('#')
+            .map_or((uri.as_str(), None), |(u, id)| (u, Some(id)));
+        let doc = Document::from_xml(xml).map_err(|e| {
+            if matches!(e, crate::ImportError::Invalid("DTDs are disabled")) {
+                return unsupported("stylesheet DTD");
+            }
+            error(
+                if path.len() == 1 {
+                    "XTSE0010"
+                } else {
+                    "XTSE0165"
+                },
+                e.to_string(),
+            )
+        })?;
+        let pre = if let Some(id) = fragment {
+            doc.table()
+                .descendants(0)
+                .into_iter()
+                .flatten()
+                .find(|&p| {
+                    matches!(doc.table().records()[p].kind(), NodeKind::Element(_))
+                        && doc.table().attributes(p).unwrap().any(|a| {
+                            doc.name(a).is_some_and(|n| {
+                                n.local == "id" && n.uri == "http://www.w3.org/XML/1998/namespace"
+                            }) && doc.value(a) == Some(id)
+                        })
+                })
+                .ok_or_else(|| error("XTSE0165", "unknown stylesheet fragment"))?
+        } else {
+            children(&doc, 0)
+                .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
+                .ok_or_else(|| error("XTSE0150", "missing stylesheet"))?
+        };
+        let module = Module {
+            doc,
+            uri: document_uri.into(),
+            root: pre,
+        };
+        let root = module.root(env);
+        if root.name().uri == XSL && root.name().local == "package" {
+            return Err(unsupported("xsl:package"));
+        }
+        if root.name().uri != XSL
+            && root
+                .attrs()
+                .any(|(n, _)| n.uri == XSL && n.local == "version")
+        {
+            return Err(unsupported("simplified stylesheet"));
+        }
+        if root.name().uri != XSL || !matches!(root.name().local, "stylesheet" | "transform") {
+            return Err(error(
+                "XTSE0150",
+                "expected xsl:stylesheet or xsl:transform",
+            ));
+        }
+        root.require("version")?;
+        root.check(&["default-validation"])?;
+        if !matches!(
+            root.attr("default-validation").unwrap_or("strip").trim(),
+            "strip" | "preserve"
+        ) {
+            return Err(error("XTSE0020", "default-validation"));
+        }
+        let index = self.files.len();
+        let entries = root.content().collect::<Vec<_>>();
+        self.files.push(module);
+        for pre in entries {
+            let e = self.files[index].element(pre, env);
+            if e.doc.name(pre).is_none_or(|n| n.uri != XSL) {
+                return Err(error("XTSE0010", "invalid top-level content"));
+            }
+            let kind = e.name().local;
+            if !matches!(kind, "include" | "import") {
+                level.entries.push((index, pre));
+                continue;
+            }
+            e.check(&["href"])?;
+            if e.content().next().is_some() {
+                return Err(error("XTSE0010", "module reference must be empty"));
+            }
+            let import = kind == "import";
+            let location = e.location(e.require("href")?.trim())?;
+            if path.contains(&location) {
+                return Err(error(
+                    if import { "XTSE0210" } else { "XTSE0180" },
+                    resource(&location),
+                ));
+            }
+            let source = resolve(resource(location.split('#').next().unwrap()))
+                .ok_or_else(|| error("XTSE0165", resource(&location)))?;
+            if import {
+                let mut child = Level {
+                    first: self.levels.len(),
+                    ..Default::default()
+                };
+                self.expand(&source, location, resolve, env, path, &mut child)?;
+                self.levels.push(child);
+            } else {
+                self.expand(&source, location, resolve, env, path, level)?;
+            }
+        }
+        path.pop();
+        Ok(())
+    }
+}

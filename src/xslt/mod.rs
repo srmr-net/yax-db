@@ -125,6 +125,7 @@ enum Instruction {
     Group(Query, Box<Grouping>, Vec<Sort>, Vec<Instruction>),
     Apply(Option<Query>, Option<Mode>, Vec<Binding>, Vec<Sort>), // None retains the current mode
     Call(QName, Vec<Binding>),
+    Resume(bool, Vec<Binding>),
     Literal(
         Tag,
         Vec<(Tag, Vec<Segment>)>,

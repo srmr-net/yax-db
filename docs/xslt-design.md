@@ -47,18 +47,40 @@ Run `cargo test --test xslt` for the example and dispatch tests. Set
 `Options::scan` to disable XPath indexes. Supply an expanded QName in
 `initial_template` or `initial_mode` to select an entry point.
 
-The compiler accepts a single stylesheet or transform module with an explicit
-2.0 or 3.0 version.
+Each stylesheet module requires an explicit 2.0 or 3.0 version.
 Rules support child and attribute name tests, wildcards, basic node kinds,
 unions, paths and step predicates. Templates can apply or call other
 templates, emit literal elements with attribute value templates, and use
 `xsl:text` and `xsl:value-of`. Modes support text-only-copy, shallow-skip,
-deep-skip, shallow-copy, deep-copy and fail. Dispatch uses decimal priorities and declaration order.
+deep-skip, shallow-copy, deep-copy and fail. Dispatch uses import precedence, decimal priorities and declaration order.
 
-Imports, full pattern grammar
-and `fn:transform()` integration remain pending.
-Template dispatch requires nodes and limits template depth to 4,096.
+Full pattern grammar and `fn:transform()` integration remain pending.
+Templates can dispatch on nodes and atomic items. Template depth is limited to 4,096.
 Stylesheet sequence constructors are limited to 128 levels of nesting.
+
+## Stylesheet modules and import precedence
+
+Use `Compiler::compile_with_resolver` to provide module XML. The compiler
+resolves nested references relative to the referring module and its
+`xml:base` declarations. A fragment can select a stylesheet by `xml:id`.
+The resolver receives the document URI without the fragment. The compiler
+limits nesting to 128 modules and expansion to 2,048 module occurrences.
+
+`xsl:include` inserts declarations at the reference position with the
+including module's precedence. Each `xsl:import` introduces a lower precedence.
+Later sibling imports outrank earlier ones. A module outranks every module
+it imports, even when a lower rule has a higher explicit priority.
+
+`xsl:apply-imports` searches only the current rule's imported subtree.
+`xsl:next-match` selects the next lower rule in dispatch order. Both accept
+`xsl:with-param` and fall back to the mode's built-in behavior.
+An explicit priority makes a union one rule. Without it, matching branches
+participate separately in `xsl:next-match`.
+
+Higher-precedence named templates and global variables override lower
+definitions. Output properties merge across levels. Attribute sets run
+from lower to higher precedence. The highest-precedence namespace alias
+wins, and schemas for a namespace are selected at its highest import level.
 
 ## Control flow and iteration
 
@@ -119,9 +141,16 @@ to evaluate XPath over the result with the same schema definitions.
   Stripping retains ID lookup while removing the type annotation.
   Explicit document validation checks document-wide identity constraints.
 
-Validation uses the native XSD subset. Imports with neither an inline schema
-nor a location, some complex derivations and schema-aware match patterns
-remain unsupported.
+Match patterns reuse XPath sequence types. Examples include
+`element(total, xs:decimal)`, `attribute(*, xs:integer)`,
+`schema-attribute(id)` and `document-node(schema-element(order))`.
+Named typed tests and schema declaration tests default to priority 0.25.
+A typed wildcard defaults to 0. Predicates and multi-step patterns use 0.5.
+
+XSD restrictions can replace emptiable mixed content with an inline simple
+type. Later extensions and restrictions inherit the effective value facets
+and complex attributes. Imports without an inline schema or location and
+some complex derivations remain unsupported.
 
 ## Attribute sets and namespace aliases
 
@@ -143,8 +172,7 @@ earlier values. Use unprefixed `use-attribute-sets` on `xsl:element` and
 `xsl:namespace-alias` maps the namespace identified by `stylesheet-prefix`
 to the one identified by `result-prefix`. Both accept `#default`. The compiler
 rewrites literal result names and namespace bindings. XPath, computed names
-and copied source nodes keep their original namespaces. Import precedence
-awaits stylesheet module support.
+and copied source nodes keep their original namespaces.
 
 ## Sorting and grouping
 
@@ -301,7 +329,7 @@ For each mode, shortlist rules by node kind and expanded name. Include
 wildcard and general patterns. Test candidates, then rank matches by import
 precedence and explicit or computed priority. Resolve remaining ties using
 the mode's `on-multiple-match` policy, normally the last declaration.
-Keep ordered alternatives for future `xsl:next-match` and `xsl:apply-imports`.
+The current rule records its rank and imported subtree for subsequent dispatch.
 When no rule matches, the current mode selects the built-in rule.
 The default policy is `text-only-copy`.
 
@@ -346,8 +374,7 @@ network reads.
   optional output QName. Without a method, the first element of a document
   can select HTML or XHTML. The fallback is XML.
 
-Secondary result documents, extension methods and import precedence remain
-pending.
+Secondary result documents and extension methods remain pending.
 
 The [current transform adapter](../src/query/functions/data.rs) accepts
 `stylesheet-location` and `source-node`, invokes a registered Rust function
@@ -388,11 +415,10 @@ cross-run stylesheet cache.
    `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
    namespace aliases in source prefixes, empty selections, `position()`
    and `last()`. Require identical indexed and scan results and diagnostics.
-3. **Core language.** Add stylesheet functions, includes, imports
-   and keys. Test static and dynamic
+3. **Core language.** Add stylesheet functions and keys. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add secondary outputs, packages, accumulators,
-   `xsl:iterate`, `xsl:merge`, schema awareness and dynamic evaluation.
+   `xsl:iterate`, `xsl:merge`, broader schema coverage and dynamic evaluation.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.
 

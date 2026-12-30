@@ -76,6 +76,7 @@ impl SchemaRegistry {
         let mut locations = HashMap::new();
         let mut edges = HashMap::new();
         const MAX_SCHEMA_DEPENDENCIES: usize = 4096;
+        const XML: &str = "http://www.w3.org/XML/1998/namespace";
         while let Some((uri, expected, include)) = queue.pop_front() {
             if !seen.insert((uri.clone(), expected.clone(), include)) {
                 continue;
@@ -90,7 +91,7 @@ impl SchemaRegistry {
                     if !include
                         && expected
                             .as_ref()
-                            .is_some_and(|ns| self.targets.contains(ns))
+                            .is_some_and(|ns| ns == XML || self.targets.contains(ns))
                     {
                         continue;
                     }
@@ -149,7 +150,9 @@ impl SchemaRegistry {
                     if ns == source.target || e.attr("namespace") == Some("") {
                         return Err(Invalid("invalid import namespace".into()));
                     }
-                    if matches!(ns, XSD | "http://www.w3.org/XML/1998/namespace") {
+                    // A supplied xml.xsd can define xml:lang and xml:space.
+                    // The standard namespace also works without an external schema.
+                    if ns == XSD || (ns == XML && (uri.is_empty() || e.attr("schemaLocation").is_none())) {
                         continue;
                     }
                     ns

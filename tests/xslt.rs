@@ -1287,3 +1287,201 @@ fn stripping_preserves_id_lookup_but_removes_type_annotations() {
         r#"<out found="1" stripped="true"/>"#,
     );
 }
+
+fn linked(main: &str, modules: &[(&str, &str)]) -> Result<Executable, yax_db::xslt::Error> {
+    Compiler::compile_with_resolver(&sheet(main), Default::default(), |uri| {
+        modules
+            .iter()
+            .find(|(path, _)| *path == uri)
+            .map(|(_, body)| sheet(body))
+    })
+}
+
+#[test]
+fn import_subtrees_and_next_match_respect_precedence_before_priority() {
+    let modules = [
+        (
+            "left.xsl",
+            r#"<x:template match="r" priority="99"><left/></x:template>"#,
+        ),
+        (
+            "sub/right.xsl",
+            r#"<x:import href="base.xsl"/><x:include href="rules.xsl"/>"#,
+        ),
+        (
+            "sub/rules.xsl",
+            r#"<x:template match="r"><right><x:apply-imports><x:with-param name="v" select="@id"/></x:apply-imports></right></x:template>"#,
+        ),
+        (
+            "sub/base.xsl",
+            r#"<x:template match="r"><x:param name="v"/><base v="{$v}"><x:apply-imports/></base></x:template>"#,
+        ),
+    ];
+    let exe = linked(
+        r#"<x:import href="left.xsl"/><x:import href="sub/right.xsl"/>
+    <x:template match="r" priority="-3"><top><x:next-match/></top></x:template>
+    <x:template match="r" priority="-4"><second><x:apply-imports/></second></x:template>"#,
+        &modules,
+    )
+    .unwrap();
+    let doc = Document::from_xml("<r id='7'>text</r>").unwrap();
+    for scan in [false, true] {
+        assert_eq!(
+            run(
+                &exe,
+                &doc,
+                Options {
+                    scan,
+                    ..Default::default()
+                }
+            ),
+            r#"<top><second><right><base v="7">text</base></right></second></top>"#
+        );
+    }
+}
+
+#[test]
+fn imported_declarations_merge_and_include_conflicts_are_static() {
+    let lower = r#"<x:variable name="v" select="'low'"/><x:output method="xml"/>
+    <x:attribute-set name="s"><x:attribute name="k">old</x:attribute><x:attribute name="a">1</x:attribute></x:attribute-set>
+    <x:namespace-alias xmlns:l="urn:low" stylesheet-prefix="p" result-prefix="l"/>
+    <x:template name="n">low</x:template>
+    <x:template match="/"><p:r x:use-attribute-sets="s"><x:value-of select="$v"/><x:call-template name="n"/></p:r></x:template>"#;
+    let modules = [("lib", lower)];
+    let exe = linked(
+        r#"<x:import href="lib"/>
+    <x:variable name="v" select="'high'"/><x:output method="text"/>
+    <x:template name="n">!</x:template>
+    <x:attribute-set name="s"><x:attribute name="k">new</x:attribute></x:attribute-set>
+    <x:namespace-alias xmlns:h="urn:high" stylesheet-prefix="p" result-prefix="h"/>"#,
+        &modules,
+    )
+    .unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    assert_eq!(
+        run(&exe, &doc, Options::default()),
+        r#"<h:r xmlns:h="urn:high" k="new" a="1">high!</h:r>"#
+    );
+    assert_eq!(
+        exe.transform_serialized(Node::stored(&doc, 0).unwrap(), Options::default())
+            .unwrap(),
+        "high!"
+    );
+    assert_eq!(
+        linked("<x:include href='lib'/><x:template name='n'/>", &modules)
+            .unwrap_err()
+            .code,
+        "XTSE0660"
+    );
+    for (kind, code) in [("import", "XTSE0210"), ("include", "XTSE0180")] {
+        let body = format!("<x:{kind} href='loop'/>");
+        assert_eq!(linked(&body, &[("loop", &body)]).unwrap_err().code, code);
+    }
+    assert_eq!(
+        linked("<x:include href='missing'/>", &[]).unwrap_err().code,
+        "XTSE0165"
+    );
+}
+
+#[test]
+fn schema_patterns_match_typed_documents_elements_and_attributes() {
+    check(
+        r#"<x:import-schema><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:attribute name="id" type="xs:int"/>
+      <xs:element name="r"><xs:complexType><xs:sequence><xs:element name="n" type="xs:int"/></xs:sequence>
+      <xs:attribute ref="id"/></xs:complexType></xs:element>
+    </xs:schema></x:import-schema>
+    <x:template match="/"><x:variable name="d" as="document-node()"><x:document validation="strict"><r id="1"><n>2</n></r></x:document></x:variable>
+    <x:apply-templates select="$d" mode="m"/></x:template>
+    <x:template mode="m" match="document-node(schema-element(r))"><doc><x:apply-templates mode="m"/></doc></x:template>
+    <x:template mode="m" match="schema-element(r)"><x:apply-templates select="@*|*" mode="m"/></x:template>
+    <x:template mode="m" match="schema-attribute(id)"><id/></x:template>
+    <x:template mode="m" match="element(n, xs:integer)"><number/></x:template>
+    <x:template mode="m" match="n|r|@id"><wrong/></x:template>"#,
+        "<input/>",
+        "<doc><id/><number/></doc>",
+    );
+}
+
+#[test]
+fn rule_continuations_work_for_union_branches_and_atomic_items() {
+    check(
+        r#"<x:template match="/"><x:apply-templates select="r,1,2"/></x:template>
+        <x:template match="r[@a] | r[@b]">r<x:next-match/></x:template>
+        <x:template match=".[. instance of xs:integer]" priority="1">i<x:next-match/></x:template>"#,
+        "<r a='a' b='b'/>",
+        "rri1i2",
+    );
+    let exe=linked(r#"<x:import href="low"/><x:template match="/"><x:apply-templates select="1 to 3"/></x:template>
+        <x:template match=".[. ge 2]">H<x:apply-imports/></x:template>"#,
+        &[("low",r#"<x:template match=".[. ge 1]">L<x:apply-imports/></x:template>"#)]).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    assert_eq!(run(&exe, &doc, Options::default()), "L1HL2HL3");
+    assert_eq!(
+        serialized(
+            "<x:template match='/'><x:for-each select='r'><x:next-match/></x:for-each></x:template>"
+        )
+        .unwrap_err()
+        .code,
+        "XTDE0560"
+    );
+}
+
+#[test]
+fn embedded_module_resolves_its_own_relative_references() {
+    let exe = Compiler::compile_with_resolver(
+        &sheet("<x:include href='folder/wrapper.xml#part'/>"),
+        Default::default(),
+        |uri| match uri {
+            "folder/wrapper.xml" => Some(format!(
+                "<wrapper>{}</wrapper>",
+                sheet("<x:include href='rules.xsl'/>").replace(
+                    "version=\"3.0\"",
+                    "version=\"3.0\" xml:id='part' xml:base='nested/'"
+                )
+            )),
+            "folder/nested/rules.xsl" => Some(sheet("<x:template match='/'><ok/></x:template>")),
+            _ => None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options::default()
+        ),
+        "<ok/>"
+    );
+}
+
+#[test]
+fn schema_precedence_is_shared_across_stylesheet_modules() {
+    let base = r#"<x:import-schema><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="n" type="xs:string"/></xs:schema></x:import-schema>
+        <x:template match="schema-element(n)"><ok value="{data(.) instance of xs:int}"/></x:template>"#;
+    let main = r#"<x:import href="base"/><x:import-schema><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="n" type="xs:int"/></xs:schema></x:import-schema>
+        <x:template match="/"><x:variable name="value" as="element()"><n x:validation="strict">1</n></x:variable><x:apply-templates select="$value"/></x:template>"#;
+    let exe = linked(main, &[("base", base)]).unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<doc/>").unwrap(),
+            Options::default()
+        ),
+        r#"<ok value="true"/>"#
+    );
+}
+
+#[test]
+fn explicit_union_priority_represents_one_rule() {
+    check(
+        r#"<x:template match="r|element(r)" priority="1"><once/><x:next-match/></x:template>
+             <x:template match="r"><last/></x:template>"#,
+        "<r/>",
+        "<once/><last/>",
+    );
+    for pattern in [". | r", "r | .[true()]", "(.[true()])"] {
+        let style = sheet(&format!("<x:template match='{pattern}'/>"));
+        assert_eq!(Compiler::compile(&style).unwrap_err().code, "XTSE0340");
+    }
+}

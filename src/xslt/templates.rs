@@ -20,18 +20,56 @@ pub(super) enum Policy {
 }
 #[derive(Debug)]
 struct Rule {
+    branch: usize,
+    precedence: Precedence,
     pattern: Pattern,
     priority: Decimal,
     body: usize,
 }
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Precedence {
+    pub rank: usize,
+    pub first: usize,
+}
+#[derive(Clone, Copy)]
+pub(super) struct Current {
+    branch: usize,
+    precedence: Precedence,
+    priority: Decimal,
+    pub body: usize,
+}
+impl Current {
+    fn order(self) -> (usize, Decimal, usize, usize) {
+        (self.precedence.rank, self.priority, self.body, self.branch)
+    }
+}
+impl Rule {
+    fn current(&self) -> Current {
+        Current {
+            branch: self.branch,
+            precedence: self.precedence,
+            priority: self.priority,
+            body: self.body,
+        }
+    }
+}
 impl Rules {
-    pub fn add(&mut self, pattern: Pattern, priority: Decimal, body: usize) {
+    pub fn add(
+        &mut self,
+        pattern: Pattern,
+        priority: Decimal,
+        body: usize,
+        precedence: Precedence,
+        branch: usize,
+    ) {
         let list = if let Some(key) = pattern.key() {
             self.exact.entry(key).or_default()
         } else {
             &mut self.general
         };
         list.push(Rule {
+            branch,
+            precedence,
             pattern,
             priority,
             body,
@@ -45,31 +83,61 @@ impl Rules {
     }
     pub fn select<'a>(
         &self,
-        n: &Node<'a>,
+        item: &Item<'a>,
         globals: &execute::Globals<'_, 'a>,
-    ) -> Result<Option<usize>> {
-        let exact = n.document().name(n.pre()).and_then(|name| {
-            self.exact.get(&(
-                matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))),
-                QName {
-                    uri: name.uri.into(),
-                    local: name.local.into(),
-                },
-            ))
-        });
+        resume: Option<(Current, bool)>,
+    ) -> Result<Option<Current>> {
+        let exact = if let Item::Node(n) = item {
+            n.document().name(n.pre()).and_then(|name| {
+                self.exact.get(&(
+                    matches!(n.kind(), NodeKind::Value(ValueKind::Attribute(_))),
+                    QName {
+                        uri: name.uri.into(),
+                        local: name.local.into(),
+                    },
+                ))
+            })
+        } else {
+            None
+        };
         let mut best: Option<&Rule> = None;
         let mut tied = false;
         for rule in exact.into_iter().flatten().chain(&self.general) {
-            if best.is_some_and(|b| b.priority > rule.priority)
-                || !rule.pattern.matches(n, globals)?
-            {
+            if let Some((previous, imports)) = resume {
+                if imports {
+                    if !(previous.precedence.first..previous.precedence.rank)
+                        .contains(&rule.precedence.rank)
+                    {
+                        continue;
+                    }
+                } else if rule.current().order() >= previous.order() {
+                    continue;
+                }
+            }
+            if best.is_some_and(|b| {
+                (b.precedence.rank, b.priority) > (rule.precedence.rank, rule.priority)
+            }) {
                 continue;
             }
+            // Dynamic XPath errors in a pattern are recoverable non-matches.
+            match rule.pattern.matches(item, globals) {
+                Ok(true) => (),
+                Ok(false) => continue,
+                Err(e)
+                    if e.code.starts_with("FO")
+                        || e.code.starts_with("XPTY")
+                        || e.code.starts_with("XPDY") =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             if let Some(b) = best
+                && b.precedence.rank == rule.precedence.rank
                 && b.priority == rule.priority
             {
                 tied |= b.body != rule.body;
-                if b.body > rule.body {
+                if b.current().order() > rule.current().order() {
                     continue;
                 }
             } else {
@@ -80,6 +148,6 @@ impl Rules {
         if tied && self.fail_ties {
             return Err(error("XTDE0540", "ambiguous template match"));
         }
-        Ok(best.map(|r| r.body))
+        Ok(best.map(Rule::current))
     }
 }

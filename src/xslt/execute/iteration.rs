@@ -43,6 +43,7 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
 impl<'a> Focus<'a> {
     pub(super) fn at(&self, item: Item<'a>, pos: usize, size: usize) -> Self {
         Self {
+            current: None,
             item: Some(item),
             pos,
             size,

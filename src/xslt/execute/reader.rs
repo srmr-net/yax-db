@@ -123,6 +123,7 @@ impl Executable {
             return self.transform(Node::stored(&doc, 0).unwrap(), options);
         };
         let initial = Focus {
+            current: None,
             locals: Default::default(),
             passed: Default::default(),
             item: None,

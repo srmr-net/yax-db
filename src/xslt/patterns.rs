@@ -9,10 +9,13 @@ pub(super) struct Pattern {
 struct Step {
     test: Test,
     filter: Option<Query>,
+    singleton: Option<Query>,
     descendant: bool,
 }
 #[derive(Debug, Clone)]
 enum Test {
+    Item,
+    Typed(std::sync::Arc<BindingType>),
     Document,
     Child,
     Text,
@@ -85,7 +88,15 @@ impl Pattern {
                 continue;
             }
             let base = part.split('[').next().unwrap().trim();
-            let filter = (base != part).then(|| xpath(sc, part)).transpose()?;
+            if base.starts_with('(') || (base == "." && (part != source || anchored)) {
+                return Err(error("XTSE0340", part));
+            }
+            let filter = (base != part && base != ".")
+                .then(|| xpath(sc, part))
+                .transpose()?;
+            let singleton = (base != part)
+                .then(|| xpath(sc, &format!(".{}", &part[base.len()..])))
+                .transpose()?;
             let attribute =
                 base.starts_with('@') || base.starts_with("attribute::") || base == "attribute()";
             let name = base
@@ -94,6 +105,7 @@ impl Pattern {
                 .or_else(|| base.strip_prefix("child::"))
                 .unwrap_or(base);
             let test = match name {
+                "." if !anchored && steps.is_empty() => Test::Item,
                 "document-node()" if !attribute => Test::Document,
                 "node()" if !attribute => Test::Child,
                 "text()" if !attribute => Test::Text,
@@ -104,6 +116,22 @@ impl Pattern {
                     uri: None,
                     local: None,
                 },
+                _ if name.split_once('(').is_some_and(|(kind, _)| {
+                    matches!(
+                        kind.trim(),
+                        "element"
+                            | "attribute"
+                            | "schema-element"
+                            | "schema-attribute"
+                            | "document-node"
+                    )
+                }) =>
+                {
+                    let test =
+                        BindingType::compile(sc, name).map_err(|e| query_error(e, Some(name)))?;
+                    priority = kind_priority(name)?;
+                    Test::Typed(test.into())
+                }
                 _ => {
                     let bad = || error("XTSE0340", part);
                     let (uri, local) = if let Some(local) = name.strip_prefix("*:") {
@@ -140,6 +168,7 @@ impl Pattern {
             steps.push(Step {
                 test,
                 filter,
+                singleton,
                 descendant,
             });
             descendant = false;
@@ -147,7 +176,7 @@ impl Pattern {
         if descendant {
             return Err(error("XTSE0340", source));
         }
-        if anchored || steps.len() > 1 || steps[0].filter.is_some() {
+        if anchored || steps.len() > 1 || steps[0].singleton.is_some() {
             priority = Decimal::new(5, 1);
         }
         Ok((Self { anchored, steps }, priority))
@@ -176,11 +205,31 @@ impl Pattern {
     pub fn variables(&self) -> impl Iterator<Item = &QName> {
         self.steps
             .iter()
-            .filter_map(|s| s.filter.as_ref())
+            .filter_map(|s| s.filter.as_ref().or(s.singleton.as_ref()))
             .flat_map(Query::external_names)
     }
-    pub fn matches<'a>(&self, node: &Node<'a>, globals: &execute::Globals<'_, 'a>) -> Result<bool> {
-        self.matches_in(node, globals, None)
+    pub fn matches<'a>(&self, item: &Item<'a>, globals: &execute::Globals<'_, 'a>) -> Result<bool> {
+        if let Item::Node(node) = item {
+            return self.matches_in(node, globals, None);
+        }
+        let [
+            Step {
+                test: Test::Item,
+                singleton,
+                ..
+            },
+        ] = self.steps.as_slice()
+        else {
+            return Ok(false);
+        };
+        let Some(query) = singleton else {
+            return Ok(true);
+        };
+        let mut ctx = DynamicContext::default();
+        ctx.set_focus(item.clone(), 1, 1)
+            .map_err(|e| error("XPTY0004", e))?;
+        ctx.current = Some(item.clone());
+        Ok(!globals.evaluate(query, ctx, None)?.is_empty())
     }
     pub fn matches_in<'a>(
         &self,
@@ -202,8 +251,7 @@ impl Pattern {
                     .then(|| n.document().table().parent(n.pre()))
                     .flatten()
             };
-            if let Some(q) = &step.filter {
-                let Some(p) = parent(&n) else { continue };
+            if let (Some(q), Some(p)) = (&step.filter, parent(&n)) {
                 if !globals
                     .evaluate(q, focus(&n.at(p), 1, 1, globals.scan), locals)?
                     .iter()
@@ -211,6 +259,12 @@ impl Pattern {
                 {
                     continue;
                 }
+            } else if let Some(q) = &step.singleton
+                && globals
+                    .evaluate(q, focus(&n, 1, 1, globals.scan), locals)?
+                    .is_empty()
+            {
+                continue;
             }
             if i == 0 && !self.anchored {
                 return Ok(true);
@@ -235,6 +289,8 @@ impl Pattern {
 impl Test {
     fn matches(&self, n: &Node<'_>) -> bool {
         match (self, n.kind()) {
+            (Self::Item, _) => true,
+            (Self::Typed(test), _) => test.matches_node(n),
             (Self::Document, NodeKind::Document)
             | (Self::Text, NodeKind::Value(ValueKind::Text))
             | (Self::Comment, NodeKind::Value(ValueKind::Comment))
@@ -263,4 +319,32 @@ impl Test {
             _ => false,
         }
     }
+}
+
+// A document test inherits its contained element test's priority.
+fn kind_priority(name: &str) -> Result<Decimal> {
+    let (kind, args) = name
+        .split_once('(')
+        .ok_or_else(|| error("XTSE0340", name))?;
+    let args = args
+        .trim_end_matches(char::is_whitespace)
+        .strip_suffix(')')
+        .ok_or_else(|| error("XTSE0340", name))?
+        .trim();
+    if args.is_empty() {
+        return Ok(Decimal::new(-5, 1));
+    }
+    if kind.trim() == "document-node" {
+        return kind_priority(args);
+    }
+    let fields = split(args, ',')?;
+    Ok(
+        if kind.trim().starts_with("schema-") || (fields.len() == 2 && fields[0] != "*") {
+            Decimal::new(25, 2)
+        } else if fields == ["*"] {
+            Decimal::new(-5, 1)
+        } else {
+            Decimal::ZERO
+        },
+    )
 }

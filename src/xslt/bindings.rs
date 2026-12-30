@@ -201,6 +201,11 @@ impl Scope {
                         self.binding(b, exe)?;
                     }
                 }
+                Instruction::Resume(_, args) => {
+                    for b in args {
+                        self.binding(b, exe)?;
+                    }
+                }
                 Instruction::Call(name, args) => {
                     let id = exe
                         .named

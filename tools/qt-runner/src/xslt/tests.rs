@@ -136,8 +136,15 @@ fn native_only_expected_processor_errors_pass() {
         r#"<error code="XTSE0340"/>"#,
     )
     .unwrap();
+    transform(
+        "<xsl:import href='other.xsl'/>",
+        "",
+        "",
+        r#"<error code="XTSE0165"/>"#,
+    )
+    .unwrap();
     assert_eq!(
-        transform("<xsl:import href='other.xsl'/>", "", "", expected)
+        transform("<xsl:key name='k' match='a' use='.'/>", "", "", expected)
             .unwrap_err()
             .0,
         "UNSUPPORTED"

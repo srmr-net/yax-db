@@ -124,6 +124,7 @@ impl<'a> Focus<'a> {
 }
 #[derive(Clone)]
 struct Focus<'a> {
+    current: Option<templates::Current>,
     locals: Arc<Values<'a>>,
     passed: Passed<'a>,
     item: Option<Item<'a>>,
@@ -133,7 +134,7 @@ struct Focus<'a> {
     depth: usize,
 }
 enum Frame<'s, 'a> {
-    Dispatch(Focus<'a>),
+    Dispatch(Focus<'a>, Option<bool>),
     Iterate(
         &'s [Instruction],
         Box<dyn Iterator<Item = Result<Focus<'a>>> + 's>,
@@ -171,22 +172,26 @@ fn select_children<'a>(n: &Node<'a>) -> Vec<Node<'a>> {
 }
 fn apply<'a>(
     stack: &mut Vec<Frame<'_, 'a>>,
-    nodes: Vec<Node<'a>>,
+    nodes: Sequence<'a>,
     mode: &Mode,
     depth: usize,
     passed: &Passed<'a>,
 ) {
     let size = nodes.len();
     for (i, node) in nodes.into_iter().enumerate().rev() {
-        stack.push(Frame::Dispatch(Focus {
-            locals: Default::default(),
-            passed: passed.clone(),
-            item: Some(Item::Node(node)),
-            pos: i + 1,
-            size,
-            mode: mode.clone(),
-            depth,
-        }));
+        stack.push(Frame::Dispatch(
+            Focus {
+                current: None,
+                locals: Default::default(),
+                passed: passed.clone(),
+                item: Some(node),
+                pos: i + 1,
+                size,
+                mode: mode.clone(),
+                depth,
+            },
+            None,
+        ));
     }
 }
 impl Executable {
@@ -248,6 +253,7 @@ impl Executable {
             return Err(error("XTDE0045", "unknown initial mode"));
         }
         let mut initial = Focus {
+            current: None,
             locals: Default::default(),
             passed: Default::default(),
             item: source.map(Item::Node),
@@ -276,7 +282,7 @@ impl Executable {
             if initial.item.is_none() {
                 return Err(error("XTDE0044", "missing initial match selection"));
             }
-            Frame::Dispatch(initial)
+            Frame::Dispatch(initial, None)
         };
         if !raw
             && let Some(separator) = self.outputs.principal.params.values.get("item-separator")
@@ -381,21 +387,31 @@ impl Executable {
                         stack.push(Frame::Body(body, current));
                     }
                 }
-                Frame::Dispatch(f) => {
+                Frame::Dispatch(mut f, resume) => {
                     if f.depth > 4096 {
                         return Err(unsupported("template depth limit"));
                     }
-                    let Some(Item::Node(node)) = &f.item else {
-                        unreachable!("dispatch requires a selected node")
-                    };
+                    let item = f.item.as_ref().expect("dispatch requires an item");
                     let rules = self.modes.get(&f.mode).unwrap_or(&self.all_modes);
-                    if let Some(id) = rules.select(node, globals)? {
-                        stack.push(Frame::Body(&self.bodies[id], f));
+                    if let Some(current) = rules.select(item, globals, f.current.zip(resume))? {
+                        f.current = Some(current);
+                        stack.push(Frame::Body(&self.bodies[current.body], f));
                         continue;
                     }
+                    let Item::Node(node) = item else {
+                        match rules.policy {
+                            Policy::Fail => return Err(error("XTDE0555", "no matching template")),
+                            Policy::Text => output.text(&string(vec![item.clone()], " ")?)?,
+                            Policy::DeepCopy | Policy::ShallowCopy => {
+                                output.sequence(vec![item.clone()])?
+                            }
+                            _ => (),
+                        }
+                        continue;
+                    };
                     match (rules.policy, node.kind()) {
                         (Policy::Fail, _) => return Err(error("XTDE0555", "no matching template")),
-                        (Policy::DeepSkip, _) => (),
+                        (Policy::DeepSkip, kind) if kind != NodeKind::Document => (),
                         (Policy::DeepCopy, _) | (Policy::ShallowCopy, NodeKind::Value(_)) => {
                             output.append(vec![Item::Node(node.clone())], true, true)?
                         }
@@ -412,14 +428,20 @@ impl Executable {
                                 .map(|i| node.at(i))
                                 .collect();
                             nodes.extend(select_children(node));
-                            apply(&mut stack, nodes, &f.mode, f.depth + 1, &f.passed)
+                            apply(
+                                &mut stack,
+                                nodes.into_iter().map(Item::Node).collect(),
+                                &f.mode,
+                                f.depth + 1,
+                                &f.passed,
+                            )
                         }
                         (Policy::ShallowCopy, NodeKind::Document) => {
                             let parent = std::mem::replace(output, Output::new(false));
                             stack.push(Frame::EndDocument(Box::new(parent)));
                             apply(
                                 &mut stack,
-                                select_children(node),
+                                select_children(node).into_iter().map(Item::Node).collect(),
                                 &f.mode,
                                 f.depth + 1,
                                 &f.passed,
@@ -427,7 +449,7 @@ impl Executable {
                         }
                         (_, NodeKind::Document | NodeKind::Element(_)) => apply(
                             &mut stack,
-                            select_children(node),
+                            select_children(node).into_iter().map(Item::Node).collect(),
                             &f.mode,
                             f.depth + 1,
                             &f.passed,
@@ -520,6 +542,15 @@ impl Executable {
                             f.evaluate(q, globals)?,
                             &expand(sep, &f, globals)?,
                         )?)?,
+                        Instruction::Resume(imports, args) => {
+                            if f.current.is_none() {
+                                return Err(error("XTDE0560", "no current template rule"));
+                            }
+                            f.passed = self.arguments(args, &f, globals)?;
+                            f.locals = Default::default();
+                            f.depth += 1;
+                            stack.push(Frame::Dispatch(f, Some(*imports)));
+                        }
                         Instruction::Call(name, args) => {
                             f.passed = self.arguments(args, &f, globals)?;
                             f.locals = Default::default();
@@ -530,36 +561,22 @@ impl Executable {
                             stack.push(Frame::Body(&self.bodies[self.named[name]], f));
                         }
                         Instruction::Apply(q, mode, args, sorts) => {
-                            let nodes = match q {
+                            let mut nodes = match q {
                                 None => match &f.item {
-                                    Some(Item::Node(n)) => select_children(n),
+                                    Some(Item::Node(n)) => {
+                                        select_children(n).into_iter().map(Item::Node).collect()
+                                    }
                                     _ => return Err(error("XTTE0510", "no context node")),
                                 },
-                                Some(q) => f
-                                    .evaluate(q, globals)?
+                                Some(q) => f.evaluate(q, globals)?,
+                            };
+                            if !sorts.is_empty() {
+                                nodes = self
+                                    .sorted(nodes, sorts, &f, globals)?
                                     .into_iter()
-                                    .map(|item| match item {
-                                        Item::Node(n) => Ok(n),
-                                        _ => Err(unsupported("apply-templates on non-node items")),
-                                    })
-                                    .collect::<Result<Vec<_>>>()?,
-                            };
-                            let nodes = if sorts.is_empty() {
-                                nodes
-                            } else {
-                                self.sorted(
-                                    nodes.into_iter().map(Item::Node).collect(),
-                                    sorts,
-                                    &f,
-                                    globals,
-                                )?
-                                .into_iter()
-                                .map(|row| match row.item {
-                                    Some(Item::Node(n)) => n,
-                                    _ => unreachable!(),
-                                })
-                                .collect()
-                            };
+                                    .filter_map(|row| row.item)
+                                    .collect();
+                            }
                             apply(
                                 &mut stack,
                                 nodes,
