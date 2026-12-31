@@ -164,11 +164,16 @@ pub(super) fn run(
         if e.code == "UNSUPPORTED" {
             return Err(unsupported(e.message));
         }
+        let response = if phase == "serialize" {
+            json!({"serialization_error":e.code})
+        } else {
+            json!({"error":e.code})
+        };
         results::check_result(
             set,
             case,
             result,
-            &json!({"error":e.code}),
+            &response,
             Some(results::Native::Failed(&e.messages)),
         )
     };
@@ -348,6 +353,7 @@ pub(super) fn run(
         resolve,
     ) {
         Ok(items) => items,
+        Err(e) if serialize && e.code == "SENR0001" => return check_error(e, detail, "serialize"),
         Err(e) => return check_error(e, detail, "transform"),
     };
     let items = &delivery.principal.items;

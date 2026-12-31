@@ -199,6 +199,64 @@ pub(in crate::query) fn random<'a>(mut seed: u64, input: Option<Sequence<'a>>) -
     ]))]
 }
 
+/// XPath and XSLT use the same atomization and singleton rules for map keys.
+pub(crate) fn map_key(items: &[Item<'_>]) -> Result<Atomic> {
+    single(items)?.ok_or(TYPE)
+}
+
+/// Merge in encounter order, using the XPath same-key relation.
+pub(crate) fn merge_maps<'a>(items: &[Item<'a>], policy: &str) -> Result<FunctionItem<'a>> {
+    let mut m = vec![];
+    // Strings never compare equal to numeric keys. Other numeric
+    // types require full same-key comparisons for promotion.
+    #[derive(PartialEq, Eq, Hash)]
+    enum Key<'a> {
+        String(&'a str),
+        Small(i64),
+        Large(&'a BigInt),
+    }
+    let mut indexed = Some(HashMap::new());
+    for x in items {
+        let Item::Function(f) = x else { return Err(TYPE) };
+        let entries = f.as_map().ok_or(TYPE)?;
+        for (k, v) in entries {
+            let key = match k.primitive() {
+                Atomic::String(s) | Atomic::UntypedAtomic(s) => Some(Key::String(s)),
+                Integer(n) => Some(Key::Small(*n)),
+                Atomic::BigInteger(n) => {
+                    Some(i64::try_from(n).map_or(Key::Large(n), Key::Small))
+                }
+                _ => None,
+            };
+            let existing = if let (Some(index), Some(key)) = (&mut indexed, key) {
+                match index.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        Some(*entry.get())
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(m.len());
+                        None
+                    }
+                }
+            } else {
+                indexed = None;
+                position(&m, k)?
+            };
+            if let Some(i) = existing {
+                match policy {
+                    "reject" => return Err((FOJS0003, "duplicate map key")),
+                    "use-last" => m[i] = (k.clone(), v.clone()),
+                    "combine" => m[i].1.extend_from_slice(v),
+                    _ => (),
+                }
+            } else {
+                m.push((k.clone(), v.clone()))
+            }
+        }
+    }
+    Ok(FunctionItem::map(m))
+}
+
 pub(super) fn call<'a>(
     name: &str,
     args: Vec<Sequence<'a>>,
@@ -210,7 +268,7 @@ pub(super) fn call<'a>(
     let array = |v| Ok(vec![Item::Function(FunctionItem::array(v))]);
     let map = |v| Ok(vec![Item::Function(FunctionItem::map(v))]);
     let scalar = |x| Ok(vec![Item::Atomic(x)]);
-    let key = |i: usize| single(&args[i]).and_then(|v| v.ok_or(TYPE)).map_err(err);
+    let key = |i: usize| map_key(&args[i]).map_err(err);
     let fun = |i: usize| function(&args[i]).map_err(err);
     let members = |i| fun(i)?.as_array().ok_or_else(|| err(TYPE));
     let invoke = |v| fun(args.len() - 1)?.invoke_checked(v, ctx.call_depth, source, offset);
@@ -264,57 +322,7 @@ pub(super) fn call<'a>(
             ) {
                 return Err(err((FOJS0005, "invalid duplicates option")));
             }
-            let mut m = vec![];
-            // Strings never compare equal to numeric keys. Other numeric
-            // types require full same-key comparisons for promotion.
-            #[derive(PartialEq, Eq, Hash)]
-            enum Key<'a> {
-                String(&'a str),
-                Small(i64),
-                Large(&'a BigInt),
-            }
-            let mut indexed = Some(HashMap::new());
-            for x in &args[0] {
-                if let Item::Function(f) = x
-                    && let Some(entries) = f.as_map()
-                {
-                    for (k, v) in entries {
-                        let key = match k.primitive() {
-                            Atomic::String(s) | Atomic::UntypedAtomic(s) => Some(Key::String(s)),
-                            Integer(n) => Some(Key::Small(*n)),
-                            Atomic::BigInteger(n) => {
-                                Some(i64::try_from(n).map_or(Key::Large(n), Key::Small))
-                            }
-                            _ => None,
-                        };
-                        let existing = if let (Some(index), Some(key)) = (&mut indexed, key) {
-                            match index.entry(key) {
-                                std::collections::hash_map::Entry::Occupied(entry) => {
-                                    Some(*entry.get())
-                                }
-                                std::collections::hash_map::Entry::Vacant(entry) => {
-                                    entry.insert(m.len());
-                                    None
-                                }
-                            }
-                        } else {
-                            indexed = None;
-                            position(&m, k).map_err(err)?
-                        };
-                        if let Some(i) = existing {
-                            match policy.as_str() {
-                                "reject" => return Err(err((FOJS0003, "duplicate map key"))),
-                                "use-last" => m[i] = (k.clone(), v.clone()),
-                                "combine" => m[i].1.extend_from_slice(v),
-                                _ => (),
-                            }
-                        } else {
-                            m.push((k.clone(), v.clone()))
-                        }
-                    }
-                }
-            }
-            return map(m);
+            return Ok(vec![Item::Function(merge_maps(&args[0], &policy).map_err(err)?)]);
         }
         _ => (),
     }

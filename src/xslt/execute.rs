@@ -598,12 +598,15 @@ impl Executable {
         build_tree: Option<bool>,
     ) -> Result<Output<'a>> {
         let raw = !build_tree.unwrap_or_else(|| def.build_tree());
+        // Implicit sequence normalization is part of serialization. An explicit
+        // build-tree request instead uses document construction errors.
+        let normalizing = build_tree.is_none() && !def.params.values.contains_key("build-tree");
         if !raw
             && let Some(separator) = def.params.values.get("item-separator")
             && separator != "#absent"
         {
             let items = self.render(frame, globals, true)?.value()?;
-            let mut tree = Output::new(false);
+            let mut tree = Output::result(false, normalizing);
             for (index, item) in crate::query::flatten_arrays(&items).into_iter().enumerate() {
                 if index != 0 {
                     tree.text(separator)?;
@@ -612,7 +615,9 @@ impl Executable {
             }
             return Ok(tree);
         }
-        self.render(frame, globals, raw)
+        let mut output = Output::result(raw, normalizing);
+        self.render_into(frame, globals, &mut output)?;
+        Ok(output)
     }
     fn binding_value<'a>(
         &self,
@@ -858,6 +863,32 @@ impl Executable {
                         }
                         Instruction::Sequence(q) => output.sequence(f.evaluate(q, globals)?)?,
                         Instruction::Text(parts) => output.text(&expand(parts, &f, globals)?)?,
+                        Instruction::Map(body) => {
+                            let items = self.content_sequence(body, f, globals, true)?;
+                            let map = crate::query::merge_maps(&items, "reject").map_err(
+                                |(code, msg)| match code {
+                                    crate::query::ErrorCode::FOJS0003 => error("XTDE3365", msg),
+                                    crate::query::ErrorCode::XPTY0004 => {
+                                        error("XTTE3375", "xsl:map requires a sequence of maps")
+                                    }
+                                    _ => error(code.to_string(), msg),
+                                },
+                            )?;
+                            output.sequence(vec![Item::Function(map)])?;
+                        }
+                        Instruction::MapEntry(entry) => {
+                            let key = crate::query::map_key(&f.evaluate(&entry.key, globals)?)
+                                .map_err(|(code, msg)| error(code.to_string(), msg))?;
+                            let value = match &entry.value {
+                                Initializer::Select(q) => f.evaluate(q, globals)?,
+                                Initializer::Body(body) => {
+                                    self.content_sequence(body, f, globals, true)?
+                                }
+                                _ => unreachable!(),
+                            };
+                            let map = crate::query::FunctionItem::map(vec![(key, value)]);
+                            output.sequence(vec![Item::Function(map)])?;
+                        }
                         Instruction::Diagnostic(d) => self.diagnostic(d, f, globals)?,
                         Instruction::Try(body, handlers) => {
                             self.attempt(body, handlers, f, globals, output)?

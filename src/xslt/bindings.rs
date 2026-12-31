@@ -168,6 +168,11 @@ impl Scope {
                     self.query(select);
                     self.body(body, exe)?;
                 }
+                Instruction::Map(body) => self.body(body, exe)?,
+                Instruction::MapEntry(entry) => {
+                    self.query(&entry.key);
+                    self.initializer(&entry.value, exe)?;
+                }
                 Instruction::Diagnostic(d) => {
                     for q in d.test.iter().chain(&d.select) {
                         self.query(q);

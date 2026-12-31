@@ -481,6 +481,28 @@ network reads.
   optional output QName. Without a method, the first element of a document
   can select HTML or XHTML. The fallback is XML.
 
+### Map constructors
+
+Use `xsl:map-entry` on its own for a singleton map. Wrap a sequence of
+maps in `xsl:map` to combine their entries. An empty constructor produces
+an empty map.
+
+```xml
+<xsl:variable name="by-id" as="map(*)">
+  <xsl:map>
+    <xsl:for-each select="book">
+      <xsl:map-entry key="string(@id)" select="author"/>
+    </xsl:for-each>
+  </xsl:map>
+</xsl:variable>
+```
+
+Each key must atomize to one atomic value. The value keeps the entire
+sequence, including node identity and empty sequences. Supply the value
+with either `select` or a sequence constructor. Combining both raises
+`XTSE3280`. A non-map item in `xsl:map` raises `XTTE3375`. Duplicate keys
+raise `XTDE3365` using the same key comparisons as XPath `map:merge()`.
+
 ### Messages and assertions
 
 Use `xsl:message` for diagnostics and `xsl:assert` for a condition that must

@@ -4,7 +4,7 @@ use crate::query::{Atomic, ErrorCode::{FOCA0002, FOER0000, FONS0005, FORG0001, F
 use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 pub(super) mod collections;
 mod data;
-pub(crate) use collections::flatten as flatten_arrays;
+pub(crate) use collections::{flatten as flatten_arrays, map_key, merge_maps};
 pub(crate) use data::Serialization;
 pub(super) use data::{output_option, serialize_bytes, serialize_put, serialize_query};
 mod equality;

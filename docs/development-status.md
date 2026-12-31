@@ -185,7 +185,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   construction and template dispatch, including on streamed records.
   [Numbering](xslt-design.md#numbering) supports all three levels, explicit
   values, dynamic formatting and Unicode numbering series.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,928 passes
+  [Map constructors](xslt-design.md#map-constructors) preserve sequence values
+  and node identity and reject duplicate keys using XPath map semantics.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,957 passes
   and 410 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and

@@ -255,6 +255,7 @@ impl Params {
         ) {
             return Err((SEPM0016, "unknown serialization method"));
         }
+        let json = method == "json";
         let node_method = if method == "json" {
             self.get("json-node-output-method", "xml")
         } else if method == "adaptive" {
@@ -310,7 +311,7 @@ impl Params {
             let version = self.get(
                 "html-version",
                 if self.xml.method == "html" {
-                    self.get("version", "4.0")
+                    self.get("version", if json { "5.0" } else { "4.0" })
                 } else {
                     "5.0"
                 },

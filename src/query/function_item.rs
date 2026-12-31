@@ -98,7 +98,7 @@ impl<'a> FunctionItem<'a> {
         self.libraries.get_or_insert_with(|| graph.clone());
     }
 
-    pub(super) fn map(entries: Vec<(Atomic, Sequence<'a>)>) -> Self {
+    pub(crate) fn map(entries: Vec<(Atomic, Sequence<'a>)>) -> Self {
         Self::from_map(map::Map::new(entries))
     }
     pub(super) fn from_map(map: map::Map<'a>) -> Self {

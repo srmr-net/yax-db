@@ -8,6 +8,11 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
         v.iter()
             .any(|s| matches!(s, Segment::Expression(q) if q.needs_focus_size()))
     };
+    let initializer = |init: &Initializer| match init {
+        Initializer::Select(q) => q.needs_focus_size(),
+        Initializer::Body(b) => needs_size(b),
+        _ => false,
+    };
     body.iter().any(|ins| match ins {
         Instruction::Build(c) => {
             c.select.as_ref().is_some_and(Query::needs_focus_size)
@@ -30,11 +35,9 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
                 .any(|(q, b)| q.needs_focus_size() || needs_size(b))
                 || needs_size(other)
         }
-        Instruction::Bind(b) => match &b.init {
-            Initializer::Select(q) => q.needs_focus_size(),
-            Initializer::Body(b) => needs_size(b),
-            _ => false,
-        },
+        Instruction::Bind(b) => initializer(&b.init),
+        Instruction::Map(body) => needs_size(body),
+        Instruction::MapEntry(entry) => entry.key.needs_focus_size() || initializer(&entry.value),
         Instruction::ForEach(q, sorts, _) if sorts.is_empty() => q.needs_focus_size(),
         _ => true,
     })

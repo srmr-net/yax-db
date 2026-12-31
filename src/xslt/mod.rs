@@ -147,10 +147,17 @@ pub struct Parameters<'a> {
 
 type Mode = Option<QName>;
 #[derive(Debug)]
+struct MapEntry {
+    key: Query,
+    value: Initializer,
+}
+#[derive(Debug)]
 enum Instruction {
     Text(Vec<Segment>),
     Value(Query, Vec<Segment>),
     Number(Box<Number>),
+    Map(Vec<Instruction>),
+    MapEntry(Box<MapEntry>),
     ResultDocument(Box<Redirect>),
     Diagnostic(Box<Diagnostic>),
     Try(Vec<Instruction>, Vec<Handler>),

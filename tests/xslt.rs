@@ -2323,3 +2323,94 @@ fn message_content_uses_bound_resources_and_normalizes_zero_length_text() {
             .contains("FOAR0001")
     );
 }
+
+#[test]
+fn map_constructors_keep_sequences_nodes_and_empty_values() {
+    check(
+        r#"
+    <x:template match="/" xmlns:map="http://www.w3.org/2005/xpath-functions/map" exclude-result-prefixes="map">
+      <x:variable name="source" select="r/a"/>
+      <x:variable name="one" as="map(*)"><x:map-entry key="'source'" select="$source"/></x:variable>
+      <x:variable name="m" as="map(*)">
+        <x:map>
+          <x:sequence select="$one, map{'extra': 10}"/>
+          <x:map-entry key="'empty'"/>
+          <x:map-entry key="'nested'"><x:map><x:map-entry key="'n'" select="42"/></x:map></x:map-entry>
+          <x:for-each select="r/a">
+            <x:map-entry key="@id">
+              <x:variable name="i" select="position()"/>
+              <x:fallback><x:sequence select="error()"/></x:fallback>
+              <x:sequence select="$i, last(), string(.)"/>
+            </x:map-entry>
+          </x:for-each>
+        </x:map>
+      </x:variable>
+      <out size="{map:size($m)}" same="{$m?source[1] is $source[1]}" present="{map:contains($m,'empty') and empty($m?empty)}" n="{$m?nested?n}">
+        <x:value-of select="$m?b" separator="|"/>
+      </out>
+    </x:template>"#,
+        r#"<r><a id="a">first</a><a id="b">second</a></r>"#,
+        r#"<out size="6" same="true" present="true" n="42">2|2|second</out>"#,
+    );
+}
+
+#[test]
+fn map_entries_are_standalone_maps_and_serialize_as_json() {
+    assert_eq!(
+        serialized(r#"<x:template match="/"><x:map/></x:template>"#)
+            .unwrap_err()
+            .code,
+        "SENR0001"
+    );
+    assert_eq!(
+        serialized(
+            r#"<x:output method="json"/><x:template match="/">
+      <x:map-entry key="'items'" select="[1,2]"><x:fallback><ignored/></x:fallback></x:map-entry>
+    </x:template>"#
+        )
+        .unwrap(),
+        r#"{"items":[1,2]}"#
+    );
+    assert_eq!(
+        serialized(r#"<x:output method="json"/><x:template match="/"><x:map/></x:template>"#)
+            .unwrap(),
+        "{}"
+    );
+}
+
+#[test]
+fn map_constructors_reject_invalid_content_and_duplicate_keys() {
+    for (body, code) in [
+        (r#"<x:map-entry select="1"/>"#, "XTSE0010"),
+        (
+            r#"<x:map-entry key="1" select="2">text</x:map-entry>"#,
+            "XTSE3280",
+        ),
+        (r#"<x:map-entry key="$unknown"/>"#, "XPST0008"),
+        (r#"<x:map-entry key="()"/>"#, "XPTY0004"),
+        (r#"<x:map-entry key="1,2"/>"#, "XPTY0004"),
+        (
+            r#"<x:map><x:sequence select="map{}, [1]"/></x:map>"#,
+            "XTTE3375",
+        ),
+        (
+            r#"<x:map><x:map-entry key="1"/><x:sequence select="map{1.0e0:'x'}"/></x:map>"#,
+            "XTDE3365",
+        ),
+        (
+            r#"<x:map><x:for-each select="1 to 20"><x:map-entry key=". mod 10"/></x:for-each></x:map>"#,
+            "XTDE3365",
+        ),
+        (r#"<out><x:map/></out>"#, "XTDE0450"),
+    ] {
+        assert_eq!(
+            serialized(&format!(
+                r#"<x:output method="json"/><x:template match="/">{body}</x:template>"#
+            ))
+            .unwrap_err()
+            .code,
+            code,
+            "{body}"
+        );
+    }
+}

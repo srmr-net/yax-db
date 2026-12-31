@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **5,928 passed (43.97%)**. Indexed and scan-only runs produced identical
+in scope, **5,957 passed (44.19%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 5,928 | 4,891 result assertions and expected errors during compilation (307), transformation (714) and serialization (16) |
+| PASS | 5,957 | 4,908 result assertions and expected errors during compilation (309), transformation (719) and serialization (21) |
 | FAIL | 410 | 272 unexpected compiler errors, 26 unexpected dynamic errors and 112 result mismatches |
-| UNSUPPORTED | 1,787 | Missing language features or unsupported catalog setup |
-| SKIP | 5,356 | Dependency or resource gates |
+| UNSUPPORTED | 1,757 | Missing language features or unsupported catalog setup |
+| SKIP | 5,357 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -42,17 +42,22 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The expanded run retained all 5,729 previous passes and added 199. Four
-former failures now pass. Of 44 newly exposed failures, 23 belong to the
-`document` set and six to `try`. Basic catches pass 26 cases in `try`.
+The latest run retained all 5,928 previous passes and added 29.
+[Map constructors](xslt-design.md#map-constructors) pass 19 cases in the
+`maps` set with no failures. Shadow attributes block 27 cases and a non-atomic
+static variable blocks one. Two cases require higher-order functions.
+`maps-017` requests JSON output but uses a document-rooted assertion against
+a parentless element, so the runner skips it.
+
+Basic catches pass 26 cases in `try`.
 Error locations, global errors and full rollback options remain incomplete.
 
 For [secondary results](xslt-design.md#secondary-results), the runner resolves
 `assert-result-document` against the base output URI and checks the captured
 XDM sequence or its serialization. It writes no stylesheet output files.
 
-The `result-document` set has 116 passes and no failures. Of the remaining
-cases, 14 require `xsl:merge`, seven require `xsl:map`, two require
+The `result-document` set has 122 passes and no failures. Of the remaining
+cases, 14 require `xsl:merge`, one uses a shadow attribute, two require
 `xsl:analyze-string`, four are feature-gated and 11 target XSLT 2.0 only.
 The separate `current-output-uri` set has nine passes and two failures
 involving foreign top-level data and variable-rooted patterns.

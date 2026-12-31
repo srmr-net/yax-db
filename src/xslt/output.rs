@@ -42,6 +42,7 @@ pub(super) struct Output<'a> {
     header: Option<Header>,
     pending: String,
     atomic: bool,
+    normalizing: bool,
     inherit: Vec<bool>,
     items: Option<Sequence<'a>>,
 }
@@ -54,8 +55,15 @@ impl<'a> Output<'a> {
             header: None,
             pending: String::new(),
             atomic: false,
+            normalizing: false,
             inherit: vec![],
             items: raw.then(Vec::new),
+        }
+    }
+    pub fn result(raw: bool, normalizing: bool) -> Self {
+        Self {
+            normalizing,
+            ..Self::new(raw)
         }
     }
     fn raw(&self) -> bool {
@@ -315,6 +323,9 @@ impl<'a> Output<'a> {
                         }
                     }
                 },
+                Item::Function(_) if self.normalizing && self.inherit.is_empty() => {
+                    return Err(error("SENR0001", "cannot serialize a function item"));
+                }
                 Item::Function(_) => return Err(error("XTDE0450", "function item in document")),
             }
         }

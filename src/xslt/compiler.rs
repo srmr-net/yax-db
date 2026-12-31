@@ -169,7 +169,16 @@ impl<'a> Element<'a> {
     }
     fn content(self) -> impl Iterator<Item = usize> + 'a {
         children(self.doc, self.pre).filter(move |&i| match self.doc.table().records()[i].kind() {
-            NodeKind::Element(_) => true,
+            NodeKind::Element(_) => {
+                // Fallback is ignored for supported map constructors, including
+                // when checking whether a select attribute has competing content.
+                !(self.name().uri == XSL
+                    && matches!(self.name().local, "map" | "map-entry")
+                    && self
+                        .doc
+                        .name(i)
+                        .is_some_and(|n| n.uri == XSL && n.local == "fallback"))
+            }
             NodeKind::Value(ValueKind::Text) => {
                 (self.option("space") == Some("preserve")
                     && !(self.name().uri == XSL && self.name().local == "attribute-set"))
@@ -608,6 +617,23 @@ impl<'a> Element<'a> {
                             }
                         }
                         e.diagnostic(&sc, depth)?
+                    }
+                    "map" => {
+                        e.check(&[])?;
+                        Instruction::Map(e.body(depth + 1)?)
+                    }
+                    "map-entry" => {
+                        e.check(&["key", "select"])?;
+                        let key = xpath(&sc, e.require("key")?)?;
+                        let value = if let Some(expr) = e.attr("select") {
+                            if e.content().next().is_some() {
+                                return Err(error("XTSE3280", "map-entry select with content"));
+                            }
+                            Initializer::Select(xpath(&sc, expr)?)
+                        } else {
+                            Initializer::Body(e.body(depth + 1)?)
+                        };
+                        Instruction::MapEntry(Box::new(MapEntry { key, value }))
                     }
                     "try" => e.attempt(&sc, depth)?,
                     "catch" => return Err(error("XTSE0010", "misplaced xsl:catch")),
