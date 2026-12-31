@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **5,025 passed (37.27%)**. Indexed and scan-only runs produced identical
+in scope, **5,164 passed (38.31%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 5,025 | 4,148 result assertions and expected errors during compilation (246), transformation (616) and serialization (15) |
-| FAIL | 375 | 247 unexpected compiler errors, 26 unexpected dynamic errors and 102 result mismatches |
-| UNSUPPORTED | 2,593 | Missing language features or unsupported catalog setup |
+| PASS | 5,164 | 4,263 result assertions and expected errors during compilation (260), transformation (626) and serialization (15) |
+| FAIL | 373 | 245 unexpected compiler errors, 26 unexpected dynamic errors and 102 result mismatches |
+| UNSUPPORTED | 2,456 | Missing language features or unsupported catalog setup |
 | SKIP | 5,488 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -36,10 +36,14 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Stylesheet functions](xslt-design.md#stylesheet-functions) added 148 passes
-while retaining all 4,877 previous passes. Of the new passes, 84 were
-unsupported and 64 were failures. Another 11 unsupported cases now fail,
-and 16 former failures reach an unsupported feature.
+[Keys and key-based patterns](xslt-design.md#keys-and-document-lookup)
+added 139 passes while retaining all 5,025 previous passes. Of the new
+passes, 137 were unsupported and two were failures. Three newly executed
+cases fail on `document()`, and three former failures reach unsupported features.
+
+The `key` set has 79 passes, four failures, ten unsupported cases and six
+skips. Cases `key-044` and `key-045` require external documents. Cases
+`key-043` and `key-066` read foreign top-level data with `document('')`.
 
 The `function` set has 65 passes, four failures, 13 unsupported cases,
 22 skips and six cases outside the profile. Two failures require

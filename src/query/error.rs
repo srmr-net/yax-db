@@ -4,6 +4,8 @@ use super::{Arc, CastError, QName};
 /// reserved for implementation gaps and is never a standard error match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
+    XTDE1260,
+    XTDE1270,
     XTDE1400,
     XTTE1555,
     XTDE1360,
@@ -332,6 +334,18 @@ impl Error {
             Some(q) if q.uri == "http://www.w3.org/2005/xqt-errors" => q.local.clone(),
             Some(q) => format!("Q{{{}}}{}", q.uri, q.local),
         }
+    }
+
+    pub(super) fn stylesheet(source: &str, offset: usize, e: crate::xslt::Error) -> Self {
+        if e.code == "UNSUPPORTED" {
+            return Self::new(source, offset, ErrorCode::Unsupported, &e.message);
+        }
+        let mut err = Self::new(source, offset, ErrorCode::FOER0000, &e.message);
+        err.error_name = Some(QName {
+            uri: "http://www.w3.org/2005/xqt-errors".into(),
+            local: e.code,
+        });
+        err
     }
 
     pub(super) fn at(source: &str, offset: usize, message: &str) -> Self {

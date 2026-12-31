@@ -32,6 +32,25 @@ pub(in crate::query) fn invoke<'a>(
         }
     }
     match name {
+        "xslt:key" => {
+            use crate::query::ErrorCode::{XTDE1260, XTDE1270};
+            let raw = strings::string(&args[0]).map_err(error)?;
+            let name = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
+                .map_err(|_| error((XTDE1260, "invalid key name")))?;
+            let sheet = ctx.evaluation.stylesheet.as_ref()
+                .ok_or_else(|| error((XTDE1260, "undeclared key")))?;
+            let subtree = args.len() == 3;
+            let origin = if subtree {
+                args.pop().and_then(|mut v| v.pop())
+            } else {
+                ctx.focus.as_ref().map(|f| f.0.clone())
+            };
+            let Some(Item::Node(node)) = origin else {
+                return Err(error((XTDE1270, "key requires a context node")));
+            };
+            return sheet.key(name, args.pop().unwrap(), &node, subtree)
+                .map_err(|e| Error::stylesheet(source, offset, e));
+        }
         "xslt:function-available" => {
             let raw = strings::string(&args[0]).map_err(error)?;
             let mut q = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
@@ -46,6 +65,7 @@ pub(in crate::query) fn invoke<'a>(
                 || (q.uri == FN && match q.local.as_str() {
                     "current" | "current-group" | "current-grouping-key" => matches(0),
                     "copy-of" => matches(0) || matches(1),
+                    "key" => matches(2) || matches(3),
                     "function-available" => matches(1) || matches(2),
                     _ => false,
                 })
@@ -111,6 +131,10 @@ pub(in crate::query) fn invoke<'a>(
                 return Ok(vec![]);
             }
             if signatures::available(&q, n) != Some(true)
+                && !(ctx.evaluation.stylesheet.is_some()
+                    && q.uri == FN
+                    && q.local == "key"
+                    && matches!(n, 2 | 3))
                 && !ctx
                     .evaluation
                     .stylesheet

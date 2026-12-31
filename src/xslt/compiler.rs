@@ -188,9 +188,70 @@ impl<'a> Element<'a> {
             _ => Err(error("XTSE0020", key)),
         }
     }
-    fn function_key(self) -> Result<(QName, usize)> {
-        let raw = self.require("name")?;
-        let name = self.context()?.variable_name(raw).map_err(|e| {
+    fn key(self, program: &mut Program) -> Result<()> {
+        self.check(&["name", "match", "use", "collation", "composite"])?;
+        let name = self.declaration_name()?;
+        let composite = self.flag("composite")?;
+        let sc = self.context()?;
+        // A key's comparison collation does not change XPath's default
+        // collation inside its match and use expressions.
+        let collation = if let Some(uri) = self.attr("collation") {
+            let mut comparison = sc.clone();
+            comparison
+                .set_default_collation(uri.trim())
+                .map_err(|_| error("XTSE1210", uri))?;
+            comparison.collation
+        } else {
+            sc.collation.clone()
+        };
+        if self.content().any(|pre| {
+            self.doc.name(pre).is_some_and(|n| {
+                n.uri == XSL && matches!(n.local, "template" | "key" | "function" | "param")
+            })
+        }) {
+            return Err(error("XTSE0010", "misplaced declaration inside xsl:key"));
+        }
+        let patterns = patterns::split(self.require("match")?, '|')?
+            .into_iter()
+            .map(|part| {
+                Pattern::compile(
+                    &sc,
+                    self.option("xpath-default-namespace").unwrap_or(""),
+                    part,
+                )
+                .map(|(p, _)| p)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let init = match (self.attr("use"), self.content().next()) {
+            (Some(expr), None) => Initializer::Select(xpath(&sc, expr)?),
+            (None, Some(_)) => Initializer::Body(self.body(0)?),
+            _ => return Err(error("XTSE1205", "xsl:key requires either use or content")),
+        };
+        // All declarations contribute, even across import precedence levels.
+        let key = program.keys.entry(name.clone()).or_insert_with(|| Key {
+            composite,
+            collation: collation.clone(),
+            declarations: Vec::new(),
+        });
+        if key.composite != composite {
+            return Err(error("XTSE1222", name.local));
+        }
+        if key.collation.uri() != collation.uri() {
+            return Err(error("XTSE1220", name.local));
+        }
+        key.declarations.push((patterns, init));
+        Ok(())
+    }
+    fn declaration_name(self) -> Result<QName> {
+        let raw = self.require("name")?.trim();
+        // Diagnose malformed lexical QNames before looking up their prefix.
+        if !raw.starts_with("Q{")
+            && let Some((_, local)) = raw.split_once(':')
+            && !crate::import::ncname(local)
+        {
+            return Err(error("XTSE0020", raw));
+        }
+        self.context()?.variable_name(raw).map_err(|e| {
             error(
                 if e == crate::query::ErrorCode::XPST0081 {
                     "XTSE0280"
@@ -199,7 +260,10 @@ impl<'a> Element<'a> {
                 },
                 raw,
             )
-        })?;
+        })
+    }
+    fn function_key(self) -> Result<(QName, usize)> {
+        let name = self.declaration_name()?;
         if name.uri.is_empty() {
             return Err(error("XTSE0740", name.local));
         }
@@ -619,6 +683,7 @@ impl Compiler {
                 let e = graph.files[file].element(pre, &env);
                 match e.name().local {
                     "import-schema" | "namespace-alias" => (),
+                    "key" => e.key(&mut exe)?,
                     "attribute-set" => e.attribute_set(&mut exe)?,
                     "output" => e.output(&mut outputs, &|uri| {
                         resolve(modules::resource(&e.location(uri).ok()?))

@@ -154,6 +154,7 @@ impl<'a> FunctionItem<'a> {
             name: name.clone(),
             arity,
             focus: if arity == 0
+                || (name.uri == FN && name.local == "key" && arity == 2)
                 || matches!(
                     name.local.as_str(),
                     "function-lookup" | "lang" | "id" | "idref" | "element-with-id"
@@ -649,17 +650,7 @@ impl<'a> FunctionItem<'a> {
                     return stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
                         sheet.call(name, args)
                     })
-                    .map_err(|e| {
-                        if e.code == "UNSUPPORTED" {
-                            return Error::new(source, offset, Unsupported, &e.message);
-                        }
-                        let mut err = Error::new(source, offset, ErrorCode::FOER0000, &e.message);
-                        err.error_name = Some(QName {
-                            uri: "http://www.w3.org/2005/xqt-errors".into(),
-                            local: e.code,
-                        });
-                        err
-                    });
+                    .map_err(|e| Error::stylesheet(source, offset, e));
                 }
                 if name.uri == FN && name.local == "put" {
                     return Err(error(XUDY0038, "ordinary invocation of fn:put"));
@@ -683,8 +674,14 @@ impl<'a> FunctionItem<'a> {
                     call_depth: depth,
                     ..DynamicContext::default()
                 };
+                let key = functions::signatures::key(name);
+                let dispatch = if name.uri == FN && name.local == "key" {
+                    "xslt:key"
+                } else {
+                    &key
+                };
                 functions::invoke(
-                    &functions::signatures::key(name),
+                    dispatch,
                     args,
                     &ctx,
                     functions::CallEnv {

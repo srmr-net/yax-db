@@ -144,7 +144,7 @@ fn native_only_expected_processor_errors_pass() {
     )
     .unwrap();
     assert_eq!(
-        transform("<xsl:key name='k' match='a' use='.'/>", "", "", expected)
+        transform("<xsl:strip-space elements='*'/>", "", "", expected)
             .unwrap_err()
             .0,
         "UNSUPPORTED"

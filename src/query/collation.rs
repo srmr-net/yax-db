@@ -36,7 +36,7 @@ pub(super) enum Search {
 }
 
 impl Collation {
-    pub(super) fn uri(&self) -> &str {
+    pub(crate) fn uri(&self) -> &str {
         match self {
             Self::Codepoint => CODEPOINT,
             Self::AsciiInsensitive => ASCII,

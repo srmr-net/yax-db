@@ -80,8 +80,15 @@ struct Function {
     result: Option<BindingType>,
     body: Vec<Instruction>,
 }
+#[derive(Debug)]
+struct Key {
+    composite: bool,
+    collation: Collation,
+    declarations: Vec<(Vec<patterns::Pattern>, Initializer)>,
+}
 #[derive(Debug, Default)]
 struct Program {
+    keys: HashMap<QName, Key>,
     functions: HashMap<(QName, usize), Function>,
     all_modes: templates::Rules,
     modes: HashMap<Mode, templates::Rules>,

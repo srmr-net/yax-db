@@ -172,8 +172,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   support includes, imports, precedence, `xsl:apply-imports` and `xsl:next-match`.
   [Stylesheet functions](xslt-design.md#stylesheet-functions) support typed
   arguments and results, mutual recursion, higher-order calls and caching.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,025 passes
-  and 375 failures. `fn:transform()` integration and version 4.0 remain pending.
+  [Keys](xslt-design.md#keys-and-document-lookup) support per-document indexes,
+  composite values, collations, subtree lookups and key-based match patterns.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,164 passes
+  and 373 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

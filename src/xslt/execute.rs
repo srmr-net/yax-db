@@ -1,6 +1,7 @@
 use super::*;
 mod construction;
 mod iteration;
+mod keys;
 mod reader;
 use output::Output;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ pub(super) struct Globals<'s, 'a> {
     supplied: Arc<Values<'a>>,
 }
 struct Entries<'a> {
+    keys: keys::Cache<'a>,
     variables: HashMap<QName, Global<'a>>,
     memo: std::sync::Mutex<HashMap<QName, Vec<Memo<'a>>>>,
 }
@@ -79,6 +81,7 @@ impl<'s, 'a> Globals<'s, 'a> {
             exe,
             initial,
             entries: Arc::new(Entries {
+                keys: Default::default(),
                 variables: entries,
                 memo: Default::default(),
             }),
@@ -129,7 +132,7 @@ impl<'s, 'a> Globals<'s, 'a> {
         ctx: &mut DynamicContext<'a>,
         locals: Option<&Values<'a>>,
     ) -> Result<()> {
-        if !self.exe.program.functions.is_empty() {
+        if !self.exe.program.functions.is_empty() || !self.exe.program.keys.is_empty() {
             ctx.stylesheet = Some(Arc::new(Functions {
                 program: self.exe.program.clone(),
                 initial: self.initial.clone(),
@@ -158,6 +161,24 @@ pub(crate) struct Functions<'a> {
     scan: bool,
 }
 impl<'a> Functions<'a> {
+    fn globals<'s>(&self, exe: &'s Executable) -> Result<Globals<'s, 'a>> {
+        Ok(if let Some(entries) = self.entries.upgrade() {
+            Globals {
+                exe,
+                entries,
+                initial: self.initial.clone(),
+                supplied: self.supplied.clone(),
+                scan: self.scan,
+            }
+        } else {
+            Globals::new(
+                exe,
+                self.initial.clone(),
+                (*self.supplied).clone(),
+                self.scan,
+            )?
+        })
+    }
     pub(crate) fn available(&self, name: &QName, arity: Option<i64>) -> bool {
         match arity {
             Some(n) => usize::try_from(n).is_ok_and(|n| self.contains(name, n)),
@@ -196,22 +217,7 @@ impl<'a> Functions<'a> {
         let exe = Executable {
             program: self.program.clone(),
         };
-        let globals = if let Some(entries) = self.entries.upgrade() {
-            Globals {
-                exe: &exe,
-                entries,
-                initial: self.initial.clone(),
-                supplied: self.supplied.clone(),
-                scan: self.scan,
-            }
-        } else {
-            Globals::new(
-                &exe,
-                self.initial.clone(),
-                (*self.supplied).clone(),
-                self.scan,
-            )?
-        };
+        let globals = self.globals(&exe)?;
         let mut locals = Values::new();
         for (param, arg) in f.params.iter().zip(args) {
             locals.insert(param.name.clone(), param.convert(arg, "XPTY0004")?);

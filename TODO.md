@@ -174,7 +174,9 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [ ] Extend streamability analysis, add `xsl:source-document` and incremental result delivery, and enable the W3C streaming profile when supported.
 - [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
 - [ ] Optimize tail calls and extend streamability checks for stylesheet functions.
-- [ ] Add keys and secondary result documents.
+- [x] Implement [`xsl:key` and `key()`](docs/xslt-design.md#keys-and-document-lookup), including composite keys, subtree selection and pattern matching.
+- [ ] Support `document()` and stylesheet data elements for cross-document key lookups.
+- [ ] Add secondary result documents.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 

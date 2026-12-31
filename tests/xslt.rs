@@ -1621,3 +1621,138 @@ fn stylesheet_function_availability_checks_expanded_names_and_arity() {
         "<out>true false true true false</out>",
     );
 }
+
+#[test]
+fn keys_combine_declarations_and_return_unique_nodes_in_document_order() {
+    check(
+        r#"
+        <x:key name="p:tags" match="a|b" use="(@id, @alt)"/>
+        <x:key name="p:tags" match="a"><x:sequence select="@id"/></x:key>
+        <x:template match="/">
+          <out all="{key('Q{urn:input}tags', ('y','x','x'))/@n}"
+               part="{key('p:tags','x',r/s)/@n}"
+               self="{key('p:tags','x',r/a)/@n}"/>
+        </x:template>"#,
+        "<r><a id='x' n='1'/><s><b id='y' alt='x' n='2'/><a id='y' n='3'/></s></r>",
+        r#"<out all="1 2 3" part="2" self="1"/>"#,
+    );
+}
+
+#[test]
+fn keys_respect_composite_order_empty_tuples_and_collations() {
+    check(
+        r#"
+        <x:key name="pair" match="a" composite="yes" use="(@a,@b)"
+          collation="http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive"/>
+        <x:key name="single" match="a" use="@a"/>
+        <x:template match="/">
+          <out a="{key('pair',('A','b'))/@n}" b="{key('pair',())/@n}"
+            c="{count(key('single',()))}" d="{count(key('pair','A'))}"/>
+        </x:template>"#,
+        "<r><a a='a' b='B' n='1'/><a a='b' b='a' n='2'/><a n='3'/></r>",
+        r#"<out a="1" b="3" c="0" d="0"/>"#,
+    );
+}
+
+#[test]
+fn key_patterns_and_dependent_keys_see_globals_and_the_correct_tree() {
+    check(
+        r#"
+        <x:variable name="target" select="'x'"/>
+        <x:key name="first" match="a" use="@id"/>
+        <x:key name="second" match="key('first',$target)" use="number(@n)"/>
+        <x:template match="/">
+            <x:variable name="temp"><a id="x" n="2"><b>temporary</b></a></x:variable>
+            <out><x:apply-templates select="key('second',2,$temp)/b, key('second',2)/b"/></out>
+        </x:template>
+        <x:template match="key('first','x')/b"><v><x:value-of select="."/></v></x:template>"#,
+        "<r><a id='x' n='2'><b>original</b></a><a id='z' n='2'><b>other</b></a></r>",
+        "<out><v>temporary</v><v>original</v></out>",
+    );
+}
+
+#[test]
+fn keys_merge_across_imports_and_support_dynamic_invocation() {
+    let exe = linked(
+        r#"<x:import href="lib"/><x:key name="k" match="b" use="@id"/>
+        <x:template match="/"><x:variable name="lookup" select="key#2"/>
+        <out n="{$lookup('k','1')/@n}" a="{function-available('key',3)}"/></x:template>"#,
+        &[("lib", r#"<x:key name="k" match="a" use="@id"/>"#)],
+    )
+    .unwrap();
+    for xml in [
+        "<r><a id='1' n='a'/><b id='1' n='b'/></r>",
+        "<r><b id='1' n='a'/><a id='1' n='b'/></r>",
+    ] {
+        assert_eq!(
+            run(&exe, &Document::from_xml(xml).unwrap(), Options::default()),
+            r#"<out n="a b" a="true"/>"#
+        );
+    }
+}
+
+#[test]
+fn key_errors_distinguish_invalid_declarations_cycles_and_bad_contexts() {
+    for (decl, code) in [
+        (r#"<x:key name="bad::name" match="a" use="."/>"#, "XTSE0020"),
+        (r#"<x:template match="key('k', 40+2)//a"/>"#, "XTSE0340"),
+        (r#"<x:key name="k" match="a"/>"#, "XTSE1205"),
+        (
+            r#"<x:key name="k" match="a" use="."><x:template match="/"/></x:key>"#,
+            "XTSE0010",
+        ),
+        (
+            r#"<x:key name="k" match="a" use="."/><x:key name="k" match="a" use="." collation="http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive"/>"#,
+            "XTSE1220",
+        ),
+        (r#"<x:key name="k" match="a" use=".">x</x:key>"#, "XTSE1205"),
+        (
+            r#"<x:key name="k" match="a" use="." collation="urn:missing"/>"#,
+            "XTSE1210",
+        ),
+        (
+            r#"<x:key name="k" match="a" use="."/><x:key name="k" match="b" use="." composite="yes"/>"#,
+            "XTSE1222",
+        ),
+        (r#"<x:key name="k" match="a" use="$missing"/>"#, "XPST0008"),
+    ] {
+        assert_eq!(Compiler::compile(&sheet(decl)).unwrap_err().code, code);
+    }
+    for (body, code) in [
+        (r#"<x:sequence select="key('missing','v')"/>"#, "XTDE1260"),
+        (r#"<x:sequence select="key('k','v')"/>"#, "XTDE0640"),
+        (
+            r#"<x:for-each select="1"><x:sequence select="key('k','v')"/></x:for-each>"#,
+            "XTDE1270",
+        ),
+    ] {
+        let style = format!(
+            r#"<x:key name="k" match="a" use="key('k','v')"/>
+            <x:template match="/">{body}</x:template>"#
+        );
+        let exe = Compiler::compile(&sheet(&style)).unwrap();
+        let doc = Document::from_xml("<a/>").unwrap();
+        assert_eq!(
+            exe.transform(Node::stored(&doc, 0).unwrap(), Options::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn key_attribute_postings_keep_node_identity_and_typed_values() {
+    check(
+        r#"
+        <x:key name="numeric" match="@id" use="number(.)"/>
+        <x:key name="string" match="@id" use="."/>
+        <x:template match="/">
+            <out attr="{key('numeric',2)[1] is r/a[1]/@id}"
+                string="{count(key('string','2'))}" number="{count(key('numeric',2))}"
+                typed="{count(key('numeric','2'))}" restricted="{count(key('numeric',2,r/a[1]))}"/>
+        </x:template>"#,
+        "<r><a id='02'/><a id='2'/></r>",
+        r#"<out attr="true" string="1" number="2" typed="0" restricted="1"/>"#,
+    );
+}

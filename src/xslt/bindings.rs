@@ -253,6 +253,16 @@ impl Program {
             }
             Ok(())
         };
+        for key in self.keys.values() {
+            for (patterns, init) in &key.declarations {
+                let mut scope = Scope::default();
+                scope
+                    .free
+                    .extend(patterns.iter().flat_map(|p| p.variables().cloned()));
+                scope.initializer(init, self)?;
+                check(scope)?;
+            }
+        }
         for function in self.functions.values() {
             let mut scope = Scope::default();
             scope

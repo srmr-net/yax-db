@@ -110,6 +110,37 @@ last for the transformation and can grow with the number of distinct calls.
 Recursion is limited to 256 active calls. Tail-call optimization, streamable
 functions and package-level visibility enforcement remain pending.
 
+## Keys and document lookup
+
+A stylesheet can declare a named index and query it from XPath expressions
+or use `key()` at the head of a match pattern.
+
+```xml
+<xsl:key name="by-author" match="book" use="author/@id"/>
+<xsl:template match="catalog">
+  <xsl:copy-of select="key('by-author', ('a1', 'a2'), .)"/>
+</xsl:template>
+```
+
+The two-argument call searches the context node's document. The third
+argument restricts results to that node and its descendants. The tree must
+have a document node as its root. Results retain node identity and appear
+once in document order.
+
+Declarations with the same expanded name contribute across imports.
+They must agree on collation and `composite`. A declaration supplies either
+`use` or a sequence constructor. The processor atomizes the result in a
+singleton focus for each matching node. With `composite="yes"`, the whole
+sequence forms one ordered tuple, including the empty tuple.
+
+The first lookup builds an in-memory index for that name and tree. Exact
+element and attribute patterns can use the database name index. Lookup
+checks typed equality within each candidate bucket. Scan-only execution
+visits the node table and compares values without bucket filtering.
+Circular key dependencies raise `XTDE0640`. The transformation retains
+indexed trees until it finishes. Stylesheets declaring keys use materialized
+input so a lookup can reach nodes outside the current record.
+
 ## Control flow and iteration
 
 `xsl:if` and `xsl:choose` use XPath effective boolean values. The compiler
@@ -443,7 +474,7 @@ cross-run stylesheet cache.
    `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
    namespace aliases in source prefixes, empty selections, `position()`
    and `last()`. Require identical indexed and scan results and diagnostics.
-3. **Core language.** Add keys and extend function coverage. Test static and dynamic
+3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add secondary outputs, packages, accumulators,
    `xsl:iterate`, `xsl:merge`, broader schema coverage and dynamic evaluation.

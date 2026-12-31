@@ -14,6 +14,8 @@ struct Step {
 }
 #[derive(Debug, Clone)]
 enum Test {
+    Key(Box<Query>),
+    Alternatives(Vec<Test>),
     Item,
     Typed(std::sync::Arc<BindingType>),
     Document,
@@ -85,6 +87,52 @@ impl Pattern {
                     return Err(error("XTSE0340", source));
                 }
                 descendant = true;
+                continue;
+            }
+            if steps.is_empty()
+                && !anchored
+                && part
+                    .strip_prefix("key")
+                    .is_some_and(|s| s.trim_start().starts_with('('))
+            {
+                let query = xpath(sc, part)?;
+                if !query.key_pattern_head() {
+                    return Err(error("XTSE0340", part));
+                }
+                steps.push(Step {
+                    test: Test::Key(Box::new(query)),
+                    filter: None,
+                    singleton: None,
+                    descendant: false,
+                });
+                priority = Decimal::new(5, 1);
+                continue;
+            }
+            // A path step can be a parenthesized union of simple node tests.
+            if !steps.is_empty()
+                && let Some(group) = part.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+            {
+                let mut tests = Vec::new();
+                for branch in split(group, '|')? {
+                    let (pattern, _) = Self::compile(sc, default, branch)?;
+                    let [step] = pattern.steps.as_slice() else {
+                        return Err(error("XTSE0340", part));
+                    };
+                    if pattern.anchored
+                        || step.filter.is_some()
+                        || matches!(step.test, Test::Key(_) | Test::Item)
+                    {
+                        return Err(error("XTSE0340", part));
+                    }
+                    tests.push(step.test.clone());
+                }
+                steps.push(Step {
+                    test: Test::Alternatives(tests),
+                    filter: None,
+                    singleton: None,
+                    descendant,
+                });
+                descendant = false;
                 continue;
             }
             let base = part.split('[').next().unwrap().trim();
@@ -205,7 +253,10 @@ impl Pattern {
     pub fn variables(&self) -> impl Iterator<Item = &QName> {
         self.steps
             .iter()
-            .filter_map(|s| s.filter.as_ref().or(s.singleton.as_ref()))
+            .filter_map(|s| match &s.test {
+                Test::Key(q) => Some(q.as_ref()),
+                _ => s.filter.as_ref().or(s.singleton.as_ref()),
+            })
             .flat_map(Query::external_names)
     }
     pub fn matches<'a>(&self, item: &Item<'a>, globals: &execute::Globals<'_, 'a>) -> Result<bool> {
@@ -243,6 +294,18 @@ impl Pattern {
         let mut work = vec![(self.steps.len() - 1, node.clone())];
         while let Some((i, n)) = work.pop() {
             let step = &self.steps[i];
+            if let Test::Key(q) = &step.test {
+                let mut ctx = focus(&n, 1, 1, globals.scan);
+                ctx.current = Some(Item::Node(node.clone()));
+                if globals
+                    .evaluate(q, ctx, locals)?
+                    .iter()
+                    .any(|v| matches!(v,Item::Node(x) if x==&n))
+                {
+                    return Ok(true);
+                }
+                continue;
+            }
             if !step.test.matches(&n) {
                 continue;
             }
@@ -289,6 +352,7 @@ impl Pattern {
 impl Test {
     fn matches(&self, n: &Node<'_>) -> bool {
         match (self, n.kind()) {
+            (Self::Alternatives(tests), _) => tests.iter().any(|test| test.matches(n)),
             (Self::Item, _) => true,
             (Self::Typed(test), _) => test.matches_node(n),
             (Self::Document, NodeKind::Document)

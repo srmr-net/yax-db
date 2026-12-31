@@ -229,6 +229,9 @@ pub(in crate::query) fn available(name: &QName, arity: usize) -> Option<bool> {
 }
 
 pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
+    if name.uri == FN && name.local == "key" {
+        return builtin("xslt:key", n);
+    }
     if name.uri == FN && n == 0 && matches!(name.local.as_str(), "current-group" | "current-grouping-key") {
         return Signature {
             category: types::Category::Simple,
@@ -328,6 +331,9 @@ const FOUR_ARGS: usize = 4;
 
 pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
+        "xslt:key" => (matches!(n, 2 | 3), |_| {
+            (vec![string(), atom(Many), node(One)], node(Many))
+        }),
         "xslt:function-available" => (matches!(n, 1 | 2), |_| {
             (vec![string(), atomic("integer", One)], boolean())
         }),

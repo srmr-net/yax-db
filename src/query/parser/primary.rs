@@ -349,6 +349,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             let start = self.tokens[self.pos].start;
             let name = self.name(&self.context.function_namespace)?;
             let args = self.arguments()?;
+            if self.context.xslt && name.uri == FN && name.local == "key"
+                && matches!(args.len(), 2 | 3) && args.iter().all(Option::is_some)
+            {
+                return Ok(Kind::Call("xslt:key".into(), args.into_iter().flatten().collect()));
+            }
             if self.context.xslt && name.uri == FN && name.local == "function-available"
                 && matches!(args.len(), 1 | 2) && args.iter().all(Option::is_some)
             {

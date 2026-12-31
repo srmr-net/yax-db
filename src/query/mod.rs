@@ -183,6 +183,16 @@ impl BindingType {
     }
 }
 impl Query {
+    pub(crate) fn key_pattern_head(&self) -> bool {
+        let mut expr = self.expr.as_ref();
+        while let Kind::Filter(input, _) = &expr.kind {
+            expr = input;
+        }
+        matches!(&expr.kind, Kind::Call(name, args) if name == "xslt:key"
+            && args.len() == 2
+            && args.iter().all(|arg| matches!(arg.kind, Kind::Literal(_) | Kind::Variable(_))))
+    }
+
     pub(crate) fn external_names(&self) -> impl Iterator<Item = &QName> {
         self.externals.iter().map(|(name, _)| name)
     }
