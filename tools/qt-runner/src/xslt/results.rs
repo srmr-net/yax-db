@@ -5,12 +5,25 @@ use yax_db::{
     query::{Atomic, DynamicContext, Item, QName, StaticContext},
 };
 
+type Native<'s, 'a> = (
+    &'s [Item<'a>],
+    &'s yax_db::xslt::Executable,
+    &'s yax_db::xslt::Transformation<'a>,
+    &'s str,
+);
+
+pub(super) fn output_uri(base: &str, href: &str) -> Check<String> {
+    use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
+    let base = IriAbsoluteStr::new(base).map_err(|_| skip("invalid base output URI"))?;
+    let reference = IriReferenceStr::new(href).map_err(|_| skip("invalid result URI"))?;
+    Ok(reference.resolve_against(base).and_normalize().to_string())
+}
 fn compare(
     set: &execute::Set<'_>,
     case: &Element,
     a: &Element,
     value: &Value,
-    native: Option<(&[Item<'_>], &yax_db::xslt::Executable)>,
+    native: Option<Native<'_, '_>>,
 ) -> Check<bool> {
     let kind = a.name.as_str();
     match kind {
@@ -34,6 +47,29 @@ fn compare(
             return Ok(!compare(set, case, &a.children[0], value, native)?);
         }
         "assert-result-document" => {
+            if let Some((_, exe, delivery, base)) = native {
+                let uri = output_uri(base, a.get("uri"))?;
+                let Some(doc) = delivery.secondary.get(&uri) else {
+                    return Ok(false);
+                };
+                let [child] = a.children.as_slice() else {
+                    return Err(skip("complex result-document assertion"));
+                };
+                let mut response = json!({});
+                if assertions::needs_output(child) {
+                    response = match doc.serialize() {
+                        Ok(text) => json!({"serialized":text}),
+                        Err(e) => json!({"serialization_error":e.code}),
+                    };
+                }
+                return compare(
+                    set,
+                    case,
+                    child,
+                    &response,
+                    Some((&doc.items, exe, delivery, base)),
+                );
+            }
             let Some(doc) = value.get("documents").and_then(|v| v.get(a.get("uri"))) else {
                 return Ok(false);
             };
@@ -69,7 +105,7 @@ fn compare(
     if kind == "error" {
         return Ok(false);
     }
-    if let Some((seq, exe)) = native {
+    if let Some((seq, exe, _, _)) = native {
         return check_items(set, case, a, value, seq.to_vec(), exe.result_context());
     }
     let doc;
@@ -182,7 +218,7 @@ pub(super) fn check_result(
     case: &Element,
     result: &Element,
     response: &Value,
-    native: Option<(&[Item<'_>], &yax_db::xslt::Executable)>,
+    native: Option<Native<'_, '_>>,
 ) -> Check<()> {
     if compare(set, case, result, response, native)? {
         Ok(())

@@ -1,10 +1,13 @@
 use super::*;
 mod construction;
+mod destinations;
 mod iteration;
 mod keys;
 mod number;
 mod reader;
+use destinations::Destinations;
 use output::Output;
+use serialization::Definition;
 use std::sync::Arc;
 use templates::Policy;
 type Values<'a> = HashMap<QName, Sequence<'a>>;
@@ -16,7 +19,11 @@ struct Passed<'a> {
 }
 // The cache belongs to a transformation. Initializers always see the global
 // context item, even when first referenced from a different template focus.
+#[derive(Clone)]
 pub(super) struct Globals<'s, 'a> {
+    parameters: &'s dyn Fn(&str) -> Option<String>,
+    destinations: Option<std::rc::Rc<Destinations<'a>>>,
+    output_uri: Option<String>,
     exe: &'s Executable,
     pub(super) scan: bool,
     initial: Focus<'a>,
@@ -66,7 +73,10 @@ impl<'s, 'a> Globals<'s, 'a> {
                 if let Some(v) = supplied.remove(&b.name) {
                     value.set(b.convert(v, "XTTE0590")?).unwrap();
                 } else if b.mandatory() {
-                    return Err(error("XTDE0050", &b.name.local));
+                    return Err(error(
+                        if b.required { "XTDE0050" } else { "XTDE0700" },
+                        &b.name.local,
+                    ));
                 }
             }
             entries.insert(
@@ -79,6 +89,9 @@ impl<'s, 'a> Globals<'s, 'a> {
             );
         }
         Ok(Self {
+            parameters: &|_| None,
+            destinations: None,
+            output_uri: None,
             exe,
             initial,
             entries: Arc::new(Entries {
@@ -165,6 +178,9 @@ impl<'a> Functions<'a> {
     fn globals<'s>(&self, exe: &'s Executable) -> Result<Globals<'s, 'a>> {
         Ok(if let Some(entries) = self.entries.upgrade() {
             Globals {
+                parameters: &|_| None,
+                destinations: None,
+                output_uri: None,
                 exe,
                 entries,
                 initial: self.initial.clone(),
@@ -286,6 +302,7 @@ impl<'a> Focus<'a> {
         let mut ctx = DynamicContext::default();
         ctx.group = self.passed.group.clone();
         ctx.current = self.item.clone();
+        ctx.output_uri = globals.output_uri.clone();
         ctx.use_indexes(!globals.scan);
         if let Some(item) = &self.item {
             ctx.set_focus(item.clone(), self.pos, self.size)
@@ -394,7 +411,8 @@ impl Executable {
         options: Options,
         params: Parameters<'a>,
     ) -> Result<Document> {
-        self.execute(source, options, params, false)?.document()
+        let (output, _, _) = self.execute(source, options, params, Some(true), None, &|_| None)?;
+        output.document()
     }
 
     /// Deliver the principal result using the stylesheet's build-tree setting
@@ -406,8 +424,59 @@ impl Executable {
         params: Parameters<'a>,
         build_tree: Option<bool>,
     ) -> Result<Sequence<'a>> {
-        let tree = build_tree.unwrap_or_else(|| self.program.outputs.principal.build_tree());
-        self.execute(source, options, params, !tree)?.value()
+        Ok(self
+            .transform_results(source, options, params, build_tree, None)?
+            .principal
+            .items)
+    }
+
+    /// Collect the principal and secondary results without performing URI I/O.
+    /// Without an absolute base, current-output-uri() starts empty and
+    /// relative secondary identifiers resolve against memory:/principal.xml.
+    pub fn transform_results<'a>(
+        &self,
+        source: Option<Node<'a>>,
+        options: Options,
+        params: Parameters<'a>,
+        build_tree: Option<bool>,
+        base_output_uri: Option<&str>,
+    ) -> Result<Transformation<'a>> {
+        self.transform_results_with_resolver(
+            source,
+            options,
+            params,
+            build_tree,
+            base_output_uri,
+            |_| None,
+        )
+    }
+
+    /// Resolve serialization parameter documents requested by result-document.
+    /// The callback supplies XML and has no role in publishing result URIs.
+    pub fn transform_results_with_resolver<'a>(
+        &self,
+        source: Option<Node<'a>>,
+        options: Options,
+        params: Parameters<'a>,
+        build_tree: Option<bool>,
+        base_output_uri: Option<&str>,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Result<Transformation<'a>> {
+        let (output, definition, secondary) = self.execute(
+            source,
+            options,
+            params,
+            build_tree,
+            base_output_uri,
+            &resolve,
+        )?;
+        Ok(Transformation {
+            principal: ResultDocument {
+                items: output.value_at(base_output_uri)?,
+                definition,
+            },
+            secondary,
+        })
     }
 
     fn execute<'a>(
@@ -415,8 +484,10 @@ impl Executable {
         source: Option<Node<'a>>,
         options: Options,
         params: Parameters<'a>,
-        raw: bool,
-    ) -> Result<Output<'a>> {
+        build_tree: Option<bool>,
+        base: Option<&str>,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<destinations::Delivery<'a>> {
         let mode = if options.unnamed_mode {
             None
         } else {
@@ -449,7 +520,11 @@ impl Executable {
         };
         let mut global_focus = initial.clone();
         global_focus.item = global.map(Item::Node);
-        let globals = Globals::new(self, global_focus, params.global, options.scan)?;
+        let mut globals = Globals::new(self, global_focus, params.global, options.scan)?;
+        globals.parameters = resolve;
+        let destinations = std::rc::Rc::new(Destinations::new(base, build_tree)?);
+        globals.output_uri = base.map(|_| destinations.base.clone());
+        globals.destinations = Some(destinations.clone());
         initial.passed = Passed {
             group: None,
             ordinary: Arc::new(params.template),
@@ -468,19 +543,23 @@ impl Executable {
             }
             Frame::Dispatch(initial, None)
         };
+        let def = &self.program.outputs.principal;
+        let output = self.render_result(frame, &globals, def, build_tree)?;
+        destinations.finish(output, def)
+    }
+    fn render_result<'a, 's>(
+        &'s self,
+        frame: Frame<'s, 'a>,
+        globals: &Globals<'_, 'a>,
+        def: &Definition,
+        build_tree: Option<bool>,
+    ) -> Result<Output<'a>> {
+        let raw = !build_tree.unwrap_or_else(|| def.build_tree());
         if !raw
-            && let Some(separator) = self
-                .program
-                .outputs
-                .principal
-                .params
-                .values
-                .get("item-separator")
+            && let Some(separator) = def.params.values.get("item-separator")
             && separator != "#absent"
         {
-            // Only the principal sequence uses the output separator. Nested
-            // element and temporary tree constructors use ordinary spacing.
-            let items = self.render(frame, &globals, true)?.value()?;
+            let items = self.render(frame, globals, true)?.value()?;
             let mut tree = Output::new(false);
             for (index, item) in crate::query::flatten_arrays(&items).into_iter().enumerate() {
                 if index != 0 {
@@ -490,7 +569,7 @@ impl Executable {
             }
             return Ok(tree);
         }
-        self.render(frame, &globals, raw)
+        self.render(frame, globals, raw)
     }
     fn binding_value<'a>(
         &self,
@@ -512,7 +591,11 @@ impl Executable {
             Initializer::Constant(values) => values.iter().cloned().map(Item::Atomic).collect(),
             Initializer::Empty if b.ty.is_some() => vec![],
             Initializer::Empty => vec![Item::Atomic(Atomic::String(String::new()))],
-            Initializer::Select(q) => f.evaluate(q, globals)?,
+            Initializer::Select(q) => {
+                let mut ctx = f.context(q, globals)?;
+                ctx.output_uri = None;
+                evaluate(q, &ctx)?
+            }
             Initializer::Body(body) => self.nested(body, f.clone(), globals, b.ty.is_some())?,
         };
         b.convert(value, if b.param { "XTTE0600" } else { "XTTE0570" })
@@ -732,6 +815,7 @@ impl Executable {
                         }
                         Instruction::Sequence(q) => output.sequence(f.evaluate(q, globals)?)?,
                         Instruction::Text(parts) => output.text(&expand(parts, &f, globals)?)?,
+                        Instruction::ResultDocument(r) => self.redirect(r, f, globals)?,
                         Instruction::Number(n) => output.text(&n.render(&f, globals)?)?,
                         Instruction::Value(q, sep) => output.text(&string(
                             f.evaluate(q, globals)?,

@@ -166,6 +166,8 @@ fn call<'a>(
         }).collect(),
         "current" => return ctx.current.clone().map(|item| vec![item])
             .ok_or((crate::query::ErrorCode::XTDE1360, "absent current item")),
+        "current-output-uri" => return Ok(ctx.output_uri.iter()
+            .map(|uri| Item::Atomic(library::text_type("anyURI", uri.clone()))).collect()),
         "current-group" => return ctx.group.as_ref().map(|g| g.members.clone())
             .ok_or((crate::query::ErrorCode::XTDE1061, "absent current group")),
         "current-grouping-key" => return ctx.group.as_ref().and_then(|g| g.key.as_ref())
@@ -310,7 +312,7 @@ fn call<'a>(
     };
     Ok(vec![Item::Atomic(value)])
 }
-pub(super) fn resolve_uri(relative: &str, base: Option<&str>) -> Result<String> {
+pub(crate) fn resolve_uri(relative: &str, base: Option<&str>) -> Result<String> {
     use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
     let bad = (FORG0002, "invalid URI");
     let relative = relative.trim();

@@ -6,6 +6,7 @@ use crate::query::Serialization;
 pub(super) struct Definitions {
     pub principal: Definition,
     pub named: HashMap<QName, Definition>,
+    pub resolved: HashMap<QName, HashMap<char, String>>,
     pub maps: HashMap<QName, CharacterMap>,
 }
 #[derive(Debug, Default)]
@@ -13,7 +14,7 @@ pub(super) struct CharacterMap {
     pub uses: Vec<QName>,
     pub entries: HashMap<char, String>,
 }
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Definition {
     pub params: Serialization,
     pub uses: Vec<QName>,
@@ -65,6 +66,7 @@ impl Definitions {
             }
         }
         for def in std::iter::once(&mut self.principal).chain(self.named.values_mut()) {
+            def.clear_empty_doctype();
             let external = std::mem::take(&mut def.params.replacements);
             for name in &def.uses {
                 let values = resolved
@@ -74,10 +76,18 @@ impl Definitions {
             }
             def.params.replacements.extend(external);
         }
+        self.resolved = resolved;
         Ok(())
     }
 }
 impl Definition {
+    pub fn clear_empty_doctype(&mut self) {
+        for key in ["doctype-system", "doctype-public"] {
+            if self.params.values.get(key).is_some_and(String::is_empty) {
+                self.params.values.remove(key);
+            }
+        }
+    }
     pub fn build_tree(&self) -> bool {
         let value = |k| self.params.values.get(k).map(String::as_str);
         match value("build-tree") {
@@ -85,7 +95,7 @@ impl Definition {
             None => !matches!(value("method"), Some("json" | "adaptive")),
         }
     }
-    fn method(&self, items: &[Item<'_>]) -> &str {
+    pub(super) fn method(&self, items: &[Item<'_>]) -> &str {
         if let Some(method) = self.params.values.get("method") {
             return method;
         }
@@ -122,7 +132,7 @@ impl Definition {
     }
 }
 impl Executable {
-    fn definition(&self, name: Option<&QName>) -> Result<&Definition> {
+    pub(super) fn definition(&self, name: Option<&QName>) -> Result<&Definition> {
         match name {
             None => Ok(&self.program.outputs.principal),
             Some(q) => self
@@ -149,12 +159,123 @@ impl Executable {
     }
     /// Transform and serialize the principal result as a Unicode string.
     pub fn transform_serialized(&self, source: Node<'_>, options: Options) -> Result<String> {
-        let items = self.transform_sequence(Some(source), options, Parameters::default(), None)?;
-        self.serialize(&items, None)
+        self.transform_results(Some(source), options, Parameters::default(), None, None)?
+            .principal
+            .serialize()
     }
     /// Transform and serialize with the declared encoding and byte-order mark.
     pub fn transform_bytes(&self, source: Node<'_>, options: Options) -> Result<Vec<u8>> {
-        let items = self.transform_sequence(Some(source), options, Parameters::default(), None)?;
-        self.serialize_bytes(&items, None)
+        self.transform_results(Some(source), options, Parameters::default(), None, None)?
+            .principal
+            .serialize_bytes()
     }
+}
+
+pub(super) fn property(
+    def: &mut Definition,
+    key: &str,
+    raw: &str,
+    sc: &StaticContext,
+    default_ns: &str,
+) -> Result<Option<String>> {
+    let value = raw.trim_matches([' ', '\t', '\r', '\n']);
+    let invalid = || error("XTSE0020", format!("invalid output {key}={raw:?}"));
+    let normalized = match key {
+        "name"
+        | "parameter-document"
+        | "exclude-result-prefixes"
+        | "xpath-default-namespace"
+        | "default-mode"
+        | "expand-text" => return Ok(None),
+        "method" | "json-node-output-method" => {
+            let q = sc
+                .variable_name(value)
+                .map_err(|_| error("XTSE1570", value))?;
+            if !q.uri.is_empty() {
+                return Err(unsupported(format!("extension output method {value}")));
+            }
+            if !matches!(q.local.as_str(), "xml" | "html" | "xhtml" | "text")
+                && !(key == "method" && matches!(q.local.as_str(), "json" | "adaptive"))
+            {
+                return Err(error("XTSE1570", value));
+            }
+            q.local
+        }
+        "cdata-section-elements" | "suppress-indentation" => {
+            let list = if key == "cdata-section-elements" {
+                &mut def.params.cdata
+            } else {
+                &mut def.params.suppress
+            };
+            for token in value.split_ascii_whitespace() {
+                let mut q = sc
+                    .variable_name(token)
+                    .map_err(|_| error("XTSE0280", token))?;
+                if !token.contains(':') && !token.starts_with("Q{") {
+                    q.uri = default_ns.into();
+                }
+                list.push((q.uri, q.local));
+            }
+            return Ok(None);
+        }
+        "use-character-maps" => {
+            def.uses.extend(
+                value
+                    .split_ascii_whitespace()
+                    .map(|t| sc.variable_name(t).map_err(|_| error("XTSE0280", t)))
+                    .collect::<Result<Vec<_>>>()?,
+            );
+            return Ok(None);
+        }
+        "standalone" if value == "omit" => "omit".into(),
+        "build-tree"
+        | "allow-duplicate-names"
+        | "byte-order-mark"
+        | "escape-uri-attributes"
+        | "include-content-type"
+        | "indent"
+        | "omit-xml-declaration"
+        | "standalone"
+        | "undeclare-prefixes" => match value {
+            "yes" | "true" | "1" => "yes".into(),
+            "no" | "false" | "0" => "no".into(),
+            _ => return Err(invalid()),
+        },
+        "item-separator" | "doctype-public" | "doctype-system" => raw.into(),
+        "html-version" => Decimal::from_str_exact(value)
+            .map_err(|_| invalid())?
+            .normalize()
+            .to_string(),
+        "version" | "encoding" | "normalization-form" | "media-type" => value.into(),
+        "use-when" => return Err(unsupported("xsl:output @use-when")),
+        _ => return Err(error("XTSE0090", key)),
+    };
+
+    Ok(Some(normalized))
+}
+
+/// One output with its effective serialization properties.
+pub struct ResultDocument<'a> {
+    pub items: Sequence<'a>,
+    pub(super) definition: Definition,
+}
+impl ResultDocument<'_> {
+    pub fn serialize(&self) -> Result<String> {
+        self.definition
+            .params
+            .text(&self.items, self.definition.method(&self.items))
+            .map_err(|(code, msg)| error(code.to_string(), msg))
+    }
+    pub fn serialize_bytes(&self) -> Result<Vec<u8>> {
+        self.definition
+            .params
+            .bytes(&self.items, self.definition.method(&self.items))
+            .map_err(|(code, msg)| error(code.to_string(), msg))
+    }
+}
+
+/// In-memory delivery. URIs identify outputs and never authorize file or network writes.
+pub struct Transformation<'a> {
+    pub principal: ResultDocument<'a>,
+    pub secondary: std::collections::BTreeMap<String, ResultDocument<'a>>,
 }

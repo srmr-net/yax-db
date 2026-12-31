@@ -110,7 +110,7 @@ impl<'a> Node<'a> {
             stored: false,
         }
     }
-    pub(super) fn with_base(mut self, base: Option<std::sync::Arc<str>>) -> Self {
+    pub(crate) fn with_base(mut self, base: Option<std::sync::Arc<str>>) -> Self {
         if let Tree::Generated(_, slot) = &mut self.tree {
             *slot = base
         }

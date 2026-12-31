@@ -168,6 +168,26 @@ impl Scope {
                     self.query(select);
                     self.body(body, exe)?;
                 }
+                Instruction::ResultDocument(r) => {
+                    if let Some(parts) = &r.format {
+                        self.segments(parts);
+                    }
+                    if let Some((_, parts)) = &r.parameter_document {
+                        self.segments(parts);
+                    }
+                    if let Some(parts) = &r.href {
+                        self.segments(parts);
+                    }
+                    for (_, parts) in &r.properties {
+                        self.segments(parts);
+                    }
+                    for q in &r.maps {
+                        if !exe.outputs.resolved.contains_key(q) {
+                            return Err(error("XTSE1590", &q.local));
+                        }
+                    }
+                    self.body(&r.body, exe)?;
+                }
                 Instruction::Number(n) => {
                     for q in n.value.iter().chain(&n.select) {
                         self.query(q);

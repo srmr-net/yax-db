@@ -8,6 +8,7 @@ pub(super) struct Declarations {
     pub(super) functions: Arc<HashSet<(QName, usize)>>,
     aliases: HashMap<String, (String, String)>,
     sets: HashSet<QName>,
+    pub(super) formats: HashSet<QName>,
 }
 
 fn mode(s: &str) -> Result<Validation> {
@@ -52,6 +53,11 @@ impl<'a> Element<'a> {
             for &(file, pre) in &level.entries {
                 let e = graph.files[file].element(pre, empty);
                 match e.name().local {
+                    "output" => {
+                        if let Some(name) = e.attr("name") {
+                            env.formats.insert(e.qname(name)?);
+                        }
+                    }
                     "function" => {
                         Arc::make_mut(&mut env.functions).insert(e.function_key()?);
                     }

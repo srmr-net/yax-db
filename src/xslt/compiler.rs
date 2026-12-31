@@ -2,6 +2,7 @@ use super::*;
 use patterns::Pattern;
 use templates::Policy;
 mod modules;
+pub(super) use modules::resource;
 mod result;
 use result::Declarations;
 const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
@@ -590,6 +591,7 @@ impl<'a> Element<'a> {
                             sorts,
                         )
                     }
+                    "result-document" => e.redirect(&sc, depth)?,
                     "number" => e.number(&sc)?,
                     "value-of" if e.attr("select").is_some() => {
                         e.check(&["select", "separator"])?;

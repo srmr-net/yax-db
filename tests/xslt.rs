@@ -1996,3 +1996,140 @@ fn numbering_unicode_series_and_dynamic_offsets() {
         "<out>⓪.⑳.㉑.㉟.㊱.㊿.51:ω.αα:12_34</out>",
     );
 }
+
+#[test]
+fn result_documents_are_isolated_and_resolved_against_the_base_output_uri() {
+    let style = sheet(
+        r#"
+        <x:output omit-xml-declaration="yes"/>
+        <x:output name="p:plain" method="text"/>
+        <x:template match="/">
+          <main><x:for-each select="1 to 2">
+            <x:variable name="fmt" select="'p:plain'"/>
+            <x:result-document href="reports/{.}.txt" format="{$fmt}">
+              <row><x:value-of select="current-output-uri()"/></row>
+              <x:result-document href="copy-{.}.xml"><n><x:value-of select="."/></n></x:result-document>
+            </x:result-document>
+            <x:value-of select="."/>
+          </x:for-each></main>
+        </x:template>"#,
+    );
+    let exe = Compiler::compile(&style).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    for scan in [false, true] {
+        let results = exe
+            .transform_results(
+                Node::stored(&doc, 0),
+                Options {
+                    scan,
+                    ..Default::default()
+                },
+                Default::default(),
+                None,
+                Some("file:///tmp/out/index.xml"),
+            )
+            .unwrap();
+        assert_eq!(results.principal.serialize().unwrap(), "<main>12</main>");
+        assert_eq!(results.secondary.len(), 4);
+        for n in 1..=2 {
+            let uri = format!("file:///tmp/out/reports/{n}.txt");
+            assert_eq!(results.secondary[&uri].serialize().unwrap(), uri);
+            assert_eq!(
+                results.secondary[&format!("file:///tmp/out/copy-{n}.xml")]
+                    .serialize_bytes()
+                    .unwrap(),
+                format!("<n>{n}</n>").into_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn result_document_overrides_principal_serialization_and_supports_raw_sequences() {
+    assert_eq!(serialized(r#"<x:output method="xml"/><x:template match="/">
+      <x:result-document method="text" item-separator="{'|'}"><x:sequence select="1 to 3"/></x:result-document>
+    </x:template>"#).unwrap(),"1|2|3");
+    let exe=Compiler::compile(&sheet(r#"<x:template match="/">
+      <x:result-document href="data.json" method="json"><x:sequence select="map{'n':42}"/></x:result-document>
+    </x:template>"#)).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    let delivery = exe
+        .transform_results(
+            Node::stored(&doc, 0),
+            Default::default(),
+            Default::default(),
+            None,
+            None,
+        )
+        .unwrap();
+    let json = &delivery.secondary["memory:/data.json"];
+    assert_eq!(json.items.len(), 1);
+    assert_eq!(json.serialize().unwrap(), r#"{"n":42}"#);
+}
+
+#[test]
+fn result_document_rejects_duplicate_uris_temporary_output_and_missing_formats() {
+    for (body, code) in [
+        (
+            r#"<x:result-document href="a/../b"/><x:result-document href="b"/>"#,
+            "XTDE1490",
+        ),
+        (
+            r#"<x:result-document href="b"><x:result-document href="./b"/></x:result-document>"#,
+            "XTDE1490",
+        ),
+        (
+            r#"<main/><x:result-document><other/></x:result-document>"#,
+            "XTDE1490",
+        ),
+        (
+            r#"<x:variable name="v"><x:result-document href="temp.xml"/></x:variable><x:sequence select="$v"/>"#,
+            "XTDE1480",
+        ),
+        (r#"<x:result-document format="absent"/>"#, "XTDE1460"),
+        (r#"<x:result-document format="{'absent'}"/>"#, "XTDE1460"),
+    ] {
+        assert_eq!(
+            serialized(&format!("<x:template match='/'>{}</x:template>", body))
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn result_document_dynamic_parameters_and_character_maps_are_local() {
+    let exe=Compiler::compile(&sheet(r#"
+        <x:character-map name="stars"><x:output-character character="!" string="*"/></x:character-map>
+        <x:output omit-xml-declaration="yes"/>
+        <x:template match="/">
+          <x:variable name="file" select="'settings.xml'"/>
+          <x:result-document href="log.txt" parameter-document="{$file}" use-character-maps="stars"><a>Hi!</a></x:result-document>
+          <a>Hi!</a>
+        </x:template>"#)).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    let results=exe.transform_results_with_resolver(Node::stored(&doc,0),Default::default(),Default::default(),None,None,|uri|{
+        assert_eq!(uri,"settings.xml");
+        Some(r#"<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization"><method value="text"/></serialization-parameters>"#.into())
+    }).unwrap();
+    assert_eq!(results.principal.serialize().unwrap(), "<a>Hi!</a>");
+    assert_eq!(
+        results.secondary["memory:/log.txt"].serialize().unwrap(),
+        "Hi*"
+    );
+}
+
+#[test]
+fn result_document_in_simple_content_inherits_the_output_state() {
+    let body = r#"<x:template match="/"><a><x:attribute name="v">
+        <x:result-document href="other"><b/></x:result-document><x:text>ok</x:text>
+    </x:attribute></a></x:template>"#;
+    check(body, "<r/>", r#"<a v="ok"/>"#);
+    assert_eq!(
+        serialized(&body.replace("<x:attribute ", "<x:attribute version='2.0' "))
+            .unwrap_err()
+            .code,
+        "XTDE1480"
+    );
+}

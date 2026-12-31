@@ -178,7 +178,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [ ] Support `document()` and stylesheet data elements for cross-document key lookups.
 - [x] Implement [source whitespace rules](docs/xslt-design.md#source-whitespace) with `xsl:strip-space`, `xsl:preserve-space`, `xml:space` and schema-aware stripping.
 - [x] Implement [`xsl:number`](docs/xslt-design.md#numbering) with all three levels, explicit values, patterns and formatting.
-- [ ] Add secondary result documents.
+- [x] Collect [secondary result documents](docs/xslt-design.md#secondary-results) with per-output serialization, URI resolution and duplicate destination checks.
+- [ ] Track external document reads and reject conflicting result destinations with `XTDE1500`.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 

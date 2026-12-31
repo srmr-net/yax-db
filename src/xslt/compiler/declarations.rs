@@ -49,79 +49,20 @@ impl Element<'_> {
             Some(n) => defs.named.entry(self.qname(n)?).or_default(),
             None => &mut defs.principal,
         };
+        let sc = self.context()?;
+        let default_ns = self
+            .doc
+            .namespace_scope(self.pre)
+            .find(|(p, _)| p.is_empty())
+            .map_or("", |(_, u)| u);
         let mut values = HashMap::new();
         for (n, raw) in self.attrs() {
             if !n.uri.is_empty() {
                 continue;
             }
             let key = n.local;
-            let value = raw.trim_matches([' ', '\t', '\r', '\n']);
-            let invalid = || error("XTSE0020", format!("invalid output {key}={raw:?}"));
-            let normalized = match key {
-                "name"
-                | "parameter-document"
-                | "exclude-result-prefixes"
-                | "xpath-default-namespace"
-                | "default-mode"
-                | "expand-text" => continue,
-                "method" | "json-node-output-method" => {
-                    let q = self.qname(value).map_err(|_| error("XTSE1570", value))?;
-                    if !q.uri.is_empty() {
-                        return Err(unsupported(format!("extension output method {value}")));
-                    }
-                    if !matches!(q.local.as_str(), "xml" | "html" | "xhtml" | "text")
-                        && !(key == "method" && matches!(q.local.as_str(), "json" | "adaptive"))
-                    {
-                        return Err(error("XTSE1570", value));
-                    }
-                    q.local
-                }
-                "cdata-section-elements" | "suppress-indentation" => {
-                    let list = if key == "cdata-section-elements" {
-                        &mut def.params.cdata
-                    } else {
-                        &mut def.params.suppress
-                    };
-                    for token in value.split_ascii_whitespace() {
-                        let mut q = self.qname(token)?;
-                        if !token.contains(':') && !token.starts_with("Q{") {
-                            q.uri = self
-                                .doc
-                                .namespace_scope(self.pre)
-                                .find(|(prefix, _)| prefix.is_empty())
-                                .map_or("", |(_, uri)| uri)
-                                .into();
-                        }
-                        list.push((q.uri, q.local));
-                    }
-                    continue;
-                }
-                "use-character-maps" => {
-                    def.uses.extend(self.map_names(value)?);
-                    continue;
-                }
-                "standalone" if value == "omit" => "omit".into(),
-                "build-tree"
-                | "allow-duplicate-names"
-                | "byte-order-mark"
-                | "escape-uri-attributes"
-                | "include-content-type"
-                | "indent"
-                | "omit-xml-declaration"
-                | "standalone"
-                | "undeclare-prefixes" => match value {
-                    "yes" | "true" | "1" => "yes".into(),
-                    "no" | "false" | "0" => "no".into(),
-                    _ => return Err(invalid()),
-                },
-                "item-separator" | "doctype-public" | "doctype-system" => raw.into(),
-                "html-version" => Decimal::from_str_exact(value)
-                    .map_err(|_| invalid())?
-                    .normalize()
-                    .to_string(),
-                "version" | "encoding" | "normalization-form" | "media-type" => value.into(),
-                "use-when" => return Err(unsupported("xsl:output @use-when")),
-                _ => return Err(error("XTSE0090", key)),
+            let Some(normalized) = serialization::property(def, key, raw, &sc, default_ns)? else {
+                continue;
             };
             values.insert(key.to_string(), normalized);
         }
@@ -142,5 +83,85 @@ impl Element<'_> {
             def.params.values.insert(key, normalized);
         }
         Ok(())
+    }
+}
+
+impl Element<'_> {
+    pub(super) fn redirect(self, sc: &StaticContext, depth: usize) -> Result<Instruction> {
+        let format = self.attr("format").map(|s| avt(sc, s)).transpose()?;
+        if let Some(parts) = &format
+            && !parts.iter().any(|s| matches!(s, Segment::Expression(_)))
+        {
+            let name = match parts.first() {
+                Some(Segment::Text(s)) => s.as_str(),
+                _ => "",
+            };
+            let q = sc
+                .variable_name(name)
+                .map_err(|_| error("XTDE1460", name))?;
+            if !self.declarations.formats.contains(&q) {
+                return Err(error("XTDE1460", name));
+            }
+        }
+        let mut properties = vec![];
+        for (name, raw) in self.attrs() {
+            if !name.uri.is_empty() {
+                continue;
+            }
+            let key = match name.local {
+                "format"
+                | "href"
+                | "validation"
+                | "type"
+                | "use-character-maps"
+                | "version"
+                | "default-collation"
+                | "xpath-default-namespace"
+                | "default-mode"
+                | "expand-text"
+                | "exclude-result-prefixes" => continue,
+                "output-version" => "version",
+                "parameter-document" => continue,
+                "use-when" => {
+                    return Err(unsupported(format!("xsl:result-document @{}", name.local)));
+                }
+                k if k.starts_with('_') => {
+                    // Shadow attributes use the static XPath context.
+                    let mut context = sc.clone();
+                    context.xslt = false;
+                    avt(&context, raw)?;
+                    return Err(unsupported("shadow attribute on xsl:result-document"));
+                }
+                "name" => return Err(error("XTSE0090", name.local)),
+                key => key,
+            };
+            let parts = avt(sc, raw)?;
+            if !parts.iter().any(|s| matches!(s, Segment::Expression(_))) {
+                let text = match parts.first() {
+                    Some(Segment::Text(s)) => s.as_str(),
+                    _ => "",
+                };
+                serialization::property(&mut Default::default(), key, text, sc, "")?;
+            }
+            properties.push((key.into(), parts));
+        }
+        let attr = |k| self.attr(k).map(|s| avt(sc, s)).transpose();
+        Ok(Instruction::ResultDocument(Box::new(Redirect {
+            parameter_document: match attr("parameter-document")? {
+                Some(parts) => Some((self.location("")?, parts)),
+                None => None,
+            },
+            href: attr("href")?,
+            format,
+            namespaces: self
+                .doc
+                .namespace_scope(self.pre)
+                .map(|(p, u)| (p.into(), u.into()))
+                .collect(),
+            properties,
+            maps: self.map_names(self.attr("use-character-maps").unwrap_or(""))?,
+            validation: self.validation()?,
+            body: self.body(depth + 1)?,
+        })))
     }
 }

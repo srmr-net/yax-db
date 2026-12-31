@@ -474,14 +474,59 @@ network reads.
 - `transform` always returns an owned document.
 - `transform_sequence` follows `build-tree` unless the caller overrides it.
   JSON and adaptive methods default to raw sequences. An explicit
-  `item-separator` affects principal tree construction only.
+  `item-separator` applies at the root of each output that declares it.
 - `transform_serialized` returns Unicode text. `transform_bytes` applies the
   declared encoding. A Unicode byte-order mark appears as U+FEFF in text.
 - `serialize` and `serialize_bytes` accept an existing sequence and an
   optional output QName. Without a method, the first element of a document
   can select HTML or XHTML. The fallback is XML.
 
-Secondary result documents and extension methods remain pending.
+### Secondary results
+
+Use `Executable::transform_results` to collect every output in memory.
+Each `ResultDocument` exposes its XDM `items` and retains its own effective
+serialization settings for `serialize()` and `serialize_bytes()`.
+
+```xml
+<xsl:output name="plain" method="text"/>
+<xsl:template match="/">
+  <index>
+    <xsl:for-each select="books/book">
+      <xsl:result-document href="titles/{@id}.txt" format="plain">
+        <xsl:value-of select="title"/>
+      </xsl:result-document>
+      <entry id="{@id}"/>
+    </xsl:for-each>
+  </index>
+</xsl:template>
+```
+
+For a source containing a book with `id="42"`, read its title like this.
+
+```rust
+let results = executable.transform_results(
+    Some(source), Default::default(), Default::default(), None,
+    Some("file:///exports/index.xml"),
+)?;
+let index = results.principal.serialize()?;
+let title = results.secondary["file:///exports/titles/42.txt"].serialize_bytes()?;
+```
+
+Relative destinations resolve against the invocation's base output URI,
+including inside another result document. Without a base, `current-output-uri()`
+starts empty and relative secondary keys use `memory:/principal.xml` as their
+base. Omitting `href` targets the principal result. Writing twice to a
+normalized destination raises `XTDE1490`. A result document in a temporary
+tree such as a variable initializer raises `XTDE1480`.
+
+The host controls publication. Validate destinations against application
+policy before writing any bytes. Principal-only convenience methods discard
+secondary results. Use `transform_results_with_resolver` to supply XML for
+dynamic `parameter-document` references. These resolve relative to the
+stylesheet module. Extension serialization methods and tracking reads of
+external documents for `XTDE1500` remain pending.
+
+### XPath integration
 
 The [current transform adapter](../src/query/functions/data.rs) accepts
 `stylesheet-location` and `source-node`, invokes a registered Rust function
@@ -524,7 +569,7 @@ cross-run stylesheet cache.
    and `last()`. Require identical indexed and scan results and diagnostics.
 3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
-4. **Advanced features.** Add secondary outputs, packages, accumulators,
+4. **Advanced features.** Add packages, accumulators,
    `xsl:iterate`, `xsl:merge`, broader schema coverage and dynamic evaluation.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.

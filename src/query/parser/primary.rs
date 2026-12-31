@@ -336,7 +336,7 @@ impl<'a, 'c> Parser<'a, 'c> {
                 .map_err(|_| self.coded(FOAR0002, "function arity out of range"))?;
             self.pos += 1;
             if !(self.context.xslt && name.uri == FN && arity == 0
-                && matches!(name.local.as_str(), "current-group" | "current-grouping-key"))
+                && matches!(name.local.as_str(), "current-output-uri" | "current-group" | "current-grouping-key"))
             {
                 self.validate_function(&name, arity, start, false)?;
             }
@@ -365,9 +365,9 @@ impl<'a, 'c> Parser<'a, 'c> {
                 return Ok(Kind::Call(name.local, args.into_iter().flatten().collect()));
             }
             if self.context.xslt && name.uri == FN && args.is_empty()
-                && matches!(name.local.as_str(), "current" | "current-group" | "current-grouping-key")
+                && matches!(name.local.as_str(), "current" | "current-output-uri" | "current-group" | "current-grouping-key")
             {
-                if self.context.xslt_pattern && name.local != "current" {
+                if self.context.xslt_pattern && matches!(name.local.as_str(), "current-group" | "current-grouping-key") {
                     let code = if name.local == "current-group" {
                         crate::query::ErrorCode::XTSE1060
                     } else {

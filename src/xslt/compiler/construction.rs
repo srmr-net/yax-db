@@ -144,6 +144,10 @@ impl Element<'_> {
             },
         };
         Ok(Instruction::Build(Box::new(Construction {
+            temporary_content: self
+                .option("version")
+                .and_then(|v| Decimal::from_str_exact(v.trim()).ok())
+                .is_some_and(|v| v < Decimal::from(3)),
             kind,
             select,
             name,

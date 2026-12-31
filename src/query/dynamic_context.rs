@@ -19,6 +19,7 @@ pub(super) struct Module<'a> {
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
     pub(crate) stylesheet: Option<Arc<crate::xslt::Functions<'a>>>,
+    pub(crate) output_uri: Option<String>,
     pub(crate) current: Option<Item<'a>>,
     pub(crate) group: Option<Arc<Group<'a>>>,
     pub(super) updates: Option<Arc<std::sync::Mutex<update::Sink<'a>>>>,

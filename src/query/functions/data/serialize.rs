@@ -444,7 +444,7 @@ fn encode(input: &[Item<'_>], p: Params) -> Result<Vec<u8>> {
 
 /// Host-language declarations have already resolved their EQNames and merged
 /// repeated definitions. Apply the same validation and renderer as fn:serialize.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Serialization {
     pub values: HashMap<String, String>,
     pub cdata: Vec<(String, String)>,

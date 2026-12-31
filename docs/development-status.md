@@ -157,6 +157,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   per-run global bindings, tunnel parameters and atomic static values.
   [Principal output](xslt-design.md#principal-output) supports named and
   unnamed `xsl:output` definitions, raw sequences and encoded serialization.
+  [Secondary results](xslt-design.md#secondary-results) are available through
+  `transform_results`, keyed by absolute URI with per-document serialization.
+  The caller controls publication. External document read/write conflict
+  detection remains pending.
   [Sorting and grouping](xslt-design.md#sorting-and-grouping) support
   multiple sort keys, composite groups and group-aware XPath expressions.
   Unsorted loops pull items lazily when possible. The [streaming reader](xslt-design.md#streaming-xml-input)
@@ -178,8 +182,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   construction and template dispatch, including on streamed records.
   [Numbering](xslt-design.md#numbering) supports all three levels, explicit
   values, dynamic formatting and Unicode numbering series.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,560 passes
-  and 378 failures. `fn:transform()` integration and version 4.0 remain pending.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,729 passes
+  and 370 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

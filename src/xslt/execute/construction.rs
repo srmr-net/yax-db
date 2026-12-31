@@ -63,6 +63,18 @@ impl Executable {
     pub(super) fn nested<'a>(
         &self,
         body: &[Instruction],
+        f: Focus<'a>,
+        g: &Globals<'_, 'a>,
+        raw: bool,
+    ) -> Result<Sequence<'a>> {
+        let mut temporary = g.clone();
+        temporary.destinations = None;
+        temporary.output_uri = None;
+        self.content_sequence(body, f, &temporary, raw)
+    }
+    fn content_sequence<'a>(
+        &self,
+        body: &[Instruction],
         mut f: Focus<'a>,
         g: &Globals<'_, 'a>,
         raw: bool,
@@ -79,7 +91,11 @@ impl Executable {
         let values = if let Some(q) = &c.select {
             f.evaluate(q, g)?
         } else {
-            self.nested(&c.body, f.clone(), g, true)?
+            if c.temporary_content {
+                self.nested(&c.body, f.clone(), g, true)?
+            } else {
+                self.content_sequence(&c.body, f.clone(), g, true)?
+            }
         };
         let separator = if let Some(s) = &c.separator {
             expand(s, f, g)?
@@ -144,7 +160,9 @@ impl Executable {
                             stack.push(Frame::End);
                             stack.push(Frame::Body(&c.body, f));
                         }
-                        NodeKind::Document => out.sequence(self.nested(&c.body, f, g, false)?)?,
+                        NodeKind::Document => {
+                            out.sequence(self.content_sequence(&c.body, f, g, false)?)?
+                        }
                         _ => out.append(vec![item.clone()], true, c.preserve)?,
                     }
                 } else {
@@ -181,7 +199,7 @@ impl Executable {
                 }
                 out.namespace(prefix, &uri)?;
             }
-            Document => out.sequence(self.nested(&c.body, f, g, false)?)?,
+            Document => out.sequence(self.content_sequence(&c.body, f, g, false)?)?,
             Comment => {
                 let mut text = String::new();
                 for ch in self.simple(c, &f, g)?.chars() {

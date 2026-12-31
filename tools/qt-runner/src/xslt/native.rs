@@ -290,14 +290,30 @@ pub(super) fn run(
         Some("yes" | "true" | "1") if !serialize => Some(true),
         _ => None,
     };
-    let items = match executable.transform_sequence(node, options, params, tree) {
+    let file = output.and_then(|o| o.attr("file"));
+    let dir = set.dir.strip_prefix(set.root).unwrap_or(set.dir);
+    let location = format!("memory:/{}/principal.xml", dir.display());
+    let base = match file {
+        Some("#absent") | None => location,
+        Some(file) => results::output_uri(&location, file)?,
+    };
+    let initial_uri = (file != Some("#absent")).then_some(base.as_str());
+    let delivery = match executable.transform_results_with_resolver(
+        node,
+        options,
+        params,
+        tree,
+        initial_uri,
+        resolve,
+    ) {
         Ok(items) => items,
         Err(e) => return check_error(e, detail, "transform"),
     };
+    let items = &delivery.principal.items;
     let mut response = json!({});
     let mut serialized = None;
     if serialize || assertions::needs_output(result) {
-        match executable.serialize(&items, None) {
+        match delivery.principal.serialize() {
             Ok(text) => {
                 response["serialized"] = json!(text);
                 if serialize {
@@ -327,6 +343,11 @@ pub(super) fn run(
         case,
         result,
         &response,
-        Some((serialized.as_deref().unwrap_or(&items), &executable)),
+        Some((
+            serialized.as_deref().unwrap_or(items),
+            &executable,
+            &delivery,
+            &base,
+        )),
     )
 }

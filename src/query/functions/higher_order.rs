@@ -63,7 +63,7 @@ pub(in crate::query) fn invoke<'a>(
             let available = ctx.evaluation.stylesheet.as_ref().is_some_and(|s| s.available(&q, arity))
                 || (matches(1) && namespaces.schemas.constructor(&q))
                 || (q.uri == FN && match q.local.as_str() {
-                    "current" | "current-group" | "current-grouping-key" => matches(0),
+                    "current" | "current-output-uri" | "current-group" | "current-grouping-key" => matches(0),
                     "copy-of" => matches(0) || matches(1),
                     "key" => matches(2) || matches(3),
                     "function-available" => matches(1) || matches(2),

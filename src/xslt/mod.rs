@@ -6,6 +6,7 @@ mod compiler;
 mod execute;
 use crate::query::{Collation, Group};
 pub(crate) use execute::Functions;
+pub use serialization::{ResultDocument, Transformation};
 
 #[derive(Debug)]
 struct Sort {
@@ -141,6 +142,7 @@ enum Instruction {
     Text(Vec<Segment>),
     Value(Query, Vec<Segment>),
     Number(Box<Number>),
+    ResultDocument(Box<Redirect>),
     Bind(Box<Binding>),
     Sequence(Query),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
@@ -163,6 +165,17 @@ enum Level {
     Single,
     Multiple,
     Any,
+}
+#[derive(Debug)]
+struct Redirect {
+    parameter_document: Option<(String, Vec<Segment>)>,
+    href: Option<Vec<Segment>>,
+    format: Option<Vec<Segment>>,
+    namespaces: Vec<(String, String)>,
+    properties: Vec<(String, Vec<Segment>)>,
+    maps: Vec<QName>,
+    validation: Validation,
+    body: Vec<Instruction>,
 }
 #[derive(Debug)]
 struct Number {
@@ -213,6 +226,7 @@ enum Constructor {
 }
 #[derive(Debug)]
 struct Construction {
+    temporary_content: bool,
     kind: Constructor,
     select: Option<Query>,
     body: Vec<Instruction>,

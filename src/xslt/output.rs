@@ -320,6 +320,12 @@ impl<'a> Output<'a> {
         }
         Ok(())
     }
+    pub fn is_empty_result(self) -> Result<bool> {
+        if let Some(items) = self.items {
+            return Ok(items.is_empty());
+        }
+        Ok(self.document()?.table().records().len() == 1)
+    }
     pub fn document(mut self) -> Result<Document> {
         self.flush()?;
         let mut doc = self.builder.finish()?;
@@ -329,12 +335,15 @@ impl<'a> Output<'a> {
         Ok(doc)
     }
     pub fn value(self) -> Result<Sequence<'a>> {
+        self.value_at(None)
+    }
+    pub fn value_at(self, uri: Option<&str>) -> Result<Sequence<'a>> {
         if let Some(items) = self.items {
             return Ok(items);
         }
         let doc = self.document()?;
         let types = doc.annotations.clone();
-        let mut node = Node::generated(doc, 0);
+        let mut node = Node::generated(doc, 0).with_base(uri.map(Into::into));
         node.types = types;
         Ok(vec![Item::Node(node)])
     }

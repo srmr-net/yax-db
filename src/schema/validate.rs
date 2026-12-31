@@ -492,7 +492,9 @@ impl SchemaRegistry {
             });
             data.types.insert(pre, names.clone());
         }
-        if !defer_constraints {
+        // A document-level retry defers ID/IDREF checks only. Keys, unique
+        // constraints and keyrefs belong to their declaring elements.
+        if document_scope || !defer_constraints {
             identity::validate(doc, &data, &self.constraints, &scopes, &virtual_attributes)?;
         }
         result.validated = Some(data.into());

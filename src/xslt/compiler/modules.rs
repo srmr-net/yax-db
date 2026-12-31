@@ -33,7 +33,7 @@ pub(super) struct Modules {
     pub levels: Vec<Level>,
 }
 const BASE: &str = "xslt:/module/";
-pub(super) fn resource(uri: &str) -> &str {
+pub(in crate::xslt) fn resource(uri: &str) -> &str {
     uri.strip_prefix(BASE).unwrap_or(uri)
 }
 fn join(base: &str, href: &str) -> Result<String> {

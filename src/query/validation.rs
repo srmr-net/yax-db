@@ -136,10 +136,10 @@ impl Mode {
                 .validate_tree(doc, explicit, lax, document, xslt && !document)
                 .map(|a| a.validated.unwrap_or_default())
                 .map_err(|e| {
-                    // Retry a failed document without identity checks to distinguish
+                    // Retry a failed document without ID and IDREF checks to distinguish
                     // document-level constraints from invalid element content.
                     let code = if xslt && document
-                        && registry.validate_tree(doc, explicit, lax, false, true).is_ok()
+                        && registry.validate_tree(doc, explicit, lax, true, true).is_ok()
                     {
                         ErrorCode::XTTE1555
                     } else {

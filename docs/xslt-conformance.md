@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **5,560 passed (41.24%)**. Indexed and scan-only runs produced identical
+in scope, **5,729 passed (42.50%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 5,560 | 4,627 result assertions and expected errors during compilation (277), transformation (641) and serialization (15) |
-| FAIL | 378 | 251 unexpected compiler errors, 19 unexpected dynamic errors and 108 result mismatches |
-| UNSUPPORTED | 2,180 | Missing language features or unsupported catalog setup |
-| SKIP | 5,363 | Dependency or resource gates |
+| PASS | 5,729 | 4,758 result assertions and expected errors during compilation (288), transformation (667) and serialization (16) |
+| FAIL | 370 | 243 unexpected compiler errors, 20 unexpected dynamic errors and 107 result mismatches |
+| UNSUPPORTED | 2,018 | Missing language features or unsupported catalog setup |
+| SKIP | 5,364 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -36,8 +36,19 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Numbering](xslt-design.md#numbering), pattern fixes and inherited assertion
-namespaces added 318 passes while retaining all 5,242 previous passes.
+[Secondary results](xslt-design.md#secondary-results) and related fixes
+added 169 passes and retained all 5,560 previous passes. The runner resolves
+`assert-result-document` against the base output URI and checks the captured
+XDM sequence or its serialization. It writes no stylesheet output files.
+
+The `result-document` set has 116 passes and no failures. Of the remaining
+cases, 14 require `xsl:message`, seven require `xsl:map`, two require
+`xsl:analyze-string`, four are feature-gated and 11 target XSLT 2.0 only.
+The separate `current-output-uri` set has nine passes and two failures
+involving foreign top-level data and variable-rooted patterns.
+`error-1500a` fails at `doc()` before reaching the read/write conflict.
+`mode-1802` needs an external document for its initial selection.
+
 The `number` set has 265 passes and no failures. Simplified stylesheets
 (0810 and 0811) and `xsl:iterate` (1004) remain unsupported. Backwards
 compatibility (0814 and 0815) and DTD processing (4501) remain disabled.
@@ -59,8 +70,8 @@ The `function` set has 65 passes, five failures, 12 unsupported cases,
 22 skips and six cases outside the profile. Two failures require
 `element-available()` and two use foreign top-level stylesheet elements.
 The `next-match` set has 36 passes, four unsupported cases and no failures.
-The `import-schema` set has 167 passes and seven failures. The `validation`
-set has 29 passes and three failures.
+The `import-schema` set has 174 passes and seven failures. The `validation`
+set has 34 passes and three failures.
 
 The runner validates strict and lax source documents against catalog
 schemas and evaluates result assertions with the stylesheet's schema registry.
@@ -71,7 +82,7 @@ general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
 The largest unsupported groups are catalog packages (329), catalog
-sources (211) and `xsl:result-document` (183).
+sources (211) and template `use-when` attributes (140).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.
