@@ -45,6 +45,7 @@ impl std::ops::Deref for Bindings {
 }
 #[derive(Clone)]
 pub struct StaticContext {
+    pub(crate) stylesheet_functions: Arc<std::collections::HashSet<(QName, usize)>>,
     pub(crate) xslt: bool,
     pub(crate) schemas: Arc<crate::schema::SchemaRegistry>,
     pub(super) schema_resolver: Option<Arc<TextResolver>>,
@@ -62,6 +63,7 @@ pub struct StaticContext {
 impl Default for StaticContext {
     fn default() -> Self {
         Self {
+            stylesheet_functions: Default::default(),
             xslt: false,
             schemas: default_schemas(),
             schema_sources: Arc::default(),

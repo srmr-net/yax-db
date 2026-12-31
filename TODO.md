@@ -172,6 +172,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Add [sorting and grouping](docs/xslt-design.md#sorting-and-grouping) with group-aware XPath expressions.
 - [x] Stream eligible XPath loops and [XML child records](docs/xslt-design.md#streaming-xml-input), including adjacent groups. Compare peak input memory.
 - [ ] Extend streamability analysis, add `xsl:source-document` and incremental result delivery, and enable the W3C streaming profile when supported.
+- [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
+- [ ] Optimize tail calls and extend streamability checks for stylesheet functions.
 - [ ] Add keys and secondary result documents.
 - [ ] Implement packages, accumulators, `xsl:iterate` and `xsl:merge`.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.

@@ -18,6 +18,7 @@ pub(super) struct Module<'a> {
 
 #[derive(Default, Clone)]
 pub struct DynamicContext<'a> {
+    pub(crate) stylesheet: Option<Arc<crate::xslt::Functions<'a>>>,
     pub(crate) current: Option<Item<'a>>,
     pub(crate) group: Option<Arc<Group<'a>>>,
     pub(super) updates: Option<Arc<std::sync::Mutex<update::Sink<'a>>>>,
@@ -49,6 +50,7 @@ pub(super) struct ErrorValue<'a> {
 pub(super) type ErrorValues<'a> = std::sync::Mutex<Vec<ErrorValue<'a>>>;
 #[derive(Default)]
 pub(super) struct Evaluation<'a> {
+    pub(super) stylesheet: Option<Arc<crate::xslt::Functions<'a>>>,
     pub(super) xquery: bool,
     pub(super) resolved_documents: std::sync::Mutex<HashMap<String, Result<Node<'a>, ErrorCode>>>,
     pub(super) clock: OnceLock<chrono::DateTime<chrono::Utc>>,

@@ -124,8 +124,9 @@ impl Definition {
 impl Executable {
     fn definition(&self, name: Option<&QName>) -> Result<&Definition> {
         match name {
-            None => Ok(&self.outputs.principal),
+            None => Ok(&self.program.outputs.principal),
             Some(q) => self
+                .program
                 .outputs
                 .named
                 .get(q)

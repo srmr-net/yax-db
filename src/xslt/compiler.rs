@@ -86,6 +86,7 @@ impl<'a> Element<'a> {
     fn context(self) -> Result<StaticContext> {
         let mut sc = StaticContext::default();
         sc.xslt = true;
+        sc.stylesheet_functions = self.declarations.functions.clone();
         if let Some(base) = self.option("base") {
             // Relative references require an absolute ancestor or module URI.
             if iri_string::types::IriAbsoluteStr::new(base).is_ok() {
@@ -186,6 +187,115 @@ impl<'a> Element<'a> {
             "no" | "false" | "0" => Ok(false),
             _ => Err(error("XTSE0020", key)),
         }
+    }
+    fn function_key(self) -> Result<(QName, usize)> {
+        let raw = self.require("name")?;
+        let name = self.context()?.variable_name(raw).map_err(|e| {
+            error(
+                if e == crate::query::ErrorCode::XPST0081 {
+                    "XTSE0280"
+                } else {
+                    "XTSE0020"
+                },
+                raw,
+            )
+        })?;
+        if name.uri.is_empty() {
+            return Err(error("XTSE0740", name.local));
+        }
+        if matches!(
+            name.uri.as_str(),
+            XSL | "http://www.w3.org/2005/xpath-functions"
+                | "http://www.w3.org/2001/XMLSchema"
+                | "http://www.w3.org/2001/XMLSchema-instance"
+                | "http://www.w3.org/XML/1998/namespace"
+                | "http://www.w3.org/2005/xpath-functions/math"
+                | "http://www.w3.org/2005/xpath-functions/map"
+                | "http://www.w3.org/2005/xpath-functions/array"
+        ) {
+            return Err(error("XTSE0080", name.local));
+        }
+        let arity = self
+            .content()
+            .take_while(|&pre| {
+                self.doc
+                    .name(pre)
+                    .is_some_and(|n| n.uri == XSL && n.local == "param")
+            })
+            .count();
+        Ok((name, arity))
+    }
+    fn function(self, arity: usize) -> Result<Function> {
+        self.check(&[
+            "name",
+            "as",
+            "override",
+            "override-extension-function",
+            "new-each-time",
+            "cache",
+            "streamability",
+            "visibility",
+        ])?;
+        if self.attr("override").is_some()
+            && self.attr("override-extension-function").is_some()
+            && self.flag("override")? != self.flag("override-extension-function")?
+        {
+            return Err(error("XTSE0020", "conflicting override attributes"));
+        }
+        for key in ["override", "override-extension-function", "cache"] {
+            self.flag(key)?;
+        }
+        if let Some(value) = self.attr("new-each-time")
+            && value.trim() != "maybe"
+        {
+            self.flag("new-each-time")?;
+        }
+        if self
+            .attr("streamability")
+            .is_some_and(|v| v.trim() != "unclassified")
+        {
+            return Err(unsupported("streamable stylesheet function"));
+        }
+        if self
+            .attr("visibility")
+            .is_some_and(|v| !matches!(v.trim(), "public" | "private" | "final"))
+        {
+            return Err(error("XTSE0020", "invalid function visibility"));
+        }
+        let mut names = std::collections::HashSet::new();
+        let mut params = Vec::new();
+        for pre in self.content().take(arity) {
+            let p = Self { pre, ..self };
+            if p.attr("select").is_some() || p.content().next().is_some() {
+                return Err(error("XTSE0760", "function parameter has a default"));
+            }
+            if p.attr("required").is_some() && !p.flag("required")? || p.flag("tunnel")? {
+                return Err(error("XTSE0020", "invalid function parameter attribute"));
+            }
+            let b = p.binding(false, 0)?;
+            if !names.insert(b.name.clone()) {
+                return Err(error("XTSE0580", b.name.local));
+            }
+            params.push(b);
+        }
+        let sc = self.context()?;
+        let result = self
+            .attr("as")
+            .map(|s| BindingType::compile(&sc, s).map_err(|e| query_error(e, Some(s))))
+            .transpose()?;
+        let fresh = self
+            .attr("new-each-time")
+            .is_some_and(|s| matches!(s.trim(), "yes" | "true" | "1"));
+        let stable = self
+            .attr("new-each-time")
+            .is_some_and(|s| matches!(s.trim(), "no" | "false" | "0"));
+        Ok(Function {
+            cache: stable || self.flag("cache")?,
+            fresh,
+            params,
+            result,
+            body: self.body_after(0, arity)?,
+        })
     }
     fn binding(self, global: bool, depth: usize) -> Result<Binding> {
         let kind = self.name().local;
@@ -370,6 +480,7 @@ impl<'a> Element<'a> {
                         }
                         Instruction::Bind(Box::new(b))
                     }
+                    "function" => return Err(error("XTSE0010", "nested xsl:function")),
                     "choose" => e.choose(depth)?,
                     "when" | "otherwise" => {
                         return Err(error("XTSE0010", "branch outside xsl:choose"));
@@ -382,6 +493,9 @@ impl<'a> Element<'a> {
                     "for-each" | "for-each-group" | "perform-sort" => e.iteration(depth, &sc)?,
                     "sort" => return Err(error("XTSE0010", "misplaced xsl:sort")),
                     "sequence" => {
+                        if e.attr("as").is_some() {
+                            return Err(error("XTSE0090", "as on xsl:sequence"));
+                        }
                         e.check(&["select"])?;
                         e.empty()?;
                         Instruction::Sequence(xpath(&sc, e.require("select")?)?)
@@ -482,7 +596,7 @@ impl Compiler {
         let graph = modules::Modules::load(xml, &resolve, &empty)?;
         let env = Element::declarations(&graph, &empty, &resolve)?;
         let root = graph.files[0].root(&env);
-        let mut exe = Executable {
+        let mut exe = Program {
             default_mode: root.mode("#default")?,
             schemas: env.schemas.clone(),
             ..Default::default()
@@ -494,6 +608,7 @@ impl Compiler {
         for (rank, level) in graph.levels.iter().enumerate() {
             let mut declarations = std::collections::HashSet::new();
             let mut names = std::collections::HashSet::new();
+            let mut functions = std::collections::HashSet::new();
             let mut variables = std::collections::HashSet::new();
             let mut outputs = serialization::Definitions::default();
             let precedence = templates::Precedence {
@@ -553,6 +668,13 @@ impl Compiler {
                                 other => return Err(unsupported(other)),
                             };
                         }
+                    }
+                    "function" => {
+                        let key = e.function_key()?;
+                        if !functions.insert(key.clone()) {
+                            return Err(error("XTSE0770", &key.0.local));
+                        }
+                        exe.functions.insert(key.clone(), e.function(key.1)?);
                     }
                     "template" => {
                         e.check(&["name", "match", "priority", "mode"])?;
@@ -647,7 +769,9 @@ impl Compiler {
         exe.check_sets()?;
         exe.outputs.link()?;
         exe.link_bindings()?;
-        Ok(exe)
+        Ok(Executable {
+            program: exe.into(),
+        })
     }
 }
 

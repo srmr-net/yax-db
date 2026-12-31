@@ -39,12 +39,13 @@ fn local(body: &[Instruction]) -> bool {
 impl Executable {
     fn record_plan(&self, options: &Options) -> Option<Plan<'_>> {
         // Set bodies can access ancestors or the complete caller focus.
-        if !self.sets.is_empty() {
+        if !self.program.sets.is_empty() {
             return None;
         }
         if options.initial_template.is_some()
-            || !self.globals.is_empty()
+            || !self.program.globals.is_empty()
             || self
+                .program
                 .outputs
                 .principal
                 .params
@@ -59,10 +60,10 @@ impl Executable {
             options
                 .initial_mode
                 .clone()
-                .or_else(|| self.default_mode.clone())
+                .or_else(|| self.program.default_mode.clone())
         };
-        let id = self.modes.get(&mode)?.sole_document_rule()?;
-        let mut body = self.bodies[id].as_slice();
+        let id = self.program.modes.get(&mode)?.sole_document_rule()?;
+        let mut body = self.program.bodies[id].as_slice();
         let mut wrappers = vec![];
         while let [ins @ Instruction::Literal(_, attrs, inner, settings)] = body {
             if !matches!(

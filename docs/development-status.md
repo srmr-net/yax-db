@@ -170,8 +170,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   XSD supports simple restrictions of emptiable mixed content.
   [Stylesheet modules](xslt-design.md#stylesheet-modules-and-import-precedence)
   support includes, imports, precedence, `xsl:apply-imports` and `xsl:next-match`.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 4,877 passes
-  and 444 failures. `fn:transform()` integration and version 4.0 remain pending.
+  [Stylesheet functions](xslt-design.md#stylesheet-functions) support typed
+  arguments and results, mutual recursion, higher-order calls and caching.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,025 passes
+  and 375 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

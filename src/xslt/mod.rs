@@ -5,6 +5,7 @@ use bindings::{Binding, Initializer};
 mod compiler;
 mod execute;
 use crate::query::{Collation, Group};
+pub(crate) use execute::Functions;
 
 #[derive(Debug)]
 struct Sort {
@@ -69,6 +70,19 @@ impl From<crate::BuildError> for Error {
 pub struct Compiler;
 #[derive(Debug, Default)]
 pub struct Executable {
+    program: std::sync::Arc<Program>,
+}
+#[derive(Debug)]
+struct Function {
+    cache: bool,
+    fresh: bool,
+    params: Vec<Binding>,
+    result: Option<BindingType>,
+    body: Vec<Instruction>,
+}
+#[derive(Debug, Default)]
+struct Program {
+    functions: HashMap<(QName, usize), Function>,
     all_modes: templates::Rules,
     modes: HashMap<Mode, templates::Rules>,
     named: HashMap<QName, usize>,
@@ -94,7 +108,7 @@ impl Executable {
     /// Compile XPath assertions against the same schema definitions as the stylesheet.
     pub fn result_context(&self) -> StaticContext {
         let mut context = StaticContext::default();
-        context.schemas = self.schemas.clone();
+        context.schemas = self.program.schemas.clone();
         context
     }
 }

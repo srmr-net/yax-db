@@ -32,6 +32,30 @@ pub(in crate::query) fn invoke<'a>(
         }
     }
     match name {
+        "xslt:function-available" => {
+            let raw = strings::string(&args[0]).map_err(error)?;
+            let mut q = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
+                .map_err(|_| error((crate::query::ErrorCode::XTDE1400, "invalid function name")))?;
+            if q.uri.is_empty() && !raw.trim().starts_with("Q{") {
+                q.uri = FN.into();
+            }
+            let arity = args.get(1).map(|v| integer(v)).transpose().map_err(error)?;
+            let matches = |n| arity.is_none_or(|a| usize::try_from(a) == Ok(n));
+            let available = ctx.evaluation.stylesheet.as_ref().is_some_and(|s| s.available(&q, arity))
+                || (matches(1) && namespaces.schemas.constructor(&q))
+                || (q.uri == FN && match q.local.as_str() {
+                    "current" | "current-group" | "current-grouping-key" => matches(0),
+                    "copy-of" => matches(0) || matches(1),
+                    "function-available" => matches(1) || matches(2),
+                    _ => false,
+                })
+                || (!(q.uri == FN && q.local == "put") && match arity {
+                    Some(a) => usize::try_from(a).is_ok_and(|n| signatures::available(&q, n) == Some(true)),
+                    // Every built-in has a minimum arity of five or less.
+                    None => (0..=5).any(|n| signatures::available(&q, n) == Some(true)),
+                });
+            return Ok(vec![Item::Atomic(Atomic::Boolean(available))]);
+        }
         "error" => {
             let mut e = error((FOER0000, "explicit error"));
             if let Some([Item::Atomic(a)]) = args.first().map(Vec::as_slice)
@@ -87,6 +111,11 @@ pub(in crate::query) fn invoke<'a>(
                 return Ok(vec![]);
             }
             if signatures::available(&q, n) != Some(true)
+                && !ctx
+                    .evaluation
+                    .stylesheet
+                    .as_ref()
+                    .is_some_and(|s| s.contains(&q, n))
                 && !(n == 1 && namespaces.schemas.constructor(&q))
                 && !ctx
                     .module

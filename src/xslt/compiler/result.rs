@@ -5,6 +5,7 @@ use std::{collections::HashSet, sync::Arc};
 #[derive(Default)]
 pub(super) struct Declarations {
     pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
+    pub(super) functions: Arc<HashSet<(QName, usize)>>,
     aliases: HashMap<String, (String, String)>,
     sets: HashSet<QName>,
 }
@@ -51,6 +52,9 @@ impl<'a> Element<'a> {
             for &(file, pre) in &level.entries {
                 let e = graph.files[file].element(pre, empty);
                 match e.name().local {
+                    "function" => {
+                        Arc::make_mut(&mut env.functions).insert(e.function_key()?);
+                    }
                     "attribute-set" => {
                         let name = e.require("name")?;
                         env.sets.insert(e.qname(name).map_err(|err| {
@@ -208,7 +212,7 @@ impl<'a> Element<'a> {
             }
         }
     }
-    pub(super) fn attribute_set(self, exe: &mut Executable) -> Result<()> {
+    pub(super) fn attribute_set(self, exe: &mut Program) -> Result<()> {
         self.check(&["name", "use-attribute-sets", "streamable"])?;
         self.flag("streamable")?;
         if self.content().any(|i| {
@@ -229,10 +233,10 @@ impl<'a> Element<'a> {
         Ok(())
     }
 }
-impl Executable {
+impl Program {
     pub(super) fn check_sets(&self) -> Result<()> {
         fn visit<'a>(
-            exe: &'a Executable,
+            exe: &'a Program,
             n: &'a QName,
             path: &mut HashSet<&'a QName>,
             done: &mut HashSet<&'a QName>,

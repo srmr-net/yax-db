@@ -328,6 +328,9 @@ const FOUR_ARGS: usize = 4;
 
 pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
+        "xslt:function-available" => (matches!(n, 1 | 2), |_| {
+            (vec![string(), atomic("integer", One)], boolean())
+        }),
         "error" => (n <= THREE_ARGS, |_| {
             (
                 vec![atomic("QName", Optional), string(), any()],

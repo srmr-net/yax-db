@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **4,877 passed (36.18%)**. Indexed and scan-only runs produced identical
+in scope, **5,025 passed (37.27%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 4,877 | 4,045 result assertions and expected errors during compilation (222), transformation (595) and serialization (15) |
-| FAIL | 444 | 327 unexpected compiler errors, 23 unexpected dynamic errors and 94 result mismatches |
-| UNSUPPORTED | 2,672 | Missing language features or unsupported catalog setup |
+| PASS | 5,025 | 4,148 result assertions and expected errors during compilation (246), transformation (616) and serialization (15) |
+| FAIL | 375 | 247 unexpected compiler errors, 26 unexpected dynamic errors and 102 result mismatches |
+| UNSUPPORTED | 2,593 | Missing language features or unsupported catalog setup |
 | SKIP | 5,488 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -36,17 +36,17 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Module linking and dispatch](xslt-design.md#stylesheet-modules-and-import-precedence),
-schema-aware patterns and XSD derivation changes added 261 passes. All 4,616
-previous passes remain green. Of the new passes, 170 were unsupported and
-91 were failures. Another 21 previously unsupported cases now fail.
+[Stylesheet functions](xslt-design.md#stylesheet-functions) added 148 passes
+while retaining all 4,877 previous passes. Of the new passes, 84 were
+unsupported and 64 were failures. Another 11 unsupported cases now fail,
+and 16 former failures reach an unsupported feature.
 
-The `import` and `include` sets pass 29 and 10 cases respectively, with
-no failures. Nine import cases and four include cases remain unsupported.
-The `next-match` set has 31 passes, eight unsupported cases and one failure
-involving a stylesheet function. The `import-schema` set has 153 passes
-and eight failures. The `validation` set has 24 passes and three failures.
-Two newly executed attribute-set cases still report result mismatches.
+The `function` set has 65 passes, four failures, 13 unsupported cases,
+22 skips and six cases outside the profile. Two failures require
+`element-available()` and two use foreign top-level stylesheet elements.
+The `next-match` set has 32 passes, eight unsupported cases and no failures.
+The `import-schema` set has 154 passes and seven failures. The `validation`
+set has 26 passes and three failures.
 
 The runner validates strict and lax source documents against catalog
 schemas and evaluates result assertions with the stylesheet's schema registry.

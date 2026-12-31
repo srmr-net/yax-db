@@ -285,6 +285,14 @@ impl<'a, 'c> Parser<'a, 'c> {
         start: usize,
         direct: bool,
     ) -> Result<(), Error> {
+        if self.context.xslt
+            && self
+                .context
+                .stylesheet_functions
+                .contains(&(name.clone(), arity))
+        {
+            return Ok(());
+        }
         let put = name.uri == FN && name.local == "put";
         if put && (self.language != Language::XQuery || !matches!(arity, 2 | 3)) {
             return Err(Error::new(

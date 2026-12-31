@@ -255,8 +255,23 @@ impl<'a> FunctionItem<'a> {
                 arity,
                 module,
                 namespaces,
+                evaluation,
                 ..
             } => {
+                if let Some((params, result)) = evaluation
+                    .stylesheet
+                    .as_ref()
+                    .and_then(|s| s.types(name, *arity))
+                {
+                    let ty = |t: Option<&super::BindingType>| {
+                        t.map_or_else(SequenceType::any, |t| t.0.clone())
+                    };
+                    return Signature {
+                        category: types::Category::Simple,
+                        params: params.into_iter().map(ty).collect(),
+                        result: ty(result),
+                    };
+                }
                 if namespaces.schemas.constructor(name) {
                     return namespaces.schemas.constructor_signature(name);
                 }
@@ -445,7 +460,11 @@ impl<'a> FunctionItem<'a> {
                 evaluation,
                 focus,
                 ..
-            } if name.uri != XS
+            } if !evaluation
+                .stylesheet
+                .as_ref()
+                .is_some_and(|s| s.contains(name, args.len()))
+                && name.uri != XS
                 && !namespaces.schemas.constructor(name)
                 && lazy::handles(&functions::signatures::key(name)) =>
             {
@@ -624,6 +643,24 @@ impl<'a> FunctionItem<'a> {
                 evaluation,
                 ..
             } => {
+                if let Some(sheet) = &evaluation.stylesheet
+                    && sheet.contains(name, args.len())
+                {
+                    return stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW_SIZE, || {
+                        sheet.call(name, args)
+                    })
+                    .map_err(|e| {
+                        if e.code == "UNSUPPORTED" {
+                            return Error::new(source, offset, Unsupported, &e.message);
+                        }
+                        let mut err = Error::new(source, offset, ErrorCode::FOER0000, &e.message);
+                        err.error_name = Some(QName {
+                            uri: "http://www.w3.org/2005/xqt-errors".into(),
+                            local: e.code,
+                        });
+                        err
+                    });
+                }
                 if name.uri == FN && name.local == "put" {
                     return Err(error(XUDY0038, "ordinary invocation of fn:put"));
                 }

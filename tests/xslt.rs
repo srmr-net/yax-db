@@ -1485,3 +1485,139 @@ fn explicit_union_priority_represents_one_rule() {
         assert_eq!(Compiler::compile(&style).unwrap_err().code, "XTSE0340");
     }
 }
+
+#[test]
+fn stylesheet_functions_recurse_and_keep_globals_separate_from_callers() {
+    check(
+        r#"
+    <x:variable name="label" select="'global'"/>
+    <x:template match="/"><x:variable name="label" select="'local'"/>
+        <out value="{p:even(12)}" text="{p:label()}"/>
+    </x:template>
+    <x:function name="p:even" as="xs:boolean" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <x:param name="n" as="xs:integer"/>
+        <x:sequence select="if ($n = 0) then true() else p:odd($n - 1)"/>
+    </x:function>
+    <x:function name="p:odd"><x:param name="n"/><x:sequence select="not(p:even($n))"/></x:function>
+    <x:function name="p:label"><x:sequence select="$label"/></x:function>"#,
+        "<r/>",
+        r#"<out value="true" text="global"/>"#,
+    );
+}
+
+#[test]
+fn stylesheet_functions_support_lookup_references_and_patterns() {
+    check(
+        r#"
+    <x:function name="p:keep"><x:param name="n"/><x:sequence select="$n/@id = '1'"/></x:function>
+    <x:function name="p:double"><x:param name="n"/><x:sequence select="$n * 2"/></x:function>
+    <x:template match="a[p:keep(.)]"><out><x:value-of select="for-each((1,2),p:double#1), function-lookup(xs:QName('p:double'),1)(3)" xmlns:xs="http://www.w3.org/2001/XMLSchema"/></out></x:template>"#,
+        "<r><a id='1'/><a id='2'/></r>",
+        "<out>2 4 6</out>",
+    );
+}
+
+#[test]
+fn stylesheet_function_import_precedence_is_per_arity() {
+    let exe = linked(
+        r#"<x:import href="lib"/><x:function name="p:f"><high/></x:function>"#,
+        &[(
+            "lib",
+            r#"<x:function name="p:f"><low/></x:function>
+            <x:function name="p:f"><x:param name="n"/><other n="{$n}"/></x:function>
+            <x:template match="/"><out><x:sequence select="p:f(),p:f(3)"/></out></x:template>"#,
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options::default()
+        ),
+        r#"<out><high/><other n="3"/></out>"#
+    );
+}
+
+#[test]
+fn stylesheet_function_errors_are_reported_at_the_right_boundary() {
+    for (decl, code) in [
+        (r#"<x:function name="f"/>"#, "XTSE0740"),
+        (
+            r#"<x:function name="p:f"/><x:function name="p:f"/>"#,
+            "XTSE0770",
+        ),
+        (
+            r#"<x:function name="p:f"><x:param name="a" select="1"/></x:function>"#,
+            "XTSE0760",
+        ),
+        (
+            r#"<x:function name="p:f"><x:sequence select="$unbound"/></x:function>"#,
+            "XPST0008",
+        ),
+        (
+            r#"<x:function name="p:f"><x:sequence select="p:f(1)"/></x:function>"#,
+            "XPST0017",
+        ),
+    ] {
+        assert_eq!(Compiler::compile(&sheet(decl)).unwrap_err().code, code);
+    }
+    for (decl, call, code) in [
+        (
+            r#"<x:function name="p:f" as="element()"><x:sequence select="1"/></x:function>"#,
+            "p:f()",
+            "XTTE0780",
+        ),
+        (
+            r#"<x:function name="p:f"><x:param name="a" as="element()"/></x:function>"#,
+            "p:f(1)",
+            "XPTY0004",
+        ),
+        (
+            r#"<x:function name="p:f"><x:sequence select="."/></x:function>"#,
+            "p:f()",
+            "XPDY0002",
+        ),
+        (
+            r#"<x:variable name="v" select="p:f()"/><x:function name="p:f"><x:sequence select="$v"/></x:function>"#,
+            "p:f()",
+            "XTDE0640",
+        ),
+    ] {
+        let exe = Compiler::compile(&sheet(&format!(
+            r#"{decl}<x:template match="/"><x:sequence select="{call}"/></x:template>"#
+        )))
+        .unwrap();
+        let doc = Document::from_xml("<r/>").unwrap();
+        assert_eq!(
+            exe.transform(Node::stored(&doc, 0).unwrap(), Options::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn stylesheet_function_cache_preserves_node_identity_and_recursive_results() {
+    check(
+        r#"
+        <x:function name="p:node" new-each-time="no"><x:param name="v"/><n v="{$v}"/></x:function>
+        <x:function name="p:fib" cache="yes"><x:param name="n"/>
+            <x:sequence select="if ($n lt 2) then $n else p:fib($n - 1) + p:fib($n - 2)"/>
+        </x:function>
+        <x:template match="/"><out same="{p:node(1) is p:node(1)}" different="{p:node(1) is p:node(2)}"><x:value-of select="p:fib(40)"/></out></x:template>"#,
+        "<r/>",
+        r#"<out same="true" different="false">102334155</out>"#,
+    );
+}
+
+#[test]
+fn stylesheet_function_availability_checks_expanded_names_and_arity() {
+    check(
+        r#"<x:function name="p:f"><x:param name="a"/></x:function>
+        <x:template match="/"><out><x:value-of select="function-available('p:f'),function-available('p:f',0),function-available('Q{urn:input}f',1),function-available('count',1),function-available('p:missing')"/></out></x:template>"#,
+        "<r/>",
+        "<out>true false true true false</out>",
+    );
+}

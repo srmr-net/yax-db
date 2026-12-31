@@ -27,6 +27,7 @@ impl Query {
         }
         let mut base = context.clone();
         base.evaluation = Arc::new(Evaluation {
+            stylesheet: context.stylesheet.clone(),
             xquery: self.language == Language::XQuery,
             error_values: Arc::downgrade(values),
             ..Default::default()

@@ -243,9 +243,14 @@ impl Executable {
         let mut focus = f.clone();
         focus.locals = Default::default();
         for name in names {
-            for set in &self.sets[name] {
+            for set in &self.program.sets[name] {
                 self.apply_sets(&set.uses, &focus, g, out)?;
-                out.sequence(self.nested(&self.bodies[set.body], focus.clone(), g, true)?)?;
+                out.sequence(self.nested(
+                    &self.program.bodies[set.body],
+                    focus.clone(),
+                    g,
+                    true,
+                )?)?;
             }
         }
         Ok(())
@@ -277,22 +282,29 @@ impl Executable {
                         } else {
                             None
                         };
-                        let declared = self.schemas.attribute(name.uri, name.local);
+                        let declared = self.program.schemas.attribute(name.uri, name.local);
                         if explicit.is_none() && mode == Mode::Strict && declared.is_none() {
                             return Err(error("XTTE1512", name.local));
                         }
                         if let Some(id) = explicit.or_else(|| declared.map(|d| d.type_id)) {
-                            if self.schemas.definition(id).is_some_and(|t| t.complex) {
+                            if self
+                                .program
+                                .schemas
+                                .definition(id)
+                                .is_some_and(|t| t.complex)
+                            {
                                 return Err(error("XTTE1535", name.local));
                             }
                             if self
+                                .program
                                 .schemas
-                                .namespace_sensitive(&self.schemas.annotation_key(id))
+                                .namespace_sensitive(&self.program.schemas.annotation_key(id))
                             {
                                 return Err(error("XTTE1545", name.local));
                             }
                         }
                         let types = self
+                            .program
                             .schemas
                             .validate_attribute(
                                 pre,
@@ -316,7 +328,7 @@ impl Executable {
                         Ok(Item::Node(node.with_types(types.into())))
                     }
                     NodeKind::Document | NodeKind::Element(_) => mode
-                        .validate_node(&self.schemas, &[Item::Node(node)], true)
+                        .validate_node(&self.program.schemas, &[Item::Node(node)], true)
                         .map(Item::Node)
                         .map_err(|(code, msg)| {
                             error(

@@ -82,6 +82,34 @@ definitions. Output properties merge across levels. Attribute sets run
 from lower to higher precedence. The highest-precedence namespace alias
 wins, and schemas for a namespace are selected at its highest import level.
 
+## Stylesheet functions
+
+The compiler registers each `xsl:function` by expanded QName and arity before
+compiling XPath expressions. This supports forward references and mutual
+recursion across modules. Higher import precedence wins for each arity.
+Equal-precedence duplicates raise `XTSE0770`.
+
+```xml
+<xsl:function name="app:double" as="xs:integer">
+  <xsl:param name="n" as="xs:integer"/>
+  <xsl:sequence select="$n * 2"/>
+</xsl:function>
+```
+
+With `app` bound to an application namespace and `xs` to XML Schema, call
+`app:double(3)` or pass `app:double#1` to `for-each()`. XPath expression
+contexts, including pattern predicates, can use `function-lookup()` and
+`function-available()`. A call starts without a focus, current template
+rule or current group. Its body sees its parameters, local variables and
+stylesheet globals. XPath function conversion applies to arguments and
+the raw result sequence. Result type mismatches raise `XTTE0780`.
+
+The transformation caches converted arguments and results for `cache="yes"`
+and `new-each-time="no"`. Node arguments compare by identity. Cache entries
+last for the transformation and can grow with the number of distinct calls.
+Recursion is limited to 256 active calls. Tail-call optimization, streamable
+functions and package-level visibility enforcement remain pending.
+
 ## Control flow and iteration
 
 `xsl:if` and `xsl:choose` use XPath effective boolean values. The compiler
@@ -304,7 +332,7 @@ not edit or publish the source.
 3. Register declarations before linking references. Compile XPath attributes
    with [`StaticContext::compile`](../src/query/static_context.rs) and
    `Language::XPath`. Validate variable visibility against stylesheet scope.
-   Add host-language hooks for stylesheet functions and `current()` as needed.
+   Bind [stylesheet functions](#stylesheet-functions) and `current()` during evaluation.
 4. Compile patterns separately from selection expressions. Compile each
    attribute value template into literal and expression segments, respecting
    escaped braces and XPath quoting. Keep explicit text, stylesheet
@@ -415,7 +443,7 @@ cross-run stylesheet cache.
    `fn:transform()`. Cover built-in rules, mode isolation, priority ties,
    namespace aliases in source prefixes, empty selections, `position()`
    and `last()`. Require identical indexed and scan results and diagnostics.
-3. **Core language.** Add stylesheet functions and keys. Test static and dynamic
+3. **Core language.** Add keys and extend function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add secondary outputs, packages, accumulators,
    `xsl:iterate`, `xsl:merge`, broader schema coverage and dynamic evaluation.

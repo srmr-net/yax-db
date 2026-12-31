@@ -18,12 +18,35 @@ pub(super) struct Globals<'s, 'a> {
     exe: &'s Executable,
     pub(super) scan: bool,
     initial: Focus<'a>,
-    entries: HashMap<QName, Global<'s, 'a>>,
+    entries: Arc<Entries<'a>>,
+    supplied: Arc<Values<'a>>,
 }
-struct Global<'s, 'a> {
-    binding: &'s Binding,
-    value: std::cell::OnceCell<Sequence<'a>>,
-    evaluating: std::cell::Cell<bool>,
+struct Entries<'a> {
+    variables: HashMap<QName, Global<'a>>,
+    memo: std::sync::Mutex<HashMap<QName, Vec<Memo<'a>>>>,
+}
+struct Memo<'a> {
+    args: Vec<Sequence<'a>>,
+    result: Sequence<'a>,
+}
+impl<'a> Memo<'a> {
+    fn matches(&self, args: &[Sequence<'a>]) -> bool {
+        self.args.len() == args.len()
+            && self.args.iter().zip(args).all(|(a, b)| {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(x, y)| match (x, y) {
+                        (Item::Atomic(Atomic::Double(a)), Item::Atomic(Atomic::Double(b))) => {
+                            a.to_bits() == b.to_bits()
+                        }
+                        _ => x == y,
+                    })
+            })
+    }
+}
+struct Global<'a> {
+    binding: usize,
+    value: std::sync::OnceLock<Sequence<'a>>,
+    evaluating: std::sync::atomic::AtomicBool,
 }
 impl<'s, 'a> Globals<'s, 'a> {
     fn new(
@@ -32,9 +55,10 @@ impl<'s, 'a> Globals<'s, 'a> {
         mut supplied: Values<'a>,
         scan: bool,
     ) -> Result<Self> {
+        let params = Arc::new(supplied.clone());
         let mut entries = HashMap::new();
-        for b in &exe.globals {
-            let value = std::cell::OnceCell::new();
+        for (index, b) in exe.program.globals.iter().enumerate() {
+            let value = std::sync::OnceLock::new();
             if b.param {
                 if let Some(v) = supplied.remove(&b.name) {
                     value.set(b.convert(v, "XTTE0590")?).unwrap();
@@ -45,7 +69,7 @@ impl<'s, 'a> Globals<'s, 'a> {
             entries.insert(
                 b.name.clone(),
                 Global {
-                    binding: b,
+                    binding: index,
                     value,
                     evaluating: Default::default(),
                 },
@@ -54,28 +78,39 @@ impl<'s, 'a> Globals<'s, 'a> {
         Ok(Self {
             exe,
             initial,
-            entries,
+            entries: Arc::new(Entries {
+                variables: entries,
+                memo: Default::default(),
+            }),
+            supplied: params,
             scan,
         })
     }
     fn resolve(&self, name: &QName) -> Result<&Sequence<'a>> {
         let g = self
             .entries
+            .variables
             .get(name)
             .ok_or_else(|| error("XPST0008", &name.local))?;
         if let Some(value) = g.value.get() {
             return Ok(value);
         }
-        if g.evaluating.replace(true) {
+        if g.evaluating.swap(true, std::sync::atomic::Ordering::AcqRel) {
             return Err(error(
                 "XTDE0640",
                 format!("circular variable ${}", name.local),
             ));
         }
         let result = stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
-            self.exe.binding_value(g.binding, &self.initial, self, None)
+            self.exe.binding_value(
+                &self.exe.program.globals[g.binding],
+                &self.initial,
+                self,
+                None,
+            )
         });
-        g.evaluating.set(false);
+        g.evaluating
+            .store(false, std::sync::atomic::Ordering::Release);
         g.value.set(result?).unwrap();
         Ok(g.value.get().unwrap())
     }
@@ -94,6 +129,15 @@ impl<'s, 'a> Globals<'s, 'a> {
         ctx: &mut DynamicContext<'a>,
         locals: Option<&Values<'a>>,
     ) -> Result<()> {
+        if !self.exe.program.functions.is_empty() {
+            ctx.stylesheet = Some(Arc::new(Functions {
+                program: self.exe.program.clone(),
+                initial: self.initial.clone(),
+                entries: Arc::downgrade(&self.entries),
+                supplied: self.supplied.clone(),
+                scan: self.scan,
+            }));
+        }
         for name in q.external_names() {
             let value = match locals.and_then(|m| m.get(name)) {
                 Some(v) => v,
@@ -102,6 +146,128 @@ impl<'s, 'a> Globals<'s, 'a> {
             ctx.bind(name.clone(), value.clone());
         }
         Ok(())
+    }
+}
+// Function items may outlive a transformation. Keep the compiled program and
+// input, but never create a strong cycle through a global function value.
+pub(crate) struct Functions<'a> {
+    program: Arc<Program>,
+    entries: std::sync::Weak<Entries<'a>>,
+    supplied: Arc<Values<'a>>,
+    initial: Focus<'a>,
+    scan: bool,
+}
+impl<'a> Functions<'a> {
+    pub(crate) fn available(&self, name: &QName, arity: Option<i64>) -> bool {
+        match arity {
+            Some(n) => usize::try_from(n).is_ok_and(|n| self.contains(name, n)),
+            None => self.program.functions.keys().any(|(q, _)| q == name),
+        }
+    }
+    pub(crate) fn contains(&self, name: &QName, arity: usize) -> bool {
+        self.program.functions.contains_key(&(name.clone(), arity))
+    }
+    pub(crate) fn types(
+        &self,
+        name: &QName,
+        arity: usize,
+    ) -> Option<(Vec<Option<&BindingType>>, Option<&BindingType>)> {
+        let f = self.program.functions.get(&(name.clone(), arity))?;
+        Some((
+            f.params.iter().map(|p| p.ty.as_ref()).collect(),
+            f.result.as_ref(),
+        ))
+    }
+    pub(crate) fn call(&self, name: &QName, args: Vec<Sequence<'a>>) -> Result<Sequence<'a>> {
+        // Count active calls, including recursion through a saved function item.
+        thread_local! { static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+        struct Call;
+        impl Drop for Call {
+            fn drop(&mut self) {
+                DEPTH.set(DEPTH.get() - 1);
+            }
+        }
+        if DEPTH.get() >= 256 {
+            return Err(unsupported("stylesheet function recursion limit"));
+        }
+        DEPTH.set(DEPTH.get() + 1);
+        let _call = Call;
+        let f = &self.program.functions[&(name.clone(), args.len())];
+        let exe = Executable {
+            program: self.program.clone(),
+        };
+        let globals = if let Some(entries) = self.entries.upgrade() {
+            Globals {
+                exe: &exe,
+                entries,
+                initial: self.initial.clone(),
+                supplied: self.supplied.clone(),
+                scan: self.scan,
+            }
+        } else {
+            Globals::new(
+                &exe,
+                self.initial.clone(),
+                (*self.supplied).clone(),
+                self.scan,
+            )?
+        };
+        let mut locals = Values::new();
+        for (param, arg) in f.params.iter().zip(args) {
+            locals.insert(param.name.clone(), param.convert(arg, "XPTY0004")?);
+        }
+        // Compare converted arguments, including node identity. Release the
+        // mutex before evaluating the body, which may recurse into this cache.
+        let key = f.cache.then(|| {
+            f.params
+                .iter()
+                .map(|p| locals[&p.name].clone())
+                .collect::<Vec<_>>()
+        });
+        if let Some(args) = &key
+            && let Some(value) = globals
+                .entries
+                .memo
+                .lock()
+                .unwrap()
+                .get(name)
+                .and_then(|entries| entries.iter().find(|m| m.matches(args)))
+        {
+            return Ok(value.result.clone());
+        }
+        let focus = Focus {
+            locals: Arc::new(locals),
+            item: None,
+            current: None,
+            passed: Passed::default(),
+            mode: None,
+            pos: 1,
+            size: 1,
+            depth: 0,
+        };
+        let result = exe.nested(&f.body, focus, &globals, true)?;
+        let result = match &f.result {
+            Some(ty) => ty
+                .convert(result)
+                .map_err(|_| error("XTTE0780", format!("invalid result type of {}", name.local))),
+            None => Ok(result),
+        }?;
+        if let Some(args) = key
+            && (!f.fresh || result.iter().all(|v| matches!(v, Item::Atomic(_))))
+        {
+            globals
+                .entries
+                .memo
+                .lock()
+                .unwrap()
+                .entry(name.clone())
+                .or_default()
+                .push(Memo {
+                    args,
+                    result: result.clone(),
+                });
+        }
+        Ok(result)
     }
 }
 impl<'a> Focus<'a> {
@@ -202,7 +368,7 @@ impl Executable {
 
     /// Check for a named entry point without invoking it.
     pub fn has_template(&self, name: &QName) -> bool {
-        self.named.contains_key(name)
+        self.program.named.contains_key(name)
     }
 
     /// Run with an absent context item when invoking a source-free named template.
@@ -233,7 +399,7 @@ impl Executable {
         params: Parameters<'a>,
         build_tree: Option<bool>,
     ) -> Result<Sequence<'a>> {
-        let tree = build_tree.unwrap_or_else(|| self.outputs.principal.build_tree());
+        let tree = build_tree.unwrap_or_else(|| self.program.outputs.principal.build_tree());
         self.execute(source, options, params, !tree)?.value()
     }
 
@@ -247,9 +413,11 @@ impl Executable {
         let mode = if options.unnamed_mode {
             None
         } else {
-            options.initial_mode.or_else(|| self.default_mode.clone())
+            options
+                .initial_mode
+                .or_else(|| self.program.default_mode.clone())
         };
-        if !self.modes.contains_key(&mode) {
+        if !self.program.modes.contains_key(&mode) {
             return Err(error("XTDE0045", "unknown initial mode"));
         }
         let mut initial = Focus {
@@ -274,10 +442,11 @@ impl Executable {
         };
         let frame = if let Some(name) = options.initial_template {
             let id = self
+                .program
                 .named
                 .get(&name)
                 .ok_or_else(|| error("XTDE0040", name.local))?;
-            Frame::Body(&self.bodies[*id], initial)
+            Frame::Body(&self.program.bodies[*id], initial)
         } else {
             if initial.item.is_none() {
                 return Err(error("XTDE0044", "missing initial match selection"));
@@ -285,7 +454,13 @@ impl Executable {
             Frame::Dispatch(initial, None)
         };
         if !raw
-            && let Some(separator) = self.outputs.principal.params.values.get("item-separator")
+            && let Some(separator) = self
+                .program
+                .outputs
+                .principal
+                .params
+                .values
+                .get("item-separator")
             && separator != "#absent"
         {
             // Only the principal sequence uses the output separator. Nested
@@ -392,10 +567,14 @@ impl Executable {
                         return Err(unsupported("template depth limit"));
                     }
                     let item = f.item.as_ref().expect("dispatch requires an item");
-                    let rules = self.modes.get(&f.mode).unwrap_or(&self.all_modes);
+                    let rules = self
+                        .program
+                        .modes
+                        .get(&f.mode)
+                        .unwrap_or(&self.program.all_modes);
                     if let Some(current) = rules.select(item, globals, f.current.zip(resume))? {
                         f.current = Some(current);
-                        stack.push(Frame::Body(&self.bodies[current.body], f));
+                        stack.push(Frame::Body(&self.program.bodies[current.body], f));
                         continue;
                     }
                     let Item::Node(node) = item else {
@@ -558,7 +737,10 @@ impl Executable {
                             if f.depth > 4096 {
                                 return Err(unsupported("template depth limit"));
                             }
-                            stack.push(Frame::Body(&self.bodies[self.named[name]], f));
+                            stack.push(Frame::Body(
+                                &self.program.bodies[self.program.named[name]],
+                                f,
+                            ));
                         }
                         Instruction::Apply(q, mode, args, sorts) => {
                             let mut nodes = match q {

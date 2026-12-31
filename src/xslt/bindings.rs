@@ -89,10 +89,10 @@ impl Scope {
             }
         }
     }
-    fn binding(&mut self, b: &Binding, exe: &Executable) -> Result<()> {
+    fn binding(&mut self, b: &Binding, exe: &Program) -> Result<()> {
         self.initializer(&b.init, exe)
     }
-    fn sorts(&mut self, sorts: &[Sort], exe: &Executable) -> Result<()> {
+    fn sorts(&mut self, sorts: &[Sort], exe: &Program) -> Result<()> {
         for sort in sorts {
             self.initializer(&sort.key, exe)?;
             self.segments(&sort.order);
@@ -111,7 +111,7 @@ impl Scope {
         }
         Ok(())
     }
-    fn initializer(&mut self, init: &Initializer, exe: &Executable) -> Result<()> {
+    fn initializer(&mut self, init: &Initializer, exe: &Program) -> Result<()> {
         match init {
             Initializer::Select(q) => self.query(q),
             Initializer::Body(body) => self.body(body, exe)?,
@@ -119,7 +119,7 @@ impl Scope {
         }
         Ok(())
     }
-    fn body(&mut self, body: &[Instruction], exe: &Executable) -> Result<()> {
+    fn body(&mut self, body: &[Instruction], exe: &Program) -> Result<()> {
         let saved = self.locals.clone();
         for ins in body {
             match ins {
@@ -236,7 +236,7 @@ impl Scope {
         Ok(())
     }
 }
-impl Executable {
+impl Program {
     pub(super) fn link_bindings(&self) -> Result<()> {
         let globals: HashSet<_> = self.globals.iter().map(|b| b.name.clone()).collect();
         let check = |scope: Scope| {
@@ -253,6 +253,14 @@ impl Executable {
             }
             Ok(())
         };
+        for function in self.functions.values() {
+            let mut scope = Scope::default();
+            scope
+                .locals
+                .extend(function.params.iter().map(|b| b.name.clone()));
+            scope.body(&function.body, self)?;
+            check(scope)?;
+        }
         for body in &self.bodies {
             let mut scope = Scope::default();
             scope.body(body, self)?;
