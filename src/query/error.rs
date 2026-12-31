@@ -125,6 +125,8 @@ pub enum ErrorCode {
     XQST0052,
     XPST0051,
     XPST0080,
+    XTSE1060,
+    XTSE1070,
     XPST0003,
     XPST0008,
     XPST0017,
@@ -280,6 +282,8 @@ impl ErrorCode {
             | Self::XQST0052
             | Self::XPST0051
             | Self::XPST0080
+            | Self::XTSE1060
+            | Self::XTSE1070
             | Self::XPST0003
             | Self::XPST0008
             | Self::XPST0017

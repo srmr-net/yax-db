@@ -98,6 +98,8 @@ pub(super) fn words(lang: &str, n: i64, modifier: &str) -> Option<String> {
     ) {
         (_, _, s) if s.starts_with('%') => s,
         (false, _, _) => "",
+        (true, b"de", "-es") => "%spellout-ordinal-s",
+        (true, b"de", "-en") => "%spellout-ordinal-n",
         (true, b"de", "-er") => "%spellout-ordinal-r",
         (true, b"fr" | b"it", "-a") => "%spellout-ordinal-feminine",
         (true, b"fr" | b"it", _) => "%spellout-ordinal-masculine",

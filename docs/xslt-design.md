@@ -110,6 +110,26 @@ last for the transformation and can grow with the number of distinct calls.
 Recursion is limited to 256 active calls. Tail-call optimization, streamable
 functions and package-level visibility enforcement remain pending.
 
+## Numbering
+
+`xsl:number` counts in source document order even when templates process
+a sorted sequence. Use `select` to choose a single node or omit it to
+number the context node. The default count matches its kind and name.
+`single` numbers the nearest matching ancestor or self, `multiple` numbers
+each matching level, and `any` counts matches in document order. A matching
+`from` node bounds the search and can itself contribute to the count.
+
+```xml
+<xsl:number level="multiple" count="chapter|section" format="I.01"/>
+<xsl:number value="position()" start-at="0" format="001"/>
+```
+
+Use `value` for explicit numbers or a sequence. Formatting reuses XPath
+integer pictures and ICU word formatting. The last format token, separator
+and starting value repeat as needed. Unicode symbol series fall back to
+decimal outside their range. Repeated sibling and document scans can be
+quadratic when numbering every node in a large tree.
+
 ## Source whitespace
 
 Use `xsl:strip-space` to remove whitespace-only text children and

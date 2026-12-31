@@ -590,6 +590,7 @@ impl<'a> Element<'a> {
                             sorts,
                         )
                     }
+                    "number" => e.number(&sc)?,
                     "value-of" if e.attr("select").is_some() => {
                         e.check(&["select", "separator"])?;
                         if e.content().next().is_some() {
@@ -645,6 +646,7 @@ impl<'a> Element<'a> {
 mod construction;
 mod declarations;
 mod iteration;
+mod number;
 
 impl Compiler {
     /// Resolve template names and compile match patterns and XPath expressions.

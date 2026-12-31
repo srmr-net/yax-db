@@ -13,6 +13,8 @@ use crate::atomic::{CastError, construct as schema, integer};
 mod lazy;
 pub(crate) use collation::Collation;
 pub(crate) use dynamic_context::Group;
+pub(crate) use decimal_format::zero as decimal_zero;
+pub(crate) use functions::{integer_picture, numbering_integer};
 pub(crate) use functions::{atomic_equal, compare_keys, group_bucket, stable_order};
 use decimal_format::DecimalFormats;
 use lazy::Stored;

@@ -33,6 +33,46 @@ fn dependencies<'a>(set: &'a Element, case: &'a Element) -> impl Iterator<Item =
         .flat_map(|e| &e.children)
 }
 
+// Optional numbering repertoires supported by the native formatter.
+fn numbering_dependency(set: &Element, d: &Element) -> bool {
+    let value = d.get("value");
+    match d.name.as_str() {
+        "languages_for_numbering" => matches!(value, "de" | "en" | "it"),
+        "ordinal_scheme_name" => matches!(value, "CLDR" | "inflection"),
+        // Numbering rounds to arbitrary-precision integers. General decimal
+        // arithmetic has a separate, bounded precision.
+        "maximum_number_of_decimal_digits" => {
+            set.get("name") == "number" && value.parse::<usize>().is_ok()
+        }
+        "combinations_for_numbering" => {
+            let (min, max) = match value {
+                "GREEK SMALL LETTER ALPHA (TRADITIONAL)"
+                | "GREEK SMALL LETTER ALPHA (ALPHABETIC)" => return d.attr("range").is_none(),
+                "CIRCLED DIGIT ONE" => (0, 50),
+                "PARENTHESIZED DIGIT ONE" => (1, 20),
+                "DIGIT ONE FULL STOP" | "DINGBAT NEGATIVE CIRCLED DIGIT ONE" => (0, 20),
+                "DINGBAT CIRCLED SANS-SERIF DIGIT ONE"
+                | "DINGBAT NEGATIVE CIRCLED SANS-SERIF DIGIT ONE" => (0, 10),
+                "DOUBLE CIRCLED DIGIT ONE"
+                | "PARENTHESIZED IDEOGRAPH ONE"
+                | "CIRCLED IDEOGRAPH ONE"
+                | "AEGEAN NUMBER ONE"
+                | "COPTIC EPACT DIGIT ONE"
+                | "RUMI DIGIT ONE"
+                | "BRAHMI NUMBER ONE"
+                | "SINHALA ARCHAIC DIGIT ONE" => (1, 10),
+                "COUNTING ROD UNIT DIGIT ONE" | "MENDE KIKAKUI DIGIT ONE" => (1, 9),
+                "DIGIT ONE COMMA" => (0, 9),
+                _ => return false,
+            };
+            d.get("range").split_once(" to ").is_some_and(|(a,b)| {
+                matches!((a.parse::<u32>(),b.parse::<u32>()),(Ok(a),Ok(b)) if min <= a && a <= b && b <= max)
+            })
+        }
+        _ => false,
+    }
+}
+
 fn eligible(set: &Element, case: &Element, opt: &Options) -> Check<()> {
     let mut unmet = None;
     for d in dependencies(set, case) {
@@ -45,6 +85,8 @@ fn eligible(set: &Element, case: &Element, opt: &Options) -> Check<()> {
             if matches != required {
                 return Err(("NA", format!("spec {value}")));
             }
+        } else if opt.native && required && numbering_dependency(set, d) {
+            continue;
         } else if d.name != "feature" || opt.features.contains(value) != required {
             unmet.get_or_insert_with(|| {
                 skip(

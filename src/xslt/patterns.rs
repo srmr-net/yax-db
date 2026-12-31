@@ -64,6 +64,9 @@ pub(super) fn split(s: &str, delimiter: char) -> Result<Vec<&str>> {
 
 impl Pattern {
     pub fn compile(sc: &StaticContext, default: &str, source: &str) -> Result<(Self, Decimal)> {
+        let mut context = sc.clone();
+        context.xslt_pattern = true;
+        let sc = &context;
         let anchored = source.starts_with('/');
         let path = source
             .strip_prefix("//")
@@ -171,12 +174,18 @@ impl Pattern {
                             | "attribute"
                             | "schema-element"
                             | "schema-attribute"
+                            | "processing-instruction"
                             | "document-node"
                     )
                 }) =>
                 {
-                    let test =
-                        BindingType::compile(sc, name).map_err(|e| query_error(e, Some(name)))?;
+                    let test = BindingType::compile(sc, name).map_err(|e| {
+                        if e.code == crate::query::ErrorCode::XPST0003 {
+                            error("XTSE0340", part)
+                        } else {
+                            query_error(e, Some(name))
+                        }
+                    })?;
                     priority = kind_priority(name)?;
                     Test::Typed(test.into())
                 }
@@ -314,18 +323,21 @@ impl Pattern {
                     .then(|| n.document().table().parent(n.pre()))
                     .flatten()
             };
+            let pattern_focus = |context: &Node<'a>| {
+                let mut ctx = focus(context, 1, 1, globals.scan);
+                ctx.current = Some(Item::Node(node.clone()));
+                ctx
+            };
             if let (Some(q), Some(p)) = (&step.filter, parent(&n)) {
                 if !globals
-                    .evaluate(q, focus(&n.at(p), 1, 1, globals.scan), locals)?
+                    .evaluate(q, pattern_focus(&n.at(p)), locals)?
                     .iter()
                     .any(|v| matches!(v,Item::Node(x) if x==&n))
                 {
                     continue;
                 }
             } else if let Some(q) = &step.singleton
-                && globals
-                    .evaluate(q, focus(&n, 1, 1, globals.scan), locals)?
-                    .is_empty()
+                && globals.evaluate(q, pattern_focus(&n), locals)?.is_empty()
             {
                 continue;
             }

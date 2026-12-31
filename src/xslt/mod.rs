@@ -140,6 +140,7 @@ type Mode = Option<QName>;
 enum Instruction {
     Text(Vec<Segment>),
     Value(Query, Vec<Segment>),
+    Number(Box<Number>),
     Bind(Box<Binding>),
     Sequence(Query),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
@@ -156,6 +157,26 @@ enum Instruction {
         ElementOptions,
     ),
     Build(Box<Construction>),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Single,
+    Multiple,
+    Any,
+}
+#[derive(Debug)]
+struct Number {
+    value: Option<Query>,
+    select: Option<Query>,
+    level: Level,
+    count: Vec<patterns::Pattern>,
+    from: Vec<patterns::Pattern>,
+    format: Vec<Segment>,
+    start: Vec<Segment>,
+    lang: Vec<Segment>,
+    letter: Vec<Segment>,
+    ordinal: Vec<Segment>,
+    grouping: Option<(Vec<Segment>, Vec<Segment>)>,
 }
 #[derive(Debug)]
 struct AttributeSet {

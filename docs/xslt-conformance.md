@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **5,242 passed (38.88%)**. Indexed and scan-only runs produced identical
+in scope, **5,560 passed (41.24%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 5,242 | 4,329 result assertions and expected errors during compilation (268), transformation (630) and serialization (15) |
-| FAIL | 390 | 257 unexpected compiler errors, 26 unexpected dynamic errors and 107 result mismatches |
-| UNSUPPORTED | 2,360 | Missing language features or unsupported catalog setup |
-| SKIP | 5,489 | Dependency or resource gates |
+| PASS | 5,560 | 4,627 result assertions and expected errors during compilation (277), transformation (641) and serialization (15) |
+| FAIL | 378 | 251 unexpected compiler errors, 19 unexpected dynamic errors and 108 result mismatches |
+| UNSUPPORTED | 2,180 | Missing language features or unsupported catalog setup |
+| SKIP | 5,363 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -36,17 +36,22 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Source whitespace rules](xslt-design.md#source-whitespace) added 78 passes
-while retaining all 5,164 previous passes. Another 17 previously unsupported
-cases now fail, and one reaches a disabled DTD fixture.
+[Numbering](xslt-design.md#numbering), pattern fixes and inherited assertion
+namespaces added 318 passes while retaining all 5,242 previous passes.
+The `number` set has 265 passes and no failures. Simplified stylesheets
+(0810 and 0811) and `xsl:iterate` (1004) remain unsupported. Backwards
+compatibility (0814 and 0815) and DTD processing (4501) remain disabled.
+The native runner checks optional numbering series against their supported
+ranges. Arbitrary integer formatting does not imply unlimited decimal
+arithmetic in other test sets.
 
 The `strip-space` set passes all 28 applicable cases. Case 009 requires
 XSD 1.1 and case 019 targets older XSLT versions. The separate
-`xpath-default-namespace-0201` and `-0202` cases differ from their expected
-XML only by a leading newline explicitly emitted by `xsl:text`. Both
+`xpath-default-namespace-0108`, `-0201` and `-0202` cases differ from their expected
+XML only by a leading newline explicitly emitted by `xsl:text`. All three
 remain recorded as failures.
 
-The `key` set has 82 passes, four failures, seven unsupported cases and six
+The `key` set has 86 passes, four failures, three unsupported cases and six
 skips. Cases `key-044` and `key-045` require external documents. Cases
 `key-043` and `key-066` read foreign top-level data with `document('')`.
 
@@ -54,7 +59,7 @@ The `function` set has 65 passes, five failures, 12 unsupported cases,
 22 skips and six cases outside the profile. Two failures require
 `element-available()` and two use foreign top-level stylesheet elements.
 The `next-match` set has 36 passes, four unsupported cases and no failures.
-The `import-schema` set has 154 passes and seven failures. The `validation`
+The `import-schema` set has 167 passes and seven failures. The `validation`
 set has 29 passes and three failures.
 
 The runner validates strict and lax source documents against catalog
@@ -65,8 +70,8 @@ path for independent child records and adjacent groups. The catalog's
 general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
-The largest unsupported groups are catalog packages (329), `xsl:strip-space`
-(212), catalog sources (211) and `xsl:result-document` (179).
+The largest unsupported groups are catalog packages (329), catalog
+sources (211) and `xsl:result-document` (183).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

@@ -148,7 +148,7 @@ impl StaticContext {
     }
 }
 
-pub(super) fn zero(c: char) -> Option<u32> {
+pub(crate) fn zero(c: char) -> Option<u32> {
     use icu_properties::{GeneralCategory, maps};
     if c.is_ascii_digit() {
         return Some('0' as u32);

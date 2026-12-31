@@ -80,7 +80,7 @@ pub(super) fn digits(s: &str, p: &str) -> Result<String> {
     }
     Ok(out.chars().rev().collect())
 }
-pub(super) fn integer_picture(n: BigInt, p: &str, lang: &str) -> Result<String> {
+pub(crate) fn integer_picture(n: BigInt, p: &str, lang: &str) -> Result<String> {
     let (p, modifier) = p.rsplit_once(';').unwrap_or((p, ""));
     let modifier = modifier.strip_suffix(['a', 't']).unwrap_or(modifier);
     let ordinal = modifier.starts_with('o');

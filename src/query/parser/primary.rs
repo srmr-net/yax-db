@@ -367,6 +367,14 @@ impl<'a, 'c> Parser<'a, 'c> {
             if self.context.xslt && name.uri == FN && args.is_empty()
                 && matches!(name.local.as_str(), "current" | "current-group" | "current-grouping-key")
             {
+                if self.context.xslt_pattern && name.local != "current" {
+                    let code = if name.local == "current-group" {
+                        crate::query::ErrorCode::XTSE1060
+                    } else {
+                        crate::query::ErrorCode::XTSE1070
+                    };
+                    return Err(self.coded(code, "grouping function in XSLT pattern"));
+                }
                 return Ok(Kind::Call(name.local, vec![]));
             }
             self.validate_function(&name, args.len(), start, args.iter().all(Option::is_some))?;

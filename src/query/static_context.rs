@@ -47,6 +47,7 @@ impl std::ops::Deref for Bindings {
 pub struct StaticContext {
     pub(crate) stylesheet_functions: Arc<std::collections::HashSet<(QName, usize)>>,
     pub(crate) xslt: bool,
+    pub(crate) xslt_pattern: bool,
     pub(crate) schemas: Arc<crate::schema::SchemaRegistry>,
     pub(super) schema_resolver: Option<Arc<TextResolver>>,
     pub(super) schema_sources: Arc<std::collections::BTreeMap<String, (String, Arc<str>)>>,
@@ -65,6 +66,7 @@ impl Default for StaticContext {
         Self {
             stylesheet_functions: Default::default(),
             xslt: false,
+            xslt_pattern: false,
             schemas: default_schemas(),
             schema_sources: Arc::default(),
             schema_resolver: None,

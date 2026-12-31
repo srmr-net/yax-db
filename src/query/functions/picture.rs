@@ -1,6 +1,7 @@
 //! XPath decimal, integer and calendar pictures.
 mod calendar;
 mod number;
+pub(crate) use number::integer_picture;
 use super::{Atomic, BigInt, Fault, Item, Result, Sequence, TYPE, exact_integer, schema, single, strings};
 use crate::query::{HashMap, decimal_format, icu, resolve_eqname};
 use crate::query::ErrorCode::{FODF1280, FODF1310, FOFD1340, Unsupported};

@@ -168,6 +168,23 @@ impl Scope {
                     self.query(select);
                     self.body(body, exe)?;
                 }
+                Instruction::Number(n) => {
+                    for q in n.value.iter().chain(&n.select) {
+                        self.query(q);
+                    }
+                    for name in n.count.iter().chain(&n.from).flat_map(|p| p.variables()) {
+                        if !self.locals.contains(name) {
+                            self.free.insert(name.clone());
+                        }
+                    }
+                    for parts in [&n.format, &n.start, &n.lang, &n.letter, &n.ordinal] {
+                        self.segments(parts);
+                    }
+                    if let Some((size, sep)) = &n.grouping {
+                        self.segments(size);
+                        self.segments(sep);
+                    }
+                }
                 Instruction::Value(q, sep) => {
                     self.query(q);
                     self.segments(sep);

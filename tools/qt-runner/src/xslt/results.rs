@@ -96,7 +96,21 @@ fn check_items(
 ) -> Check<bool> {
     let kind = a.name.as_str();
     let output = value["serialized"].as_str().map(Ok);
-    for el in [set.set, case, case.child("result").unwrap_or(a), a] {
+    // A prefix used by an XPath assertion may be declared on an enclosing
+    // all-of, any-of or not. Only inherit declarations along this branch.
+    fn assertion_path<'a>(el: &'a Element, target: &Element, path: &mut Vec<&'a Element>) -> bool {
+        path.push(el);
+        if std::ptr::eq(el, target) || el.children.iter().any(|c| assertion_path(c, target, path)) {
+            return true;
+        }
+        path.pop();
+        false
+    }
+    let mut path = vec![set.set, case];
+    if !assertion_path(case.child("result").unwrap_or(a), a, &mut path) {
+        path.push(a);
+    }
+    for el in path {
         for (key, uri) in &el.attributes {
             if let Some(prefix) = key.strip_prefix("xmlns:") {
                 sc.namespace(prefix, uri);

@@ -2,6 +2,7 @@ use super::*;
 mod construction;
 mod iteration;
 mod keys;
+mod number;
 mod reader;
 use output::Output;
 use std::sync::Arc;
@@ -731,6 +732,7 @@ impl Executable {
                         }
                         Instruction::Sequence(q) => output.sequence(f.evaluate(q, globals)?)?,
                         Instruction::Text(parts) => output.text(&expand(parts, &f, globals)?)?,
+                        Instruction::Number(n) => output.text(&n.render(&f, globals)?)?,
                         Instruction::Value(q, sep) => output.text(&string(
                             f.evaluate(q, globals)?,
                             &expand(sep, &f, globals)?,

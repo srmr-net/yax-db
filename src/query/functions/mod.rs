@@ -28,6 +28,21 @@ mod numbers;
 pub(super) use numbers::Aggregate;
 mod patterns;
 mod picture;
+pub(crate) use picture::integer_picture;
+
+// Keep integer and decimal inputs exact. Other values follow fn:number().
+pub(crate) fn numbering_integer(value: Atomic) -> Option<BigInt> {
+    if let Some(n) = value.as_integer() {
+        return Some(n);
+    }
+    let numeric = match value.primitive() {
+        Atomic::Decimal(_) | Atomic::Double(_) => value,
+        _ => numbers::scalar("number", &[Item::Atomic(value)], &[]).ok()??,
+    };
+    let rounded = numbers::scalar("round", &[Item::Atomic(numeric)], &[]).ok()??;
+    schema::construct("integer", rounded, &std::collections::HashMap::new())
+        .ok()?.pop()?.as_integer()
+}
 pub(super) mod signatures;
 mod strings;
 pub(super) use strings::StringBuilder;

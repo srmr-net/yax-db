@@ -1896,3 +1896,103 @@ fn whitespace_does_not_strip_constructed_content_or_explicit_result_text() {
         "\n<out>abc1</out>",
     );
 }
+
+#[test]
+fn numbering_uses_document_order_and_inclusive_from_boundaries() {
+    check(
+        r#"
+        <x:template match="/"><out><x:for-each select="reverse(//s)">
+          <v><x:number/><x:text>:</x:text>
+             <x:number level="multiple" count="chapter|s" from="chapter" format="A-01"/>
+             <x:text>:</x:text><x:number level="any" count="s" from="chapter"/>
+          </v>
+        </x:for-each></out></x:template>"#,
+        "<r><chapter><s/><s><s/></s></chapter><chapter><s/></chapter></r>",
+        "<out><v>1:B-01:1</v><v>1:A-02-01:3</v><v>2:A-02:2</v><v>1:A-01:1</v></out>",
+    );
+}
+
+#[test]
+fn numbering_explicit_select_patterns_see_locals_and_ignore_unrelated_names() {
+    check(
+        r#"<x:template match="/"><out><x:variable name="k" select="'x'"/>
+        <x:number select="r/p:a[last()]"/><x:text>:</x:text>
+        <x:number select="r/p:a[last()]" count="p:a[@k=$k]"/><x:text>:</x:text>
+        <x:number level="any" select="r/p:a[last()]" count="processing-instruction('p')"/>
+        <x:text>:</x:text><x:number select="r/a" count="missing"/>
+    </out></x:template>"#,
+        "<r xmlns:p='urn:input' xmlns:q='urn:input'><?p a?><?z b?><p:a k='x'/><a/><q:a k='y'/><p:a k='x'/></r>",
+        "<out>3:2:1:</out>",
+    );
+}
+
+#[test]
+fn numbering_pictures_rebase_values_and_repeat_the_last_token() {
+    check(
+        r#"<x:template match="/"><out>
+        <x:variable name="fmt" select="'(A-001[i])'"/>
+        <x:number value="5, 12.5, 7, 8" format="{$fmt}"/>
+        <x:text>:</x:text><x:number value="1 to 4" start-at="0 3" format="1/1"/>
+        <x:text>:</x:text><x:number value="123456789012345678901234567890" grouping-size="3" grouping-separator=","/>
+        <x:text>:</x:text><x:number value="42" format="٠٠١"/>
+        <x:text>:</x:text><x:number value="21" ordinal="yes"/>
+        <x:text>:</x:text><x:number value="3" format="Ww" lang="en"/>
+        </out></x:template>"#,
+        "<r/>",
+        "<out>(E-013[vii[viii]):0/4/5/6:123,456,789,012,345,678,901,234,567,890:٠٤٢:21st:Three</out>",
+    );
+}
+
+#[test]
+fn numbering_reports_invalid_attributes_and_dynamic_values() {
+    for (attrs, code) in [
+        ("value='1' level='single'", "XTSE0975"),
+        ("level='other'", "XTSE0020"),
+        ("start-at='1..2'", "XTSE0020"),
+        ("count='a[@id=$bad]'", "XPST0008"),
+        ("count='processing-instruction(p:bad)'", "XTSE0340"),
+        ("count='*[empty(current-group())]'", "XTSE1060"),
+        ("from='*[empty(current-grouping-key())]'", "XTSE1070"),
+        ("format='{$bad}'", "XPST0008"),
+    ] {
+        let style = sheet(&format!(
+            "<x:template match='/'><x:number {attrs}/></x:template>"
+        ));
+        assert_eq!(Compiler::compile(&style).unwrap_err().code, code);
+    }
+    for (instruction, code) in [
+        ("<x:number value='-1'/>", "XTDE0980"),
+        ("<x:number value=\"'invalid'\"/>", "XTDE0980"),
+        ("<x:number select='()'/>", "XTTE1000"),
+        (
+            "<x:for-each select='1'><x:number/></x:for-each>",
+            "XTTE0990",
+        ),
+        ("<x:number value='1' start-at=\"{'bad'}\"/>", "XTDE0030"),
+        ("<x:number value='1' lang='42'/>", "XTDE0030"),
+    ] {
+        let style = sheet(&format!("<x:template match='/'>{instruction}</x:template>"));
+        let exe = Compiler::compile(&style).unwrap();
+        let doc = Document::from_xml("<r/>").unwrap();
+        assert_eq!(
+            exe.transform(Node::stored(&doc, 0).unwrap(), Options::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn numbering_unicode_series_and_dynamic_offsets() {
+    check(
+        r#"<x:template match="/"><out>
+        <x:number value="0, 20, 21, 35, 36, 50, 51" format="①"/>
+        <x:text>:</x:text><x:number value="25,26" format="α"/>
+        <x:text>:</x:text><x:number value="1233" start-at="{r/@start}"
+          grouping-separator="{r/@sep}" grouping-size="{r/@size}"/>
+        </out></x:template>"#,
+        "<r start='2' sep='_' size='2'/>",
+        "<out>⓪.⑳.㉑.㉟.㊱.㊿.51:ω.αα:12_34</out>",
+    );
+}

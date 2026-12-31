@@ -176,8 +176,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   composite values, collations, subtree lookups and key-based match patterns.
   [Whitespace rules](xslt-design.md#source-whitespace) apply before key
   construction and template dispatch, including on streamed records.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,242 passes
-  and 390 failures. `fn:transform()` integration and version 4.0 remain pending.
+  [Numbering](xslt-design.md#numbering) supports all three levels, explicit
+  values, dynamic formatting and Unicode numbering series.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 5,560 passes
+  and 378 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.
