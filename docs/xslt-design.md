@@ -110,6 +110,34 @@ last for the transformation and can grow with the number of distinct calls.
 Recursion is limited to 256 active calls. Tail-call optimization, streamable
 functions and package-level visibility enforcement remain pending.
 
+## Source whitespace
+
+Use `xsl:strip-space` to remove whitespace-only text children and
+`xsl:preserve-space` to retain them. The default is preservation.
+
+```xml
+<xsl:strip-space elements="*"/>
+<xsl:preserve-space elements="pre Q{urn:doc}code"/>
+```
+
+Higher import precedence wins first. Exact names outrank namespace and
+local-name wildcards, which outrank `*`. Declaration order breaks ties
+between overlapping wildcards. Opposite rules for the same expanded name
+test at equal precedence raise `XTSE0270`. Unprefixed names use
+`xpath-default-namespace`.
+
+The processor respects inherited `xml:space="preserve"` until a descendant
+resets it with `xml:space="default"`. It retains simple typed content and
+removes ignorable whitespace in schema-defined element-only content.
+Only XML whitespace characters qualify. Mixed text, temporary trees and
+explicit result text are unchanged.
+
+The initial selection and global context share a filtered tree when they
+refer to the same source. Unchanged trees stay borrowed. When text nodes
+are removed, a transient copy remaps preorder positions and type annotations
+before XPath, matching and key construction. The record reader applies the
+same rules to each record with its enclosing root.
+
 ## Keys and document lookup
 
 A stylesheet can declare a named index and query it from XPath expressions

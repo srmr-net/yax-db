@@ -38,6 +38,7 @@ mod output;
 mod patterns;
 mod serialization;
 mod templates;
+mod whitespace;
 
 use crate::query::{DynamicContext, Item, Language, Node, QName, Query, StaticContext};
 use crate::{Document, DocumentBuilder, Name, NodeKind, ValueKind};
@@ -88,6 +89,7 @@ struct Key {
 }
 #[derive(Debug, Default)]
 struct Program {
+    whitespace: whitespace::Rules,
     keys: HashMap<QName, Key>,
     functions: HashMap<(QName, usize), Function>,
     all_modes: templates::Rules,

@@ -156,7 +156,9 @@ impl Executable {
         };
         let mut result = Ok(());
         let mut consume = |doc| -> Result<()> {
-            let root = initial.at(Item::Node(Node::generated(doc, 0)), 1, 1);
+            let source = Node::generated(doc, 0);
+            let view = self.program.whitespace.prepare(&source)?;
+            let root = initial.at(Item::Node(view.root), 1, 1);
             for item in root.evaluate(plan.select, &globals)? {
                 position += 1;
                 let row = initial.at(item, position, position);

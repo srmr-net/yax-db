@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **5,164 passed (38.31%)**. Indexed and scan-only runs produced identical
+in scope, **5,242 passed (38.88%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 5,164 | 4,263 result assertions and expected errors during compilation (260), transformation (626) and serialization (15) |
-| FAIL | 373 | 245 unexpected compiler errors, 26 unexpected dynamic errors and 102 result mismatches |
-| UNSUPPORTED | 2,456 | Missing language features or unsupported catalog setup |
-| SKIP | 5,488 | Dependency or resource gates |
+| PASS | 5,242 | 4,329 result assertions and expected errors during compilation (268), transformation (630) and serialization (15) |
+| FAIL | 390 | 257 unexpected compiler errors, 26 unexpected dynamic errors and 107 result mismatches |
+| UNSUPPORTED | 2,360 | Missing language features or unsupported catalog setup |
+| SKIP | 5,489 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -36,21 +36,26 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Keys and key-based patterns](xslt-design.md#keys-and-document-lookup)
-added 139 passes while retaining all 5,025 previous passes. Of the new
-passes, 137 were unsupported and two were failures. Three newly executed
-cases fail on `document()`, and three former failures reach unsupported features.
+[Source whitespace rules](xslt-design.md#source-whitespace) added 78 passes
+while retaining all 5,164 previous passes. Another 17 previously unsupported
+cases now fail, and one reaches a disabled DTD fixture.
 
-The `key` set has 79 passes, four failures, ten unsupported cases and six
+The `strip-space` set passes all 28 applicable cases. Case 009 requires
+XSD 1.1 and case 019 targets older XSLT versions. The separate
+`xpath-default-namespace-0201` and `-0202` cases differ from their expected
+XML only by a leading newline explicitly emitted by `xsl:text`. Both
+remain recorded as failures.
+
+The `key` set has 82 passes, four failures, seven unsupported cases and six
 skips. Cases `key-044` and `key-045` require external documents. Cases
 `key-043` and `key-066` read foreign top-level data with `document('')`.
 
-The `function` set has 65 passes, four failures, 13 unsupported cases,
+The `function` set has 65 passes, five failures, 12 unsupported cases,
 22 skips and six cases outside the profile. Two failures require
 `element-available()` and two use foreign top-level stylesheet elements.
-The `next-match` set has 32 passes, eight unsupported cases and no failures.
+The `next-match` set has 36 passes, four unsupported cases and no failures.
 The `import-schema` set has 154 passes and seven failures. The `validation`
-set has 26 passes and three failures.
+set has 29 passes and three failures.
 
 The runner validates strict and lax source documents against catalog
 schemas and evaluates result assertions with the stylesheet's schema registry.

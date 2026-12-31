@@ -148,6 +148,12 @@ impl<'a> Element<'a> {
                         | "exclude-result-prefixes"
                 )
             {
+                if matches!(self.name().local, "strip-space" | "preserve-space")
+                    && n.local != "use-when"
+                    && !n.local.starts_with('_')
+                {
+                    return Err(error("XTSE0090", n.local));
+                }
                 return Err(unsupported(format!("{} @{}", self.name().local, n.local)));
             }
         }
@@ -529,6 +535,12 @@ impl<'a> Element<'a> {
                 )
             } else {
                 match n.local {
+                    "strip-space" | "preserve-space" => {
+                        return Err(error(
+                            "XTSE0010",
+                            "whitespace declarations must be top-level",
+                        ));
+                    }
                     "variable" | "param" => {
                         let b = e.binding(false, depth)?;
                         if b.param {
@@ -683,6 +695,20 @@ impl Compiler {
                 let e = graph.files[file].element(pre, &env);
                 match e.name().local {
                     "import-schema" | "namespace-alias" => (),
+                    "strip-space" | "preserve-space" => {
+                        let elements = e.require("elements")?;
+                        e.check(&["elements"])?;
+                        if e.content().next().is_some() {
+                            return Err(error("XTSE0260", "whitespace declaration must be empty"));
+                        }
+                        exe.whitespace.declare(
+                            elements,
+                            e.name().local == "strip-space",
+                            rank,
+                            &e.context()?,
+                            e.option("xpath-default-namespace").unwrap_or(""),
+                        )?;
+                    }
                     "key" => e.key(&mut exe)?,
                     "attribute-set" => e.attribute_set(&mut exe)?,
                     "output" => e.output(&mut outputs, &|uri| {

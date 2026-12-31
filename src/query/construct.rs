@@ -452,7 +452,51 @@ pub(super) fn copy_with_defaults(
     (d, root): (&Document, usize),
     mode: CopyNamespaces,
     defaults: Option<&crate::schema::Validated>,
+    retained: Option<&mut Vec<(usize, u64)>>,
+) -> Result<(), BuildError> {
+    copy_records(b, (d, root), mode, defaults, retained, &[])
+}
+
+impl<'a> Node<'a> {
+    // Copy a source tree once. The sorted omissions are text leaves, so
+    // each retained interval has a constant shift in preorder positions.
+    pub(crate) fn without_text(&self, omitted: &[usize]) -> Result<Self, BuildError> {
+        let root = self.root_pre();
+        let doc = self.document();
+        let mut builder = DocumentBuilder::fragment();
+        let first = if root == 0 { 0 } else { builder.next_pre() };
+        copy_records(
+            &mut builder,
+            (doc, root),
+            CopyNamespaces::default(),
+            None,
+            None,
+            omitted,
+        )?;
+        let mut result =
+            Node::generated(builder.finish()?, first).with_base(self.base().map(Into::into));
+        if let Some(types) = &self.types {
+            let mut mapped = Validated::default();
+            let end = root + doc.table().records()[root].subtree_size() as usize;
+            let (mut start, mut dest) = (root, first);
+            for stop in omitted.iter().copied().chain(std::iter::once(end)) {
+                mapped.copy_range(types, start, dest, stop - start);
+                dest += stop - start;
+                start = stop + 1;
+            }
+            result = result.with_types(mapped.into());
+        }
+        Ok(result)
+    }
+}
+
+fn copy_records(
+    b: &mut DocumentBuilder,
+    (d, root): (&Document, usize),
+    mode: CopyNamespaces,
+    defaults: Option<&crate::schema::Validated>,
     mut retained: Option<&mut Vec<(usize, u64)>>,
+    mut omitted: &[usize],
 ) -> Result<(), BuildError> {
     let records = d.table().records();
     let mut ends = vec![];
@@ -533,6 +577,10 @@ pub(super) fn copy_with_defaults(
                     ValueKind::Namespace(_) => return Err(BuildError::InvalidName),
                     ValueKind::Attribute(_) => {
                         b.attribute(d.name(i).ok_or(BuildError::InvalidName)?, text)?
+                    }
+                    ValueKind::Text if omitted.first() == Some(&i) => {
+                        omitted = &omitted[1..];
+                        b.next_pre()
                     }
                     ValueKind::Text
                         if defaults.is_some_and(|v| {

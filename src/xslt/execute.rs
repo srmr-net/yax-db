@@ -367,7 +367,7 @@ fn apply<'a>(
     }
 }
 impl Executable {
-    /// Apply the initial mode or named template without copying the input tree.
+    /// Apply the initial mode or named template, borrowing unchanged source trees.
     pub fn transform(&self, source: Node<'_>, options: Options) -> Result<Document> {
         self.transform_optional(Some(source), options)
     }
@@ -426,20 +426,28 @@ impl Executable {
         if !self.program.modes.contains_key(&mode) {
             return Err(error("XTDE0045", "unknown initial mode"));
         }
+        let rules = &self.program.whitespace;
+        let view = source.as_ref().map(|n| rules.prepare(n)).transpose()?;
+        let selected = source.and_then(|n| view.as_ref()?.select(n));
+        let global = match params.global_context {
+            Some(n) => match &view {
+                Some(v) if v.contains(&n) => v.select(n),
+                _ => rules.prepare(&n)?.select(n),
+            },
+            None => selected.clone(),
+        };
         let mut initial = Focus {
             current: None,
             locals: Default::default(),
             passed: Default::default(),
-            item: source.map(Item::Node),
+            item: selected.map(Item::Node),
             pos: 1,
             size: 1,
             mode,
             depth: 0,
         };
         let mut global_focus = initial.clone();
-        if let Some(context) = params.global_context {
-            global_focus.item = Some(Item::Node(context));
-        }
+        global_focus.item = global.map(Item::Node);
         let globals = Globals::new(self, global_focus, params.global, options.scan)?;
         initial.passed = Passed {
             group: None,

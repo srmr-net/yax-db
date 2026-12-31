@@ -1756,3 +1756,143 @@ fn key_attribute_postings_keep_node_identity_and_typed_values() {
         r#"<out attr="true" string="1" number="2" typed="0" restricted="1"/>"#,
     );
 }
+
+#[test]
+fn whitespace_rules_respect_priority_namespace_and_declaration_order() {
+    check(
+        r#"
+        <x:strip-space elements="*"/>
+        <x:preserve-space elements="p:*"/>
+        <x:strip-space elements="*:a"/>
+        <x:preserve-space elements="Q{}a Q{urn:input}b"/>
+        <x:strip-space elements="c" xpath-default-namespace="urn:input"/>
+        <x:template match="/"><out><x:for-each select="r/*"><x:value-of select="count(text())"/></x:for-each></out></x:template>"#,
+        "<r xmlns:p='urn:input'><a> </a><p:a> </p:a><p:b> </p:b><p:c> </p:c><p:d> </p:d><z> </z></r>",
+        "<out>101010</out>",
+    );
+}
+
+#[test]
+fn whitespace_strips_only_xml_whitespace_and_honors_inherited_xml_space() {
+    check(
+        r#"<x:strip-space elements="*"/>
+        <x:template match="/"><out><x:copy-of select="r"/></out></x:template>"#,
+        "<r> \n<a xml:space='preserve'> <b> </b><c xml:space='default'> <d> </d> </c> </a>\t<e> x </e><f>\u{a0}</f> <!--c--> <?p test?> </r>",
+        "<out><r><a xml:space=\"preserve\"> <b> </b><c xml:space=\"default\"><d/></c> </a><e> x </e><f>\u{a0}</f><!--c--><?p test?></r></out>",
+    );
+}
+
+#[test]
+fn whitespace_imports_conflicts_and_invalid_names() {
+    let exe = linked(
+        r#"<x:import href="base"/><x:strip-space elements="*"/>
+        <x:template match="/"><out n="{count(//text())}"/></x:template>"#,
+        &[("base", r#"<x:preserve-space elements="a"/>"#)],
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<a> </a>").unwrap(),
+            Options::default()
+        ),
+        r#"<out n="0"/>"#
+    );
+    for (body, code) in [
+        (
+            r#"<x:strip-space elements="p:a"/><x:preserve-space elements="Q{urn:input}a"/>"#,
+            "XTSE0270",
+        ),
+        (r#"<x:strip-space elements="missing:*"/>"#, "XTSE0280"),
+        (r#"<x:strip-space elements="*:*"/>"#, "XTSE0020"),
+        (r#"<x:strip-space/>"#, "XTSE0010"),
+        (
+            r#"<x:preserve-space elements="*">x</x:preserve-space>"#,
+            "XTSE0260",
+        ),
+    ] {
+        assert_eq!(Compiler::compile(&sheet(body)).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn whitespace_filtered_source_is_shared_by_globals_keys_and_initial_selection() {
+    let exe=Compiler::compile(&sheet(r#"
+        <x:strip-space elements="*"/>
+        <x:key name="empty" match="a" use="string(.)"/>
+        <x:variable name="a" select="/r/a"/>
+        <x:template match="a"><out same="{. is $a}" indexed="{. is key('empty','')}" n="{count(text())}"/></x:template>"#)).unwrap();
+    let doc = Document::from_xml("<r> <a> </a> </r>").unwrap();
+    let result = exe
+        .transform_with_parameters(
+            Node::stored(&doc, 3),
+            Options::default(),
+            yax_db::xslt::Parameters {
+                global_context: Node::stored(&doc, 0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut xml = vec![];
+    result.write_xml(&mut xml).unwrap();
+    assert_eq!(
+        String::from_utf8(xml).unwrap(),
+        r#"<out same="true" indexed="true" n="0"/>"#
+    );
+    assert_eq!(Node::stored(&doc, 0).unwrap().string_value(), "   ");
+}
+
+#[test]
+fn whitespace_streaming_keeps_the_root_xml_space_policy() {
+    let exe=Compiler::compile(&sheet(r#"<x:strip-space elements="*"/>
+        <x:template match="/"><out><x:for-each select="r/a"><v><x:value-of select="."/></v></x:for-each></out></x:template>"#)).unwrap();
+    assert!(exe.streams_input(&Options::default()));
+    let input = "<r xml:space='preserve'><a> </a><a xml:space='default'> </a></r>";
+    let result = exe
+        .transform_reader(input.as_bytes(), Options::default())
+        .unwrap();
+    let mut xml = vec![];
+    result.write_xml(&mut xml).unwrap();
+    assert_eq!(String::from_utf8(xml).unwrap(), "<out><v> </v><v/></out>");
+}
+
+#[test]
+fn whitespace_keeps_schema_simple_content_and_remaps_type_annotations() {
+    let mut schema = yax_db::schema::SchemaRegistry::default();
+    schema
+        .load_xsd(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <xs:element name="r"><xs:complexType><xs:sequence>
+        <xs:element name="a" type="xs:string"/><xs:element name="n" type="xs:int"/>
+        </xs:sequence></xs:complexType></xs:element></xs:schema>"#,
+        )
+        .unwrap();
+    let doc = Document::from_xml("<r> <a> </a> <n>42</n> </r>").unwrap();
+    let exe=Compiler::compile(&sheet(r#"<x:strip-space elements="*"/>
+        <x:template match="/"><out spaces="{count(//text())}" typed="{data(r/n) instance of xs:int}"><x:value-of select="r/a"/></out></x:template>"#)).unwrap();
+    let result = exe
+        .transform(
+            schema.validate(&doc).unwrap().validated_node(0).unwrap(),
+            Options::default(),
+        )
+        .unwrap();
+    let mut xml = vec![];
+    result.write_xml(&mut xml).unwrap();
+    assert_eq!(
+        String::from_utf8(xml).unwrap(),
+        r#"<out spaces="2" typed="true"> </out>"#
+    );
+}
+
+#[test]
+fn whitespace_does_not_strip_constructed_content_or_explicit_result_text() {
+    check(
+        r#"<x:strip-space elements="doc item" xpath-default-namespace="urn:input"/>
+        <x:preserve-space elements="doc item"/>
+        <x:template match="/"><x:text>&#10;</x:text><out><x:apply-templates/>
+        <x:variable name="v"><p:item><x:text> </x:text></p:item></x:variable>
+        <x:value-of select="count($v//text())"/></out></x:template>"#,
+        "<doc xmlns='urn:input'> <item>abc</item> </doc>",
+        "\n<out>abc1</out>",
+    );
+}
