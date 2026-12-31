@@ -108,6 +108,9 @@ pub(super) struct Resources<'a> {
 /// A host-compiled stylesheet with a single principal document result.
 pub type Stylesheet = fn(&Node<'_>) -> Result<Document, ErrorCode>;
 impl<'a> DynamicContext<'a> {
+    pub(crate) fn inherit_resources(&mut self, source:&Self) {
+        self.resources=source.resources.clone();
+    }
     // qual:api
     /// Expose one variable without reading the process environment.
     pub fn bind_environment_variable(&mut self, name: impl Into<String>, value: impl Into<String>) {

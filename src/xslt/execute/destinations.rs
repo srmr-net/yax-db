@@ -31,6 +31,18 @@ impl<'a> Destinations<'a> {
             secondary: Default::default(),
         })
     }
+    pub(super) fn checkpoint(&self) -> HashSet<String> {
+        self.reserved.borrow().clone()
+    }
+    pub(super) fn rollback(&self, before: HashSet<String>) {
+        self.secondary
+            .borrow_mut()
+            .retain(|k, _| before.contains(k));
+        if !before.contains(&self.base) {
+            self.principal.take();
+        }
+        self.reserved.replace(before);
+    }
     fn reserve(&self, href: &str) -> Result<String> {
         let absolute = crate::query::resolve_uri(href, Some(&self.base))
             .map_err(|_| error("XTDE1490", href))?;

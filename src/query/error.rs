@@ -345,10 +345,7 @@ impl Error {
             return Self::new(source, offset, ErrorCode::Unsupported, &e.message);
         }
         let mut err = Self::new(source, offset, ErrorCode::FOER0000, &e.message);
-        err.error_name = Some(QName {
-            uri: "http://www.w3.org/2005/xqt-errors".into(),
-            local: e.code,
-        });
+        err.error_name = Some(crate::xslt::expanded_error(&e.code));
         err
     }
 

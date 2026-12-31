@@ -481,6 +481,53 @@ network reads.
   optional output QName. Without a method, the first element of a document
   can select HTML or XHTML. The fallback is XML.
 
+### Messages and assertions
+
+Use `xsl:message` for diagnostics and `xsl:assert` for a condition that must
+hold. Both accept `select` followed by a sequence constructor. Each diagnostic
+builds a separate document, preserving elements, comments and text.
+
+```xml
+<xsl:message select="'Processing', @id"/>
+<xsl:assert test="exists(title)" error-code="app:missing-title" xmlns:app="urn:books">
+  <missing id="{@id}"/>
+</xsl:assert>
+```
+
+Assertions are disabled by default. Enable them for an individual run.
+
+```rust
+let options = yax_db::xslt::Options {
+    enable_assertions: true,
+    ..Default::default()
+};
+let run = executable.transform_results(Some(source), options, Default::default(), None, None);
+let messages = match &run {
+    Ok(results) => &results.messages,
+    Err(error) => &error.messages,
+};
+for message in messages {
+    println!("{} {}", message.code.local, message.content.string_value());
+}
+```
+
+The engine collects messages in emission order without writing to a console.
+Use `message.content.write_xml(...)` for markup. Principal-only methods
+discard diagnostics on success. Failed assertions raise `XTMM9001` and
+`terminate="yes"` raises `XTMM9000` unless `error-code` supplies a QName.
+Disabled assertions skip the test and content. Successful assertions skip
+the content. A dynamic error constructing diagnostic content is reported as
+text. Unsupported instructions still fail the transformation.
+
+Basic `xsl:try` handlers match error names and wildcards. Caught diagnostics
+remain in the log. The handler sees `$err:code`, `$err:description` and the
+diagnostic document in `$err:value`. Partial results from the failed body
+are discarded. Source locations and `rollback-output="no"` remain pending.
+
+Bind document nodes in `Parameters::documents` and bytes in
+`Parameters::text_resources` for XPath `doc()` and `unparsed-text()`.
+The host provides the URI keys. These bindings grant no filesystem access.
+
 ### Secondary results
 
 Use `Executable::transform_results` to collect every output in memory.

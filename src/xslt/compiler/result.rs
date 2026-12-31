@@ -4,6 +4,7 @@ use std::{collections::HashSet, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Declarations {
+    pub(super) statics: std::cell::RefCell<DynamicContext<'static>>,
     pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
     pub(super) functions: Arc<HashSet<(QName, usize)>>,
     aliases: HashMap<String, (String, String)>,

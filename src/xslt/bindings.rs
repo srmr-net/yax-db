@@ -168,6 +168,30 @@ impl Scope {
                     self.query(select);
                     self.body(body, exe)?;
                 }
+                Instruction::Diagnostic(d) => {
+                    for q in d.test.iter().chain(&d.select) {
+                        self.query(q);
+                    }
+                    self.segments(&d.terminate);
+                    if let Some(code) = &d.code {
+                        self.segments(code);
+                    }
+                    self.body(&d.body, exe)?;
+                }
+                Instruction::Try(body, handlers) => {
+                    self.body(body, exe)?;
+                    let outer = self.locals.clone();
+                    for name in ["code", "description", "value"]
+                        .into_iter()
+                        .chain(ERROR_LOCATION_VARS)
+                    {
+                        self.locals.insert(error_variable(name));
+                    }
+                    for h in handlers {
+                        self.body(&h.body, exe)?;
+                    }
+                    self.locals = outer;
+                }
                 Instruction::ResultDocument(r) => {
                     if let Some(parts) = &r.format {
                         self.segments(parts);

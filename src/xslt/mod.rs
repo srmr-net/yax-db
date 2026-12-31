@@ -51,12 +51,15 @@ use std::collections::HashMap;
 pub struct Error {
     pub code: String,
     pub message: String,
+    /// Diagnostics emitted before the transformation failed, including the terminating one.
+    pub messages: Vec<Message>,
 }
 type Result<T> = std::result::Result<T, Error>;
 fn error(code: impl Into<String>, message: impl Into<String>) -> Error {
     Error {
         code: code.into(),
         message: message.into(),
+        messages: vec![],
     }
 }
 fn unsupported(message: impl Into<String>) -> Error {
@@ -106,6 +109,8 @@ struct Program {
 
 #[derive(Default, Debug, Clone)]
 pub struct Options {
+    /// Evaluate xsl:assert instructions. Disabled by default.
+    pub enable_assertions: bool,
     /// Disable XPath index lookups for this run.
     pub scan: bool,
     /// Explicitly use #unnamed even when the module declares a default mode.
@@ -126,6 +131,10 @@ impl Executable {
 /// Expanded names and XDM values supplied for one transformation.
 #[derive(Default, Clone, Debug)]
 pub struct Parameters<'a> {
+    /// Explicit resource bindings for doc() and doc-available().
+    pub documents: HashMap<String, Node<'a>>,
+    /// Bytes for unparsed-text(), decoded only when requested.
+    pub text_resources: HashMap<String, Vec<u8>>,
     /// Set when the initial match selection differs from the global context item.
     pub global_context: Option<Node<'a>>,
     /// Stylesheet parameters, visible to global initializers.
@@ -143,6 +152,8 @@ enum Instruction {
     Value(Query, Vec<Segment>),
     Number(Box<Number>),
     ResultDocument(Box<Redirect>),
+    Diagnostic(Box<Diagnostic>),
+    Try(Vec<Instruction>, Vec<Handler>),
     Bind(Box<Binding>),
     Sequence(Query),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
@@ -165,6 +176,38 @@ enum Level {
     Single,
     Multiple,
     Any,
+}
+const ERROR_LOCATION_VARS: [&str; 4] = ["module", "line-number", "column-number", "additional"];
+const ERR: &str = "http://www.w3.org/2005/xqt-errors";
+
+/// An emitted xsl:message or failed assertion, in evaluation order.
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub code: QName,
+    pub terminate: bool,
+    pub assertion: bool,
+    /// Detached document node, including markup, comments and processing instructions.
+    pub content: Node<'static>,
+}
+#[derive(Debug)]
+struct Diagnostic {
+    test: Option<Query>,
+    terminate: Vec<Segment>,
+    code: Option<Vec<Segment>>,
+    namespaces: Vec<(String, String)>,
+    select: Option<Query>,
+    body: Vec<Instruction>,
+}
+#[derive(Debug)]
+struct Handler {
+    names: Vec<(Option<String>, Option<String>)>,
+    body: Vec<Instruction>,
+}
+fn error_variable(local: &str) -> QName {
+    QName {
+        uri: ERR.into(),
+        local: local.into(),
+    }
 }
 #[derive(Debug)]
 struct Redirect {
@@ -294,4 +337,15 @@ fn xpath(sc: &StaticContext, expr: &str) -> Result<Query> {
 }
 fn evaluate<'a>(q: &Query, ctx: &DynamicContext<'a>) -> Result<Vec<Item<'a>>> {
     q.evaluate(ctx).map_err(|e| query_error(e, None))
+}
+
+pub(crate) fn expanded_error(code: &str) -> QName {
+    if let Some((uri, local)) = code.strip_prefix("Q{").and_then(|s| s.split_once('}')) {
+        QName {
+            uri: uri.into(),
+            local: local.into(),
+        }
+    } else {
+        error_variable(code)
+    }
 }

@@ -133,7 +133,14 @@ impl Executable {
             mode: None,
             depth: 0,
         };
-        let globals = Globals::new(self, initial.clone(), HashMap::new(), options.scan)?;
+        let globals = Globals::new(
+            self,
+            initial.clone(),
+            HashMap::new(),
+            options.scan,
+            options.enable_assertions,
+            Default::default(),
+        )?;
         let mut out = Output::new(false);
         for wrapper in &plan.wrappers {
             let Instruction::Literal(tag, attrs, _, options) = wrapper else {

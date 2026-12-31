@@ -211,3 +211,33 @@ fn xslt_string_value_uses_catalog_whitespace_default() {
         "FAIL"
     );
 }
+
+#[test]
+fn native_message_assertions_inspect_xml_even_after_termination() {
+    let style = r#"<xsl:template name="xsl:initial-template">
+        <xsl:message>before</xsl:message>
+        <xsl:message terminate="yes" error-code="t:halt"><reason>stop</reason></xsl:message>
+    </xsl:template>"#;
+    transform(
+        style,
+        "",
+        "",
+        r#"<all-of xmlns:m="urn:mode">
+        <error code="m:halt"/>
+        <assert-message><assert-string-value>before</assert-string-value></assert-message>
+        <assert-message><assert>/reason='stop'</assert></assert-message>
+    </all-of>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        transform(
+            style,
+            "",
+            "",
+            r#"<assert-message><assert>exists(/missing)</assert></assert-message>"#
+        )
+        .unwrap_err()
+        .0,
+        "FAIL"
+    );
+}

@@ -85,7 +85,9 @@ fn eligible(set: &Element, case: &Element, opt: &Options) -> Check<()> {
             if matches != required {
                 return Err(("NA", format!("spec {value}")));
             }
-        } else if opt.native && required && numbering_dependency(set, d) {
+        } else if opt.native
+            && (d.name == "enable_assertions" || required && numbering_dependency(set, d))
+        {
             continue;
         } else if d.name != "feature" || opt.features.contains(value) != required {
             unmet.get_or_insert_with(|| {

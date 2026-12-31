@@ -8,7 +8,7 @@ fn yes(value: Option<&str>) -> Result<bool> {
     }
 }
 impl Element<'_> {
-    fn scope(self) -> Vec<(String, String)> {
+    pub(super) fn scope(self) -> Vec<(String, String)> {
         let mut seen = std::collections::HashSet::new();
         self.doc
             .namespace_scope(self.pre)

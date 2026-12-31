@@ -276,6 +276,7 @@ impl ResultDocument<'_> {
 
 /// In-memory delivery. URIs identify outputs and never authorize file or network writes.
 pub struct Transformation<'a> {
+    pub messages: Vec<Message>,
     pub principal: ResultDocument<'a>,
     pub secondary: std::collections::BTreeMap<String, ResultDocument<'a>>,
 }

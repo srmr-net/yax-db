@@ -95,6 +95,8 @@ pub(super) fn run(
     result: &Element,
     mut detail: Option<&mut Value>,
 ) -> Check<()> {
+    let mut documents = vec![];
+    let mut texts = vec![];
     let mut sheet = None;
     let mut input = None;
     let mut entry = None;
@@ -108,6 +110,29 @@ pub(super) fn run(
             "stylesheet" if e.get("role") == "secondary" => (),
             "stylesheet" if sheet.is_none() => sheet = Some(e),
             "source" if e.get("role") == "." && input.is_none() => input = Some(e),
+            "source"
+                if e.get("role").is_empty()
+                    && e.attr("uri").is_some()
+                    && e.attr("validation").is_none()
+                    && e.attr("select").is_none()
+                    && e.attr("streaming").is_none() =>
+            {
+                let doc = Document::from_xml(&xml(set, e)?)
+                    .map_err(|e| skip(format!("resource XML: {e}")))?;
+                documents.push((e.get("uri").to_owned(), doc));
+            }
+            "resource"
+                if e.get("media-type") == "text/plain"
+                    && e.attr("uri").is_some()
+                    && e.attr("file").is_some()
+                    && e.attr("encoding").is_none() =>
+            {
+                let path = fixture(set.root, set.dir, e.get("file"))?;
+                texts.push((
+                    e.get("uri").to_owned(),
+                    fs::read(path).map_err(|_| skip("unreadable text fixture"))?,
+                ));
+            }
             "param" => (),
             "schema"
                 if matches!(
@@ -139,7 +164,13 @@ pub(super) fn run(
         if e.code == "UNSUPPORTED" {
             return Err(unsupported(e.message));
         }
-        results::check_result(set, case, result, &json!({"error":e.code}), None)
+        results::check_result(
+            set,
+            case,
+            result,
+            &json!({"error":e.code}),
+            Some(results::Native::Failed(&e.messages)),
+        )
     };
     let mut statics = std::collections::HashMap::new();
     for parent in env.into_iter().chain([test]) {
@@ -232,6 +263,12 @@ pub(super) fn run(
         node = Some(select(&sc, expr, node, set.scan)?);
     }
     let mut params = Parameters::default();
+    for (uri, doc) in &documents {
+        params
+            .documents
+            .insert(uri.clone(), Node::stored(doc, 0).unwrap());
+    }
+    params.text_resources.extend(texts);
     for parent in env.into_iter().chain([test]).chain(entry) {
         for param in parent.named("param") {
             if is_static(param) {
@@ -252,6 +289,10 @@ pub(super) fn run(
     }
     let mut options = RunOptions {
         scan: set.scan,
+        enable_assertions: dependencies(set.set, case)
+            .filter(|d| d.name == "enable_assertions")
+            .last()
+            .is_some_and(|d| !matches!(d.get("satisfied"), "false" | "0")),
         ..Default::default()
     };
     let initial = QName {
@@ -330,7 +371,7 @@ pub(super) fn run(
                     case,
                     result,
                     &json!({"serialization_error":e.code}),
-                    None,
+                    Some(results::Native::Failed(&delivery.messages)),
                 );
             }
         }
@@ -343,7 +384,7 @@ pub(super) fn run(
         case,
         result,
         &response,
-        Some((
+        Some(results::Native::Output(
             serialized.as_deref().unwrap_or(items),
             &executable,
             &delivery,

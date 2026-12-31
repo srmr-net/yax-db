@@ -1,6 +1,7 @@
 use super::*;
 mod construction;
 mod destinations;
+mod diagnostics;
 mod iteration;
 mod keys;
 mod number;
@@ -31,6 +32,9 @@ pub(super) struct Globals<'s, 'a> {
     supplied: Arc<Values<'a>>,
 }
 struct Entries<'a> {
+    resources: DynamicContext<'a>,
+    messages: std::sync::Mutex<Vec<Message>>,
+    assertions: bool,
     keys: keys::Cache<'a>,
     variables: HashMap<QName, Global<'a>>,
     memo: std::sync::Mutex<HashMap<QName, Vec<Memo<'a>>>>,
@@ -64,6 +68,8 @@ impl<'s, 'a> Globals<'s, 'a> {
         initial: Focus<'a>,
         mut supplied: Values<'a>,
         scan: bool,
+        assertions: bool,
+        resources: DynamicContext<'a>,
     ) -> Result<Self> {
         let params = Arc::new(supplied.clone());
         let mut entries = HashMap::new();
@@ -95,6 +101,9 @@ impl<'s, 'a> Globals<'s, 'a> {
             exe,
             initial,
             entries: Arc::new(Entries {
+                resources,
+                messages: Default::default(),
+                assertions,
                 keys: Default::default(),
                 variables: entries,
                 memo: Default::default(),
@@ -146,6 +155,7 @@ impl<'s, 'a> Globals<'s, 'a> {
         ctx: &mut DynamicContext<'a>,
         locals: Option<&Values<'a>>,
     ) -> Result<()> {
+        ctx.inherit_resources(&self.entries.resources);
         if !self.exe.program.functions.is_empty() || !self.exe.program.keys.is_empty() {
             ctx.stylesheet = Some(Arc::new(Functions {
                 program: self.exe.program.clone(),
@@ -193,6 +203,8 @@ impl<'a> Functions<'a> {
                 self.initial.clone(),
                 (*self.supplied).clone(),
                 self.scan,
+                false,
+                Default::default(),
             )?
         })
     }
@@ -411,7 +423,8 @@ impl Executable {
         options: Options,
         params: Parameters<'a>,
     ) -> Result<Document> {
-        let (output, _, _) = self.execute(source, options, params, Some(true), None, &|_| None)?;
+        let ((output, _, _), _) =
+            self.execute(source, options, params, Some(true), None, &|_| None)?;
         output.document()
     }
 
@@ -462,7 +475,7 @@ impl Executable {
         base_output_uri: Option<&str>,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Transformation<'a>> {
-        let (output, definition, secondary) = self.execute(
+        let ((output, definition, secondary), messages) = self.execute(
             source,
             options,
             params,
@@ -471,6 +484,7 @@ impl Executable {
             &resolve,
         )?;
         Ok(Transformation {
+            messages,
             principal: ResultDocument {
                 items: output.value_at(base_output_uri)?,
                 definition,
@@ -487,7 +501,7 @@ impl Executable {
         build_tree: Option<bool>,
         base: Option<&str>,
         resolve: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<destinations::Delivery<'a>> {
+    ) -> Result<(destinations::Delivery<'a>, Vec<Message>)> {
         let mode = if options.unnamed_mode {
             None
         } else {
@@ -520,7 +534,27 @@ impl Executable {
         };
         let mut global_focus = initial.clone();
         global_focus.item = global.map(Item::Node);
-        let mut globals = Globals::new(self, global_focus, params.global, options.scan)?;
+        let mut resources = DynamicContext::default();
+        for (uri, node) in params.documents {
+            let node = rules
+                .prepare(&node)?
+                .select(node)
+                .ok_or_else(|| error("XPTY0004", "missing resource root"))?;
+            resources
+                .bind_document_node(uri, node)
+                .map_err(|_| error("XPTY0004", "expected document node"))?;
+        }
+        for (uri, bytes) in params.text_resources {
+            resources.bind_text_bytes(uri, bytes, None);
+        }
+        let mut globals = Globals::new(
+            self,
+            global_focus,
+            params.global,
+            options.scan,
+            options.enable_assertions,
+            resources,
+        )?;
         globals.parameters = resolve;
         let destinations = std::rc::Rc::new(Destinations::new(base, build_tree)?);
         globals.output_uri = base.map(|_| destinations.base.clone());
@@ -544,8 +578,17 @@ impl Executable {
             Frame::Dispatch(initial, None)
         };
         let def = &self.program.outputs.principal;
-        let output = self.render_result(frame, &globals, def, build_tree)?;
-        destinations.finish(output, def)
+        let result = self
+            .render_result(frame, &globals, def, build_tree)
+            .and_then(|output| destinations.finish(output, def));
+        let messages = std::mem::take(&mut *globals.entries.messages.lock().unwrap());
+        match result {
+            Ok(output) => Ok((output, messages)),
+            Err(mut e) => {
+                e.messages = messages;
+                Err(e)
+            }
+        }
     }
     fn render_result<'a, 's>(
         &'s self,
@@ -815,9 +858,13 @@ impl Executable {
                         }
                         Instruction::Sequence(q) => output.sequence(f.evaluate(q, globals)?)?,
                         Instruction::Text(parts) => output.text(&expand(parts, &f, globals)?)?,
+                        Instruction::Diagnostic(d) => self.diagnostic(d, f, globals)?,
+                        Instruction::Try(body, handlers) => {
+                            self.attempt(body, handlers, f, globals, output)?
+                        }
                         Instruction::ResultDocument(r) => self.redirect(r, f, globals)?,
                         Instruction::Number(n) => output.text(&n.render(&f, globals)?)?,
-                        Instruction::Value(q, sep) => output.text(&string(
+                        Instruction::Value(q, sep) => output.text(&Self::simple_content(
                             f.evaluate(q, globals)?,
                             &expand(sep, &f, globals)?,
                         )?)?,

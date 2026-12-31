@@ -1,6 +1,7 @@
 use super::*;
 use patterns::Pattern;
 use templates::Policy;
+mod diagnostics;
 mod modules;
 pub(super) use modules::resource;
 mod result;
@@ -494,12 +495,15 @@ impl<'a> Element<'a> {
         self.body_after(depth, 0)
     }
     fn body_after(self, depth: usize, skip: usize) -> Result<Vec<Instruction>> {
+        self.body_range(depth, skip, usize::MAX)
+    }
+    fn body_range(self, depth: usize, skip: usize, limit: usize) -> Result<Vec<Instruction>> {
         if depth > 128 {
             return Err(unsupported("stylesheet nesting limit"));
         }
         let mut out = vec![];
         let mut params = std::collections::HashSet::new();
-        for pre in self.content().skip(skip) {
+        for pre in self.content().skip(skip).take(limit) {
             let e = Self { pre, ..self };
             let Some(n) = self.doc.name(pre) else {
                 out.push(self.text(self.doc.value(pre).unwrap())?);
@@ -591,6 +595,22 @@ impl<'a> Element<'a> {
                             sorts,
                         )
                     }
+                    "message" | "assert" => {
+                        if let Some(expr) = e.attr("use-when") {
+                            let mut context = sc.clone();
+                            context.xslt = false;
+                            let q = xpath(&context, expr)?;
+                            let v = evaluate(&q, &e.declarations.statics.borrow())?;
+                            if !crate::query::effective_boolean(&v)
+                                .ok_or_else(|| error("FORG0006", expr))?
+                            {
+                                continue;
+                            }
+                        }
+                        e.diagnostic(&sc, depth)?
+                    }
+                    "try" => e.attempt(&sc, depth)?,
+                    "catch" => return Err(error("XTSE0010", "misplaced xsl:catch")),
                     "result-document" => e.redirect(&sc, depth)?,
                     "number" => e.number(&sc)?,
                     "value-of" if e.attr("select").is_some() => {
@@ -671,7 +691,6 @@ impl Compiler {
         mut parameters: HashMap<QName, Vec<Atomic>>,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Executable> {
-        let mut static_context = DynamicContext::default();
         let empty = Declarations::default();
         let graph = modules::Modules::load(xml, &resolve, &empty)?;
         let env = Element::declarations(&graph, &empty, &resolve)?;
@@ -726,7 +745,7 @@ impl Compiler {
                         }
                         if e.flag("static")? {
                             let supplied = parameters.remove(&b.name);
-                            b.freeze(&mut static_context, supplied)?;
+                            b.freeze(&mut env.statics.borrow_mut(), supplied)?;
                         }
                         globals.insert(b.name.clone());
                         if let Some(&id) = global_ids.get(&b.name) {

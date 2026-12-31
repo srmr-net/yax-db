@@ -72,7 +72,7 @@ impl Executable {
         temporary.output_uri = None;
         self.content_sequence(body, f, &temporary, raw)
     }
-    fn content_sequence<'a>(
+    pub(super) fn content_sequence<'a>(
         &self,
         body: &[Instruction],
         mut f: Focus<'a>,
@@ -104,6 +104,9 @@ impl Executable {
         } else {
             String::new()
         };
+        Self::simple_content(values, &separator)
+    }
+    pub(super) fn simple_content(values: Sequence<'_>, separator: &str) -> Result<String> {
         let mut text = String::new();
         let mut first = true;
         let mut previous_text = false;
@@ -117,7 +120,7 @@ impl Executable {
                 .map_err(|code| error(code.to_string(), "cannot atomize constructor content"))?
             {
                 if !first && !(is_text && previous_text) {
-                    text.push_str(&separator);
+                    text.push_str(separator);
                 }
                 text.push_str(&a.string_value());
                 first = false;

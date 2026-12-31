@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **5,729 passed (42.50%)**. Indexed and scan-only runs produced identical
+in scope, **5,928 passed (43.97%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 5,729 | 4,758 result assertions and expected errors during compilation (288), transformation (667) and serialization (16) |
-| FAIL | 370 | 243 unexpected compiler errors, 20 unexpected dynamic errors and 107 result mismatches |
-| UNSUPPORTED | 2,018 | Missing language features or unsupported catalog setup |
-| SKIP | 5,364 | Dependency or resource gates |
+| PASS | 5,928 | 4,891 result assertions and expected errors during compilation (307), transformation (714) and serialization (16) |
+| FAIL | 410 | 272 unexpected compiler errors, 26 unexpected dynamic errors and 112 result mismatches |
+| UNSUPPORTED | 1,787 | Missing language features or unsupported catalog setup |
+| SKIP | 5,356 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -36,13 +36,23 @@ initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
 
-[Secondary results](xslt-design.md#secondary-results) and related fixes
-added 169 passes and retained all 5,560 previous passes. The runner resolves
+All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
+`enable_assertions` setting, including case-level overrides. It evaluates
+`assert-message` against each captured document, including messages emitted
+before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
+also accepts explicit XML and text resources for diagnostic expressions.
+
+The expanded run retained all 5,729 previous passes and added 199. Four
+former failures now pass. Of 44 newly exposed failures, 23 belong to the
+`document` set and six to `try`. Basic catches pass 26 cases in `try`.
+Error locations, global errors and full rollback options remain incomplete.
+
+For [secondary results](xslt-design.md#secondary-results), the runner resolves
 `assert-result-document` against the base output URI and checks the captured
 XDM sequence or its serialization. It writes no stylesheet output files.
 
 The `result-document` set has 116 passes and no failures. Of the remaining
-cases, 14 require `xsl:message`, seven require `xsl:map`, two require
+cases, 14 require `xsl:merge`, seven require `xsl:map`, two require
 `xsl:analyze-string`, four are feature-gated and 11 target XSLT 2.0 only.
 The separate `current-output-uri` set has nine passes and two failures
 involving foreign top-level data and variable-rooted patterns.
@@ -62,16 +72,16 @@ XSD 1.1 and case 019 targets older XSLT versions. The separate
 XML only by a leading newline explicitly emitted by `xsl:text`. All three
 remain recorded as failures.
 
-The `key` set has 86 passes, four failures, three unsupported cases and six
-skips. Cases `key-044` and `key-045` require external documents. Cases
+The `key` set has 87 passes, five failures, one unsupported case and six
+skips. Cases `key-021`, `key-044` and `key-045` require external documents. Cases
 `key-043` and `key-066` read foreign top-level data with `document('')`.
 
-The `function` set has 65 passes, five failures, 12 unsupported cases,
+The `function` set has 69 passes, six failures, seven unsupported cases,
 22 skips and six cases outside the profile. Two failures require
 `element-available()` and two use foreign top-level stylesheet elements.
 The `next-match` set has 36 passes, four unsupported cases and no failures.
 The `import-schema` set has 174 passes and seven failures. The `validation`
-set has 34 passes and three failures.
+set has 35 passes and three failures.
 
 The runner validates strict and lax source documents against catalog
 schemas and evaluates result assertions with the stylesheet's schema registry.
@@ -81,8 +91,8 @@ path for independent child records and adjacent groups. The catalog's
 general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
-The largest unsupported groups are catalog packages (329), catalog
-sources (211) and template `use-when` attributes (140).
+The largest unsupported groups are catalog packages (329), template
+`use-when` attributes (140) and `xsl:package` (90).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

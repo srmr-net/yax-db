@@ -5,12 +5,17 @@ use yax_db::{
     query::{Atomic, DynamicContext, Item, QName, StaticContext},
 };
 
-type Native<'s, 'a> = (
-    &'s [Item<'a>],
-    &'s yax_db::xslt::Executable,
-    &'s yax_db::xslt::Transformation<'a>,
-    &'s str,
-);
+#[derive(Clone, Copy)]
+pub(super) enum Native<'s, 'a> {
+    Failed(&'s [yax_db::xslt::Message]),
+    Message(&'s yax_db::xslt::Message),
+    Output(
+        &'s [Item<'a>],
+        &'s yax_db::xslt::Executable,
+        &'s yax_db::xslt::Transformation<'a>,
+        &'s str,
+    ),
+}
 
 pub(super) fn output_uri(base: &str, href: &str) -> Check<String> {
     use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
@@ -47,7 +52,7 @@ fn compare(
             return Ok(!compare(set, case, &a.children[0], value, native)?);
         }
         "assert-result-document" => {
-            if let Some((_, exe, delivery, base)) = native {
+            if let Some(Native::Output(_, exe, delivery, base)) = native {
                 let uri = output_uri(base, a.get("uri"))?;
                 let Some(doc) = delivery.secondary.get(&uri) else {
                     return Ok(false);
@@ -67,7 +72,7 @@ fn compare(
                     case,
                     child,
                     &response,
-                    Some((&doc.items, exe, delivery, base)),
+                    Some(Native::Output(&doc.items, exe, delivery, base)),
                 );
             }
             let Some(doc) = value.get("documents").and_then(|v| v.get(a.get("uri"))) else {
@@ -77,6 +82,31 @@ fn compare(
         }
         "assert-message" => {
             let mut unknown = None;
+            if let Some(source) = native {
+                let messages = match source {
+                    Native::Output(_, _, delivery, _) => delivery.messages.as_slice(),
+                    Native::Failed(messages) => messages,
+                    Native::Message(_) => return Ok(false),
+                };
+                let [child] = a.children.as_slice() else {
+                    return Err(skip("complex message assertion"));
+                };
+                for message in messages {
+                    match compare(
+                        set,
+                        case,
+                        child,
+                        &Value::Null,
+                        Some(Native::Message(message)),
+                    ) {
+                        Ok(true) => return Ok(true),
+                        Err(("SKIP", why)) => unknown = Some(skip(why)),
+                        Err(e) => return Err(e),
+                        _ => (),
+                    }
+                }
+                return unknown.map_or(Ok(false), Err);
+            }
             for message in value
                 .get("messages")
                 .and_then(Value::as_array)
@@ -100,13 +130,37 @@ fn compare(
             && (a.get("code") == "*" || a.get("code") == code));
     }
     if let Some(code) = value["error"].as_str() {
-        return Ok(kind == "error" && (a.get("code") == "*" || a.get("code") == code));
+        let expected = a.get("code");
+        if kind != "error" {
+            return Ok(false);
+        }
+        if expected == "*" || expected == code {
+            return Ok(true);
+        }
+        if expected.contains(':') && !expected.starts_with("Q{") {
+            let mut sc = StaticContext::default();
+            assertion_namespaces(set, case, a, &mut sc);
+            if let Ok(q) = sc.variable_name(expected) {
+                return Ok(format!("Q{{{}}}{}", q.uri, q.local) == code);
+            }
+        }
+        return Ok(false);
     }
     if kind == "error" {
         return Ok(false);
     }
-    if let Some((seq, exe, _, _)) = native {
+    if let Some(Native::Output(seq, exe, _, _)) = native {
         return check_items(set, case, a, value, seq.to_vec(), exe.result_context());
+    }
+    if let Some(Native::Message(message)) = native {
+        return check_items(
+            set,
+            case,
+            a,
+            value,
+            vec![Item::Node(message.content.clone())],
+            StaticContext::default(),
+        );
     }
     let doc;
     let items = if let Some(xml) = value["xml"].as_str() {
@@ -122,16 +176,12 @@ fn compare(
     check_items(set, case, a, value, items, StaticContext::default())
 }
 
-fn check_items(
+fn assertion_namespaces(
     set: &execute::Set<'_>,
     case: &Element,
     a: &Element,
-    value: &Value,
-    items: Vec<Item<'_>>,
-    mut sc: StaticContext,
-) -> Check<bool> {
-    let kind = a.name.as_str();
-    let output = value["serialized"].as_str().map(Ok);
+    sc: &mut StaticContext,
+) {
     // A prefix used by an XPath assertion may be declared on an enclosing
     // all-of, any-of or not. Only inherit declarations along this branch.
     fn assertion_path<'a>(el: &'a Element, target: &Element, path: &mut Vec<&'a Element>) -> bool {
@@ -153,6 +203,19 @@ fn check_items(
             }
         }
     }
+}
+
+fn check_items(
+    set: &execute::Set<'_>,
+    case: &Element,
+    a: &Element,
+    value: &Value,
+    items: Vec<Item<'_>>,
+    mut sc: StaticContext,
+) -> Check<bool> {
+    let kind = a.name.as_str();
+    let output = value["serialized"].as_str().map(Ok);
+    assertion_namespaces(set, case, a, &mut sc);
     let mut ctx = DynamicContext::default();
     ctx.use_indexes(!set.scan);
     // The XSLT catalog defaults normalize-space to true, unlike FOTS.

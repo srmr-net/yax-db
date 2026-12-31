@@ -2133,3 +2133,193 @@ fn result_document_in_simple_content_inherits_the_output_state() {
         "XTDE1480"
     );
 }
+
+#[test]
+fn messages_keep_markup_order_and_focus_without_changing_output() {
+    let exe=Compiler::compile(&sheet(r#"
+        <x:template match="/">
+          <out><x:for-each select="r/a">
+            <x:variable name="i" select="position()"/>
+            <x:message select="'row', $i" error-code="p:row{$i}"><v><x:value-of select="."/></v><x:comment>ok</x:comment></x:message>
+          </x:for-each><x:attribute name="done">yes</x:attribute></out>
+        </x:template>"#)).unwrap();
+    let doc = Document::from_xml("<r><a>A</a><a>B</a></r>").unwrap();
+    for scan in [false, true] {
+        let result = exe
+            .transform_results(
+                Node::stored(&doc, 0),
+                Options {
+                    scan,
+                    ..Default::default()
+                },
+                Default::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(result.messages.len(), 2);
+        for (i, m) in result.messages.iter().enumerate() {
+            assert!(!m.terminate && !m.assertion);
+            assert_eq!(m.code.uri, "urn:input");
+            assert_eq!(m.code.local, format!("row{}", i + 1));
+            let mut xml = vec![];
+            m.content.write_xml(&mut xml).unwrap();
+            assert_eq!(
+                String::from_utf8(xml).unwrap(),
+                format!("row {}<v>{}</v><!--ok-->", i + 1, ["A", "B"][i])
+            );
+        }
+        assert!(
+            result
+                .principal
+                .serialize()
+                .unwrap()
+                .ends_with(r#"<out done="yes"/>"#)
+        );
+    }
+}
+
+#[test]
+fn termination_retains_prior_diagnostics_and_stops_evaluation() {
+    let err = serialized(
+        r#"<x:template match="/">
+        <x:message>before</x:message>
+        <x:message terminate="{true()}" error-code="p:stop"><why>halt</why></x:message>
+        <x:message>after</x:message>
+    </x:template>"#,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "Q{urn:input}stop");
+    assert_eq!(err.message, "halt");
+    assert_eq!(err.messages.len(), 2);
+    assert!(err.messages[1].terminate);
+    assert_eq!(err.messages[0].content.string_value(), "before");
+    for (attrs, code) in [
+        ("terminate='nope'", "XTSE0020"),
+        ("terminate='{2}'", "XTDE0030"),
+        ("terminate='yes'", "XTMM9000"),
+    ] {
+        assert_eq!(
+            serialized(&format!(
+                "<x:template match='/'><x:message {attrs}/></x:template>"
+            ))
+            .unwrap_err()
+            .code,
+            code
+        );
+    }
+}
+
+#[test]
+fn assertions_are_lazy_and_configurable_for_each_run() {
+    let exe = Compiler::compile(&sheet(
+        r#"
+        <x:template match="/">
+          <x:assert test="true()" select="error()"/>
+          <x:assert test="false()" select="'missing'"><x:text> book</x:text></x:assert>
+          <ok/>
+        </x:template>"#,
+    ))
+    .unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    let err = exe
+        .transform(
+            Node::stored(&doc, 0).unwrap(),
+            Options {
+                enable_assertions: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "XTMM9001");
+    assert!(err.messages[0].assertion);
+    assert_eq!(err.message, "missing book");
+    assert_eq!(run(&exe, &doc, Options::default()), "<ok/>");
+    check(
+        r#"<x:template match="/"><x:assert test="error()" select="error()"/><ok/></x:template>"#,
+        "<r/>",
+        "<ok/>",
+    );
+}
+
+#[test]
+fn caught_assertion_preserves_messages_and_discards_partial_results() {
+    let exe=Compiler::compile(&sheet(r#"
+        <x:template match="/" xmlns:err="http://www.w3.org/2005/xqt-errors" exclude-result-prefixes="err">
+          <x:try>
+            <partial/><x:result-document href="retry.xml"><partial/></x:result-document>
+            <x:assert test="false()" error-code="p:oops"><why>problem</why></x:assert>
+            <x:catch errors="p:oops"><caught><x:sequence select="$err:value"/></caught>
+              <x:result-document href="retry.xml"><ok/></x:result-document>
+            </x:catch>
+          </x:try>
+        </x:template>"#)).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    let results = exe
+        .transform_results(
+            Node::stored(&doc, 0),
+            Options {
+                enable_assertions: true,
+                ..Default::default()
+            },
+            Default::default(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(results.messages.len(), 1);
+    assert!(
+        results
+            .principal
+            .serialize()
+            .unwrap()
+            .contains("<caught><why>problem</why></caught>")
+    );
+    assert!(
+        results.secondary["memory:/retry.xml"]
+            .serialize()
+            .unwrap()
+            .ends_with("<ok/>")
+    );
+}
+
+#[test]
+fn message_content_uses_bound_resources_and_normalizes_zero_length_text() {
+    let exe = Compiler::compile(&sheet(
+        r#"<x:template match="/">
+        <x:variable name="empty" as="text()"><x:text/></x:variable>
+        <x:message select="doc('notice.xml')/notice/text()">
+           <x:value-of select="('A', '', 'B', $empty, unparsed-text('end.txt'))" separator="|"/>
+        </x:message>
+        <x:message use-when="false()" select="error()"/>
+        <x:message select="1 idiv 0"/>
+        <ok/>
+    </x:template>"#,
+    ))
+    .unwrap();
+    let doc = Document::from_xml("<notice>start:</notice>").unwrap();
+    let mut params = yax_db::xslt::Parameters::default();
+    params
+        .documents
+        .insert("notice.xml".into(), Node::stored(&doc, 0).unwrap());
+    params
+        .text_resources
+        .insert("end.txt".into(), b"C".to_vec());
+    let results = exe
+        .transform_results(
+            Node::stored(&doc, 0),
+            Default::default(),
+            params,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(results.messages.len(), 2);
+    assert_eq!(results.messages[0].content.string_value(), "start:A||B|C");
+    assert!(
+        results.messages[1]
+            .content
+            .string_value()
+            .contains("FOAR0001")
+    );
+}
