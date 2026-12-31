@@ -2414,3 +2414,83 @@ fn map_constructors_reject_invalid_content_and_duplicate_keys() {
         );
     }
 }
+
+#[test]
+fn iterate_carries_only_parameters_and_updates_simultaneously() {
+    check(
+        r#"<x:template match="/"><out>
+      <x:iterate select="r/a">
+        <x:param name="a" select="count(r/a)"/>
+        <x:param name="b" select="$a + 5"/>
+        <x:param name="fixed" select="'kept'"/>
+        <x:on-completion><end a="{$a}" b="{$b}" fixed="{$fixed}"/></x:on-completion>
+        <step n="{position()}" size="{last()}" item="{.}" a="{$a}"/>
+        <x:variable name="fixed" select="'local'"/>
+        <x:next-iteration>
+          <x:with-param name="a" select="$b"/>
+          <x:with-param name="b" select="$a"/>
+        </x:next-iteration>
+      </x:iterate>
+      <x:iterate select="()"><x:param name="n" select="42"/><x:on-completion select="$n"/></x:iterate>
+    </out></x:template>"#,
+        "<r><a>A</a><a>B</a></r>",
+        r#"<out><step n="1" size="2" item="A" a="2"/><step n="2" size="2" item="B" a="7"/><end a="2" b="7" fixed="kept"/>42</out>"#,
+    );
+}
+
+#[test]
+fn iterate_transfers_through_try_and_breaks_only_the_inner_loop() {
+    check(
+        r#"<x:template match="/"><out>
+      <x:iterate select="1 to 2">
+        <x:param name="n" select="0"/>
+        <x:on-completion><total n="{$n}"/></x:on-completion>
+        <x:iterate select="1 to 3">
+          <x:on-completion><unexpected/></x:on-completion>
+          <x:try>
+            <x:if test=". = 2"><x:sequence select="error()"/></x:if>
+            <item n="{.}"/>
+            <x:catch><x:break><stop n="{.}"/></x:break></x:catch>
+          </x:try>
+        </x:iterate>
+        <x:try><x:next-iteration><x:with-param name="n" select="$n + ."/></x:next-iteration><x:catch><unexpected/></x:catch></x:try>
+      </x:iterate>
+      <x:iterate select="1 to 1000000000"><x:break select="."/></x:iterate>
+    </out></x:template>"#,
+        "<r/>",
+        r#"<out><item n="1"/><stop n="2"/><item n="1"/><stop n="2"/><total n="3"/>1</out>"#,
+    );
+}
+
+#[test]
+fn iterate_checks_tail_position_scope_and_absent_focus() {
+    for (body, code) in [
+        (r#"<x:break/>"#, "XTSE0010"),
+        (
+            r#"<x:iterate select="1"><x:if test="true()"><x:break/></x:if><after/></x:iterate>"#,
+            "XTSE3120",
+        ),
+        (
+            r#"<x:iterate select="1"><x:next-iteration><x:with-param name="missing"/></x:next-iteration></x:iterate>"#,
+            "XTSE3130",
+        ),
+        (
+            r#"<x:iterate select="1"><x:param name="n" as="xs:integer"/></x:iterate>"#,
+            "XTSE3520",
+        ),
+        (
+            r#"<x:iterate select="1"><x:break select="1">bad</x:break></x:iterate>"#,
+            "XTSE3125",
+        ),
+        (
+            r#"<x:iterate select="1"><x:on-completion select="$local"/><x:variable name="local" select="1"/></x:iterate>"#,
+            "XPST0008",
+        ),
+        (
+            r#"<x:iterate select="1"><x:on-completion select="."/></x:iterate>"#,
+            "XPDY0002",
+        ),
+    ] {
+        assert_eq!(serialized(&format!(r#"<x:template match="/" xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</x:template>"#)).unwrap_err().code,code,"{body}");
+    }
+}

@@ -335,6 +335,11 @@ struct Focus<'a> {
     mode: Mode,
     depth: usize,
 }
+enum Transfer<'a> {
+    Done,
+    Next(Values<'a>),
+    Break,
+}
 enum Frame<'s, 'a> {
     Dispatch(Focus<'a>, Option<bool>),
     Iterate(
@@ -688,6 +693,16 @@ impl Executable {
         globals: &Globals<'_, 'a>,
         output: &mut Output<'a>,
     ) -> Result<()> {
+        self.render_control(initial, globals, output, &[])
+            .map(|_| ())
+    }
+    fn render_control<'a, 's>(
+        &'s self,
+        initial: Frame<'s, 'a>,
+        globals: &Globals<'_, 'a>,
+        output: &mut Output<'a>,
+        params: &[Binding],
+    ) -> Result<Transfer<'a>> {
         let mut stack = vec![initial];
         while let Some(frame) = stack.pop() {
             match frame {
@@ -821,6 +836,27 @@ impl Executable {
                             }
                             stack.push(Frame::Body(selected, f));
                         }
+                        Instruction::Iterate(it) => {
+                            stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+                                self.run_iteration(it, f, globals, output)
+                            })?
+                        }
+                        Instruction::NextIteration(args) => {
+                            let mut updates = Values::new();
+                            for arg in args {
+                                let b = params
+                                    .iter()
+                                    .find(|b| b.name == arg.name)
+                                    .ok_or_else(|| error("XTSE3130", arg.name.local.clone()))?;
+                                let value = self.binding_value(arg, &f, globals, None)?;
+                                updates.insert(arg.name.clone(), b.convert(value, "XTTE0590")?);
+                            }
+                            return Ok(Transfer::Next(updates));
+                        }
+                        Instruction::Break(body) => {
+                            self.render_into(Frame::Body(body, f), globals, output)?;
+                            return Ok(Transfer::Break);
+                        }
                         Instruction::ForEach(select, sorts, body) => {
                             if sorts.is_empty() && !iteration::needs_size(body) {
                                 let ctx = f.context(select, globals)?;
@@ -891,7 +927,10 @@ impl Executable {
                         }
                         Instruction::Diagnostic(d) => self.diagnostic(d, f, globals)?,
                         Instruction::Try(body, handlers) => {
-                            self.attempt(body, handlers, f, globals, output)?
+                            match self.attempt(body, handlers, f, globals, output, params)? {
+                                Transfer::Done => (),
+                                signal => return Ok(signal),
+                            }
                         }
                         Instruction::ResultDocument(r) => self.redirect(r, f, globals)?,
                         Instruction::Number(n) => output.text(&n.render(&f, globals)?)?,
@@ -960,6 +999,6 @@ impl Executable {
                 }
             }
         }
-        Ok(())
+        Ok(Transfer::Done)
     }
 }

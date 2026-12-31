@@ -36,7 +36,11 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
                 || needs_size(other)
         }
         Instruction::Bind(b) => initializer(&b.init),
-        Instruction::Map(body) => needs_size(body),
+        Instruction::Map(body) | Instruction::Break(body) => needs_size(body),
+        Instruction::NextIteration(args) => args.iter().any(|b| initializer(&b.init)),
+        Instruction::Iterate(it) => {
+            it.select.needs_focus_size() || it.params.iter().any(|b| initializer(&b.init))
+        }
         Instruction::MapEntry(entry) => entry.key.needs_focus_size() || initializer(&entry.value),
         Instruction::ForEach(q, sorts, _) if sorts.is_empty() => q.needs_focus_size(),
         _ => true,
@@ -347,4 +351,48 @@ pub(super) fn groups<'a>(
             row
         })
         .collect())
+}
+
+impl Executable {
+    pub(super) fn run_iteration<'a>(
+        &self,
+        it: &Iteration,
+        mut state: Focus<'a>,
+        globals: &Globals<'_, 'a>,
+        output: &mut Output<'a>,
+    ) -> Result<()> {
+        // The selection sees the outer bindings. Only the parameter values
+        // survive a step, never variables introduced by its body.
+        let ctx = state.context(&it.select, globals)?;
+        let mut items = it
+            .select
+            .evaluate_iter(&ctx)
+            .map(|v| v.map_err(|e| query_error(e, None)));
+        for b in &it.params {
+            let value = self.binding_value(b, &state, globals, None)?;
+            Arc::make_mut(&mut state.locals).insert(b.name.clone(), value);
+        }
+        state.depth += 1;
+        if state.depth > 4096 {
+            return Err(unsupported("template depth limit"));
+        }
+        let buffered = if needs_size(&it.body) {
+            Some(items.by_ref().collect::<Result<Vec<_>>>()?)
+        } else {
+            None
+        };
+        let size = buffered.as_ref().map(Vec::len);
+        let rows = buffered.into_iter().flatten().map(Ok).chain(items);
+        for (i, item) in rows.enumerate() {
+            let row = state.at(item?, i + 1, size.unwrap_or(i + 1));
+            match self.render_control(Frame::Body(&it.body, row), globals, output, &it.params)? {
+                Transfer::Break => return Ok(()),
+                Transfer::Next(values) => Arc::make_mut(&mut state.locals).extend(values),
+                Transfer::Done => (),
+            }
+        }
+        state.item = None;
+        state.current = None;
+        self.render_into(Frame::Body(&it.completion, state), globals, output)
+    }
 }

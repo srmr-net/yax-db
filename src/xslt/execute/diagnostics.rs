@@ -92,11 +92,26 @@ impl Executable {
         mut f: Focus<'a>,
         g: &Globals<'_, 'a>,
         output: &mut Output<'a>,
-    ) -> Result<()> {
+        params: &[Binding],
+    ) -> Result<Transfer<'a>> {
+        let run = |body: &[Instruction], mut focus: Focus<'a>| {
+            focus.depth += 1;
+            if focus.depth > 4096 {
+                return Err(unsupported("template depth limit"));
+            }
+            stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+                let mut temp = Output::new(true);
+                let signal = self.render_control(Frame::Body(body, focus), g, &mut temp, params)?;
+                Ok((temp.value()?, signal))
+            })
+        };
         let checkpoint = g.destinations.as_ref().map(|d| d.checkpoint());
         let first = g.entries.messages.lock().unwrap().len();
-        let e = match self.content_sequence(body, f.clone(), g, true) {
-            Ok(items) => return output.sequence(items),
+        let e = match run(body, f.clone()) {
+            Ok((items, signal)) => {
+                output.sequence(items)?;
+                return Ok(signal);
+            }
             Err(e) if e.code == "UNSUPPORTED" => return Err(e),
             Err(e) => e,
         };
@@ -140,7 +155,8 @@ impl Executable {
             vec![Item::Atomic(Atomic::String(e.message))],
         );
         locals.insert(error_variable("value"), value);
-        let items = self.content_sequence(&handler.body, f, g, true)?;
-        output.sequence(items)
+        let (items, signal) = run(&handler.body, f)?;
+        output.sequence(items)?;
+        Ok(signal)
     }
 }

@@ -132,6 +132,23 @@ impl Scope {
                     }
                     self.body(fallback, exe)?;
                 }
+                Instruction::Iterate(it) => {
+                    self.query(&it.select);
+                    let outer = self.locals.clone();
+                    for b in &it.params {
+                        self.binding(b, exe)?;
+                        self.locals.insert(b.name.clone());
+                    }
+                    self.body(&it.body, exe)?;
+                    self.body(&it.completion, exe)?;
+                    self.locals = outer;
+                }
+                Instruction::NextIteration(args) => {
+                    for b in args {
+                        self.binding(b, exe)?;
+                    }
+                }
+                Instruction::Break(body) => self.body(body, exe)?,
                 Instruction::PerformSort(input, sorts) => {
                     self.initializer(input, exe)?;
                     self.sorts(sorts, exe)?;

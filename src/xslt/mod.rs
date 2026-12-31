@@ -147,6 +147,13 @@ pub struct Parameters<'a> {
 
 type Mode = Option<QName>;
 #[derive(Debug)]
+struct Iteration {
+    select: Query,
+    params: Vec<Binding>,
+    body: Vec<Instruction>,
+    completion: Vec<Instruction>,
+}
+#[derive(Debug)]
 struct MapEntry {
     key: Query,
     value: Initializer,
@@ -164,6 +171,9 @@ enum Instruction {
     Bind(Box<Binding>),
     Sequence(Query),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
+    Iterate(Box<Iteration>),
+    NextIteration(Vec<Binding>),
+    Break(Vec<Instruction>),
     ForEach(Query, Vec<Sort>, Vec<Instruction>),
     PerformSort(Initializer, Vec<Sort>),
     Group(Query, Box<Grouping>, Vec<Sort>, Vec<Instruction>),

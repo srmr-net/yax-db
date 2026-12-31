@@ -170,10 +170,19 @@ impl<'a> Element<'a> {
     fn content(self) -> impl Iterator<Item = usize> + 'a {
         children(self.doc, self.pre).filter(move |&i| match self.doc.table().records()[i].kind() {
             NodeKind::Element(_) => {
-                // Fallback is ignored for supported map constructors, including
+                // Ignore fallback for implemented instructions, including
                 // when checking whether a select attribute has competing content.
                 !(self.name().uri == XSL
-                    && matches!(self.name().local, "map" | "map-entry")
+                    && matches!(
+                        self.name().local,
+                        "map"
+                            | "map-entry"
+                            | "iterate"
+                            | "break"
+                            | "next-iteration"
+                            | "on-completion"
+                            | "catch"
+                    )
                     && self
                         .doc
                         .name(i)
@@ -512,6 +521,15 @@ impl<'a> Element<'a> {
         }
         let mut out = vec![];
         let mut params = std::collections::HashSet::new();
+        // The iterate header has already been consumed. Diagnose misplaced
+        // completion before testing the tail position of preceding branches.
+        if self.content().skip(skip).take(limit).any(|pre| {
+            self.doc
+                .name(pre)
+                .is_some_and(|n| n.uri == XSL && n.local == "on-completion")
+        }) {
+            return Err(error("XTSE0010", "misplaced xsl:on-completion"));
+        }
         for pre in self.content().skip(skip).take(limit) {
             let e = Self { pre, ..self };
             let Some(n) = self.doc.name(pre) else {
@@ -577,9 +595,12 @@ impl<'a> Element<'a> {
                     }
                     "if" => {
                         e.check(&["test"])?;
-                        let test = xpath(&sc, e.require("test")?)?;
-                        Instruction::Choose(vec![(test, e.body(depth + 1)?)], vec![])
+                        let test = e.require("test")?;
+                        let body = e.body(depth + 1)?;
+                        Instruction::Choose(vec![(xpath(&sc, test)?, body)], vec![])
                     }
+                    "iterate" => e.iterate(depth, &sc)?,
+                    "next-iteration" | "break" => e.loop_transfer(depth)?,
                     "for-each" | "for-each-group" | "perform-sort" => e.iteration(depth, &sc)?,
                     "sort" => return Err(error("XTSE0010", "misplaced xsl:sort")),
                     "sequence" => {

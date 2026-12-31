@@ -167,3 +167,152 @@ impl Element<'_> {
         Ok(Instruction::Group(select, Box::new(grouping), sorts, body))
     }
 }
+
+impl Element<'_> {
+    fn loop_result(self, depth: usize) -> Result<Vec<Instruction>> {
+        self.check(&["select"])?;
+        if let Some(expr) = self.attr("select") {
+            if self.content().next().is_some() {
+                return Err(error(
+                    "XTSE3125",
+                    "select and content are mutually exclusive",
+                ));
+            }
+            Ok(vec![Instruction::Sequence(xpath(&self.context()?, expr)?)])
+        } else {
+            self.body(depth + 1)
+        }
+    }
+
+    pub(super) fn iterate(self, depth: usize, sc: &StaticContext) -> Result<Instruction> {
+        self.check(&["select"])?;
+        let select = xpath(sc, self.require("select")?)?;
+        let mut params = vec![];
+        let mut names = std::collections::HashSet::new();
+        let mut completion = vec![];
+        let mut skip = 0;
+        for pre in self.content() {
+            let Some(n) = self.doc.name(pre).filter(|n| n.uri == XSL) else {
+                break;
+            };
+            let e = Self { pre, ..self };
+            match n.local {
+                "param" => {
+                    if e.attr("required").is_some() || e.attr("tunnel").is_some() {
+                        return Err(error("XTSE0090", "invalid iteration parameter attribute"));
+                    }
+                    let b = e.binding(false, depth)?;
+                    if !names.insert(b.name.clone()) {
+                        return Err(error("XTSE0580", b.name.local));
+                    }
+                    if b.mandatory() {
+                        return Err(error("XTSE3520", b.name.local));
+                    }
+                    params.push(b);
+                    skip += 1;
+                }
+                "on-completion" => {
+                    completion = e.loop_result(depth)?;
+                    skip += 1;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let body = self.body_after(depth + 1, skip)?;
+        validate_transfers(&body, true, &names)?;
+        Ok(Instruction::Iterate(Box::new(Iteration {
+            select,
+            params,
+            body,
+            completion,
+        })))
+    }
+
+    // Only conditional branches and try/catch can relay a tail transfer.
+    pub(super) fn loop_transfer(self, depth: usize) -> Result<Instruction> {
+        let mut child = self;
+        let mut tail = true;
+        loop {
+            let Some(pre) = self.doc.table().parent(child.pre).filter(|&p| p != 0) else {
+                return Err(error("XTSE0010", "iteration control outside xsl:iterate"));
+            };
+            let parent = Self { pre, ..self };
+            let n = parent.name();
+            if n.uri != XSL
+                || !matches!(
+                    n.local,
+                    "choose" | "if" | "when" | "otherwise" | "try" | "catch" | "iterate"
+                )
+            {
+                tail = false;
+            }
+            if n.uri == XSL && n.local == "iterate" {
+                break;
+            }
+            child = parent;
+        }
+        if !tail {
+            return Err(error(
+                "XTSE3120",
+                "iteration control must be in tail position",
+            ));
+        }
+        if self.name().local == "break" {
+            return Ok(Instruction::Break(self.loop_result(depth)?));
+        }
+        self.check(&[])?;
+        for pre in self.content() {
+            if !self
+                .doc
+                .name(pre)
+                .is_some_and(|n| n.uri == XSL && n.local == "with-param")
+            {
+                return Err(error("XTSE0010", "expected xsl:with-param"));
+            }
+            if (Self { pre, ..self }).attr("tunnel").is_some() {
+                return Err(error("XTSE0090", "tunnel on iteration argument"));
+            }
+        }
+        Ok(Instruction::NextIteration(self.arguments(depth, 0)?))
+    }
+}
+
+// Validate the complete body after parsing, so misplaced declarations are
+// diagnosed before control flow. Nested iterate instructions own their exits.
+fn validate_transfers(
+    body: &[Instruction],
+    tail: bool,
+    names: &std::collections::HashSet<QName>,
+) -> Result<()> {
+    for (i, ins) in body.iter().enumerate() {
+        let last = tail && i + 1 == body.len();
+        match ins {
+            Instruction::NextIteration(_) | Instruction::Break(_) if !last => {
+                return Err(error(
+                    "XTSE3120",
+                    "iteration control must be in tail position",
+                ));
+            }
+            Instruction::NextIteration(args) => {
+                if let Some(arg) = args.iter().find(|b| !names.contains(&b.name)) {
+                    return Err(error("XTSE3130", arg.name.local.clone()));
+                }
+            }
+            Instruction::Choose(branches, fallback) => {
+                for (_, branch) in branches {
+                    validate_transfers(branch, last, names)?;
+                }
+                validate_transfers(fallback, last, names)?;
+            }
+            Instruction::Try(body, handlers) => {
+                validate_transfers(body, last, names)?;
+                for h in handlers {
+                    validate_transfers(&h.body, last, names)?;
+                }
+            }
+            _ => (),
+        }
+    }
+    Ok(())
+}

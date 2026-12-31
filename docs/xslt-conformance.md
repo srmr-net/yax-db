@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **5,957 passed (44.19%)**. Indexed and scan-only runs produced identical
+in scope, **6,008 passed (44.57%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 5,957 | 4,908 result assertions and expected errors during compilation (309), transformation (719) and serialization (21) |
+| PASS | 6,008 | 4,934 result assertions and expected errors during compilation (330), transformation (723) and serialization (21) |
 | FAIL | 410 | 272 unexpected compiler errors, 26 unexpected dynamic errors and 112 result mismatches |
-| UNSUPPORTED | 1,757 | Missing language features or unsupported catalog setup |
+| UNSUPPORTED | 1,706 | Missing language features or unsupported catalog setup |
 | SKIP | 5,357 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -42,7 +42,12 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The latest run retained all 5,928 previous passes and added 29.
+The latest run retained all 5,957 previous passes and added 51.
+All 44 [stateful iteration](xslt-design.md#stateful-iteration) cases in
+`iterate` pass. They cover typed parameters, implicit continuation,
+absent focus on completion, nested exits and transfers through try/catch.
+The 35 `si-iterate` cases still require the streaming profile.
+
 [Map constructors](xslt-design.md#map-constructors) pass 19 cases in the
 `maps` set with no failures. Shadow attributes block 27 cases and a non-atomic
 static variable blocks one. Two cases require higher-order functions.
@@ -64,8 +69,8 @@ involving foreign top-level data and variable-rooted patterns.
 `error-1500a` fails at `doc()` before reaching the read/write conflict.
 `mode-1802` needs an external document for its initial selection.
 
-The `number` set has 265 passes and no failures. Simplified stylesheets
-(0810 and 0811) and `xsl:iterate` (1004) remain unsupported. Backwards
+The `number` set has 266 passes and no failures. Simplified stylesheets
+(0810 and 0811) remain unsupported. Backwards
 compatibility (0814 and 0815) and DTD processing (4501) remain disabled.
 The native runner checks optional numbering series against their supported
 ranges. Arbitrary integer formatting does not imply unlimited decimal

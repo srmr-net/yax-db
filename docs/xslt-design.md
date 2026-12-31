@@ -206,6 +206,34 @@ Unsorted loops pull from the native XPath iterator when the body cannot
 observe the total size. The executor buffers selections for sorting and
 when focus size may be needed, including indirect template calls.
 
+### Stateful iteration
+
+Use `xsl:iterate` to carry parameters between items. Declare the parameters
+first, followed by an optional `xsl:on-completion` and the loop body.
+
+```xml
+<xsl:iterate select="order/line">
+  <xsl:param name="total" select="0"/>
+  <xsl:on-completion select="$total"/>
+  <xsl:next-iteration>
+    <xsl:with-param name="total" select="$total + number(@amount)"/>
+  </xsl:next-iteration>
+</xsl:iterate>
+```
+
+The selection and initial values use the outer focus. Each step sees the
+current item, position and size. All arguments to `xsl:next-iteration` use
+the same step's bindings. Parameters omitted from the update retain their
+values. Local variables expire at the end of each step.
+
+Normal exhaustion runs `xsl:on-completion` once with the final parameters
+and absent focus. An empty selection uses the initial values. `xsl:break`
+emits its result and exits the innermost loop without running completion.
+Both transfers must be in tail position, including inside conditional
+branches and `xsl:try` or `xsl:catch`. The loop pulls items lazily when the
+body cannot observe the selection size. XML reader streaming for this
+instruction remains pending.
+
 ## Copying and XML construction
 
 Use `shallow-copy` to retain a tree while overriding selected nodes.
@@ -639,7 +667,7 @@ cross-run stylesheet cache.
 3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add packages, accumulators,
-   `xsl:iterate`, `xsl:merge`, broader schema coverage and dynamic evaluation.
+   `xsl:merge`, broader schema coverage and dynamic evaluation.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.
 
