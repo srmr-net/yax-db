@@ -184,6 +184,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [ ] Complete `xsl:try` and `xsl:catch` with source locations, error values, global error propagation and `rollback-output="no"`.
 - [ ] Track external document reads and reject conflicting result destinations with `XTDE1500`.
 - [x] Implement [stateful iteration](docs/xslt-design.md#stateful-iteration) with `xsl:iterate`, `xsl:next-iteration`, `xsl:break` and `xsl:on-completion`.
+- [x] Implement [string analysis](docs/xslt-design.md#analyzing-strings) with `xsl:analyze-string`, both substring branches and `regex-group()`.
 - [ ] Implement packages, accumulators and `xsl:merge`.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 

@@ -38,6 +38,9 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
         Instruction::Bind(b) => initializer(&b.init),
         Instruction::Map(body) | Instruction::Break(body) => needs_size(body),
         Instruction::NextIteration(args) => args.iter().any(|b| initializer(&b.init)),
+        Instruction::AnalyzeString(a) => {
+            a.select.needs_focus_size() || parts(&a.regex) || parts(&a.flags)
+        }
         Instruction::Iterate(it) => {
             it.select.needs_focus_size() || it.params.iter().any(|b| initializer(&b.init))
         }
@@ -395,4 +398,40 @@ impl Executable {
         state.current = None;
         self.render_into(Frame::Body(&it.completion, state), globals, output)
     }
+}
+
+type Substring = (String, Option<Vec<String>>);
+pub(super) fn analyze<'a>(
+    a: &AnalyzeString,
+    f: &Focus<'a>,
+    globals: &Globals<'_, 'a>,
+) -> Result<Vec<Substring>> {
+    let input = f.evaluate(&a.select, globals)?;
+    let text = crate::query::optional_string(&input)
+        .map_err(|(code, msg)| error(code.to_string(), msg))?;
+    let pattern = expand(&a.regex, f, globals)?;
+    let flags = expand(&a.flags, f, globals)?;
+    if !flags.chars().all(|c| "imsxq".contains(c)) {
+        return Err(error("XTDE1145", "invalid regular expression flags"));
+    }
+    let regex =
+        crate::query::compile_regex(&pattern, &flags).map_err(|(code, msg)| match code {
+            crate::query::ErrorCode::FORX0001 => error("XTDE1145", msg),
+            crate::query::ErrorCode::FORX0002 => error("XTDE1140", msg),
+            _ => error(code.to_string(), msg),
+        })?;
+    let mut parts = vec![];
+    let mut chars = text.chars();
+    let mut end = 0;
+    for (span, groups) in regex.capture_iter(&text) {
+        if span.start > end {
+            parts.push((chars.by_ref().take(span.start - end).collect(), None));
+        }
+        end = span.end;
+        parts.push((chars.by_ref().take(span.len()).collect(), Some(groups)));
+    }
+    if !chars.as_str().is_empty() {
+        parts.push((chars.collect(), None));
+    }
+    Ok(parts)
 }

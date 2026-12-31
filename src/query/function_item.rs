@@ -677,6 +677,9 @@ impl<'a> FunctionItem<'a> {
                 let key = functions::signatures::key(name);
                 let dispatch = if name.uri == FN && name.local == "key" {
                     "xslt:key"
+                } else if name.uri == FN && name.local == "regex-group" {
+                    // Dynamic calls have no current captured substrings.
+                    "xslt:regex-group"
                 } else {
                     &key
                 };

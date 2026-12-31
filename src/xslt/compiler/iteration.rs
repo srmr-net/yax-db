@@ -316,3 +316,46 @@ fn validate_transfers(
     }
     Ok(())
 }
+
+impl Element<'_> {
+    pub(super) fn analyze_string(self, depth: usize, sc: &StaticContext) -> Result<Instruction> {
+        self.check(&["select", "regex", "flags"])?;
+        let select = xpath(sc, self.require("select")?)?;
+        let regex = avt(sc, self.require("regex")?)?;
+        let flags = avt(sc, self.attr("flags").unwrap_or(""))?;
+        let mut matching = None;
+        let mut non_matching = None;
+        let mut fallback = false;
+        for pre in self.content() {
+            let e = Self { pre, ..self };
+            let kind = self.doc.name(pre).filter(|n| n.uri == XSL).map(|n| n.local);
+            let slot = match kind {
+                Some("matching-substring")
+                    if !fallback && matching.is_none() && non_matching.is_none() =>
+                {
+                    &mut matching
+                }
+                Some("non-matching-substring") if !fallback && non_matching.is_none() => {
+                    &mut non_matching
+                }
+                Some("fallback") => {
+                    fallback = true;
+                    continue;
+                }
+                _ => return Err(error("XTSE0010", "invalid xsl:analyze-string content")),
+            };
+            e.check(&[])?;
+            *slot = Some(e.body(depth + 1)?);
+        }
+        if matching.is_none() && non_matching.is_none() {
+            return Err(error("XTSE1130", "missing substring branch"));
+        }
+        Ok(Instruction::AnalyzeString(Box::new(AnalyzeString {
+            select,
+            regex,
+            flags,
+            matching: matching.unwrap_or_default(),
+            non_matching: non_matching.unwrap_or_default(),
+        })))
+    }
+}

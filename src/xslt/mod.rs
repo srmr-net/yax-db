@@ -147,6 +147,14 @@ pub struct Parameters<'a> {
 
 type Mode = Option<QName>;
 #[derive(Debug)]
+struct AnalyzeString {
+    select: Query,
+    regex: Vec<Segment>,
+    flags: Vec<Segment>,
+    matching: Vec<Instruction>,
+    non_matching: Vec<Instruction>,
+}
+#[derive(Debug)]
 struct Iteration {
     select: Query,
     params: Vec<Binding>,
@@ -171,6 +179,7 @@ enum Instruction {
     Bind(Box<Binding>),
     Sequence(Query),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
+    AnalyzeString(Box<AnalyzeString>),
     Iterate(Box<Iteration>),
     NextIteration(Vec<Binding>),
     Break(Vec<Instruction>),

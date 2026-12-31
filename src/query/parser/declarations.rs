@@ -293,6 +293,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             return Ok(());
         }
+        if self.context.xslt && name.uri == FN && name.local == "regex-group" && arity == 1 {
+            return Ok(());
+        }
         if self.context.xslt && name.uri == FN && name.local == "key" && matches!(arity, 2 | 3) {
             return Ok(());
         }

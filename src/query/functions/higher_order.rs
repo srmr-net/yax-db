@@ -64,6 +64,7 @@ pub(in crate::query) fn invoke<'a>(
                 || (matches(1) && namespaces.schemas.constructor(&q))
                 || (q.uri == FN && match q.local.as_str() {
                     "current" | "current-output-uri" | "current-group" | "current-grouping-key" => matches(0),
+                    "regex-group" => matches(1),
                     "copy-of" => matches(0) || matches(1),
                     "key" => matches(2) || matches(3),
                     "function-available" => matches(1) || matches(2),
@@ -131,6 +132,7 @@ pub(in crate::query) fn invoke<'a>(
                 return Ok(vec![]);
             }
             if signatures::available(&q, n) != Some(true)
+                && !(ctx.xslt && q.uri == FN && q.local == "regex-group" && n == 1)
                 && !(ctx.evaluation.stylesheet.is_some()
                     && q.uri == FN
                     && q.local == "key"

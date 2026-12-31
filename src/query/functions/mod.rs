@@ -4,6 +4,7 @@ use crate::query::{Atomic, ErrorCode::{FOCA0002, FOER0000, FONS0005, FORG0001, F
 use operators::{Fault, MATH, TYPE, atomize, double, numeric, single};
 pub(super) mod collections;
 mod data;
+pub(crate) use patterns::compile as compile_regex;
 pub(crate) use collections::{flatten as flatten_arrays, map_key, merge_maps};
 pub(crate) use data::Serialization;
 pub(super) use data::{output_option, serialize_bytes, serialize_put, serialize_query};
@@ -46,6 +47,7 @@ pub(crate) fn numbering_integer(value: Atomic) -> Option<BigInt> {
 pub(super) mod signatures;
 mod strings;
 pub(super) use strings::StringBuilder;
+pub(crate) use strings::string as optional_string;
 mod xml;
 pub(super) use higher_order::{CallEnv, invoke};
 type Result<T> = std::result::Result<T, Fault>;
@@ -164,6 +166,11 @@ fn call<'a>(
             Item::Node(n) => n.copied(true).map(Item::Node).map_err(|code| (code, "cannot copy node")),
             other => Ok(other),
         }).collect(),
+        "xslt:regex-group" => {
+            let index = integer(&input)?;
+            String(usize::try_from(index).ok()
+                .and_then(|i| ctx.captures.as_ref()?.get(i)).cloned().unwrap_or_default())
+        }
         "current" => return ctx.current.clone().map(|item| vec![item])
             .ok_or((crate::query::ErrorCode::XTDE1360, "absent current item")),
         "current-output-uri" => return Ok(ctx.output_uri.iter()

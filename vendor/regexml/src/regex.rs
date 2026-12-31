@@ -111,6 +111,25 @@ impl Regex {
         ))
     }
 
+    /// YAX-DB: XSLT 3.0 permits zero-length matches. Return character
+    /// offsets and numbered captures (including group zero) for each match.
+    pub fn capture_iter(&self, text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, Vec<String>)> + '_ {
+        let mut matcher = self.matcher(text);
+        let mut cursor = 0;
+        std::iter::from_fn(move || {
+            if cursor > matcher.search.len() || !matcher.matches(cursor) {
+                return None;
+            }
+            let start = matcher.get_paren_start(0)?;
+            let end = matcher.get_paren_end(0)?;
+            cursor = end + usize::from(start == end);
+            let groups = (0..matcher.paren_count())
+                .map(|n| matcher.get_paren(n).unwrap_or_default().iter().collect())
+                .collect();
+            Some((start..end, groups))
+        })
+    }
+
     // TODO: continue translating ARegexIterator
     // this also has an isMatching protocol, and a processMatchingSubstring story
     // and a computeNestingTable story too. Need to read more into how this is

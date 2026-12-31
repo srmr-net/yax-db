@@ -166,6 +166,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   detection remains pending.
   [Sorting and grouping](xslt-design.md#sorting-and-grouping) support
   multiple sort keys, composite groups and group-aware XPath expressions.
+  [String analysis](xslt-design.md#analyzing-strings) supports dynamic patterns,
+  zero-length matches and scoped captures. It buffers substrings for `last()`.
   [Stateful iteration](xslt-design.md#stateful-iteration) supports typed
   parameters, simultaneous updates, early exits and completion without focus.
   Unsorted loops pull items lazily when possible. The [streaming reader](xslt-design.md#streaming-xml-input)
@@ -189,8 +191,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   values, dynamic formatting and Unicode numbering series.
   [Map constructors](xslt-design.md#map-constructors) preserve sequence values
   and node identity and reject duplicate keys using XPath map semantics.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,008 passes
-  and 410 failures. `fn:transform()` integration and version 4.0 remain pending.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,074 passes
+  and 406 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

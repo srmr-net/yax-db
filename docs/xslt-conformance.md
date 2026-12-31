@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,008 passed (44.57%)**. Indexed and scan-only runs produced identical
+in scope, **6,074 passed (45.06%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,008 | 4,934 result assertions and expected errors during compilation (330), transformation (723) and serialization (21) |
-| FAIL | 410 | 272 unexpected compiler errors, 26 unexpected dynamic errors and 112 result mismatches |
-| UNSUPPORTED | 1,706 | Missing language features or unsupported catalog setup |
-| SKIP | 5,357 | Dependency or resource gates |
+| PASS | 6,074 | 4,989 result assertions and expected errors during compilation (334), transformation (730) and serialization (21) |
+| FAIL | 406 | 270 unexpected compiler errors, 23 unexpected dynamic errors and 113 result mismatches |
+| UNSUPPORTED | 1,643 | Missing language features or unsupported catalog setup |
+| SKIP | 5,358 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -42,7 +42,12 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The latest run retained all 5,957 previous passes and added 51.
+The latest run retained all 6,008 previous passes and added 66.
+All 53 applicable [string analysis](xslt-design.md#analyzing-strings) cases
+pass. Five cases target XSLT 2.0 only. The runner binds the initial source
+under its declared URI and resolves relative XML fixtures for `doc()`
+inside the pinned catalog. Explicit document bindings take precedence.
+
 All 44 [stateful iteration](xslt-design.md#stateful-iteration) cases in
 `iterate` pass. They cover typed parameters, implicit continuation,
 absent focus on completion, nested exits and transfers through try/catch.
@@ -61,12 +66,12 @@ For [secondary results](xslt-design.md#secondary-results), the runner resolves
 `assert-result-document` against the base output URI and checks the captured
 XDM sequence or its serialization. It writes no stylesheet output files.
 
-The `result-document` set has 122 passes and no failures. Of the remaining
-cases, 14 require `xsl:merge`, one uses a shadow attribute, two require
-`xsl:analyze-string`, four are feature-gated and 11 target XSLT 2.0 only.
+The `result-document` set has 124 passes and no failures. Of the remaining
+cases, 14 require `xsl:merge`, one uses a shadow attribute, four are
+feature-gated and 11 target XSLT 2.0 only.
 The separate `current-output-uri` set has nine passes and two failures
 involving foreign top-level data and variable-rooted patterns.
-`error-1500a` fails at `doc()` before reaching the read/write conflict.
+`error-1500a` still needs read/write conflict detection.
 `mode-1802` needs an external document for its initial selection.
 
 The `number` set has 266 passes and no failures. Simplified stylesheets
@@ -91,7 +96,8 @@ The `function` set has 69 passes, six failures, seven unsupported cases,
 `element-available()` and two use foreign top-level stylesheet elements.
 The `next-match` set has 36 passes, four unsupported cases and no failures.
 The `import-schema` set has 174 passes and seven failures. The `validation`
-set has 35 passes and three failures.
+set has 36 passes and two failures. The runner skips `validation-0201`
+because its expected output file `schvalid001.out` is unavailable.
 
 The runner validates strict and lax source documents against catalog
 schemas and evaluates result assertions with the stylesheet's schema registry.

@@ -14,6 +14,7 @@ use templates::Policy;
 type Values<'a> = HashMap<QName, Sequence<'a>>;
 #[derive(Default, Clone)]
 struct Passed<'a> {
+    captures: Option<Arc<Vec<String>>>,
     group: Option<Arc<Group<'a>>>,
     ordinary: Arc<Values<'a>>,
     tunnel: Arc<Values<'a>>,
@@ -155,6 +156,7 @@ impl<'s, 'a> Globals<'s, 'a> {
         ctx: &mut DynamicContext<'a>,
         locals: Option<&Values<'a>>,
     ) -> Result<()> {
+        ctx.xslt = true;
         ctx.inherit_resources(&self.entries.resources);
         if !self.exe.program.functions.is_empty() || !self.exe.program.keys.is_empty() {
             ctx.stylesheet = Some(Arc::new(Functions {
@@ -312,6 +314,7 @@ impl<'a> Focus<'a> {
     }
     fn context(&self, q: &Query, globals: &Globals<'_, 'a>) -> Result<DynamicContext<'a>> {
         let mut ctx = DynamicContext::default();
+        ctx.captures = self.passed.captures.clone();
         ctx.group = self.passed.group.clone();
         ctx.current = self.item.clone();
         ctx.output_uri = globals.output_uri.clone();
@@ -342,6 +345,7 @@ enum Transfer<'a> {
 }
 enum Frame<'s, 'a> {
     Dispatch(Focus<'a>, Option<bool>),
+    Substrings(&'s AnalyzeString, Box<dyn Iterator<Item = Focus<'a>> + 's>),
     Iterate(
         &'s [Instruction],
         Box<dyn Iterator<Item = Result<Focus<'a>>> + 's>,
@@ -428,8 +432,15 @@ impl Executable {
         options: Options,
         params: Parameters<'a>,
     ) -> Result<Document> {
-        let ((output, _, _), _) =
-            self.execute(source, options, params, Some(true), None, &|_| None)?;
+        let ((output, _, _), _) = self.execute(
+            source,
+            options,
+            params,
+            Some(true),
+            None,
+            &|_| None,
+            DynamicContext::default(),
+        )?;
         output.document()
     }
 
@@ -480,6 +491,29 @@ impl Executable {
         base_output_uri: Option<&str>,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Transformation<'a>> {
+        self.transform_results_with_resources(
+            source,
+            options,
+            params,
+            build_tree,
+            base_output_uri,
+            resolve,
+            DynamicContext::default(),
+        )
+    }
+
+    /// Supply host-controlled XPath resources alongside the serialization
+    /// parameter resolver. Explicit transformation bindings take precedence.
+    pub fn transform_results_with_resources<'a>(
+        &self,
+        source: Option<Node<'a>>,
+        options: Options,
+        params: Parameters<'a>,
+        build_tree: Option<bool>,
+        base_output_uri: Option<&str>,
+        resolve: impl Fn(&str) -> Option<String>,
+        resources: DynamicContext<'a>,
+    ) -> Result<Transformation<'a>> {
         let ((output, definition, secondary), messages) = self.execute(
             source,
             options,
@@ -487,6 +521,7 @@ impl Executable {
             build_tree,
             base_output_uri,
             &resolve,
+            resources,
         )?;
         Ok(Transformation {
             messages,
@@ -506,6 +541,7 @@ impl Executable {
         build_tree: Option<bool>,
         base: Option<&str>,
         resolve: &dyn Fn(&str) -> Option<String>,
+        mut resources: DynamicContext<'a>,
     ) -> Result<(destinations::Delivery<'a>, Vec<Message>)> {
         let mode = if options.unnamed_mode {
             None
@@ -539,7 +575,6 @@ impl Executable {
         };
         let mut global_focus = initial.clone();
         global_focus.item = global.map(Item::Node);
-        let mut resources = DynamicContext::default();
         for (uri, node) in params.documents {
             let node = rules
                 .prepare(&node)?
@@ -565,6 +600,7 @@ impl Executable {
         globals.output_uri = base.map(|_| destinations.base.clone());
         globals.destinations = Some(destinations.clone());
         initial.passed = Passed {
+            captures: None,
             group: None,
             ordinary: Arc::new(params.template),
             tunnel: Arc::new(params.tunnel),
@@ -663,6 +699,7 @@ impl Executable {
         let mut passed = Passed {
             ordinary: Default::default(),
             tunnel: f.passed.tunnel.clone(),
+            captures: f.passed.captures.clone(),
             group: f.passed.group.clone(),
         };
         for b in args {
@@ -715,6 +752,19 @@ impl Executable {
                 Frame::EndDocument(parent) => {
                     let doc = std::mem::replace(output, *parent).value()?;
                     output.sequence(doc)?;
+                }
+                Frame::Substrings(a, mut rows) => {
+                    if let Some(row) = rows.next() {
+                        let body = if row.passed.captures.is_some() {
+                            &a.matching
+                        } else {
+                            &a.non_matching
+                        };
+                        stack.push(Frame::Substrings(a, rows));
+                        if !body.is_empty() {
+                            stack.push(Frame::Body(body, row));
+                        }
+                    }
                 }
                 Frame::Iterate(body, mut items) => {
                     if let Some(next) = items.next() {
@@ -835,6 +885,21 @@ impl Executable {
                                 }
                             }
                             stack.push(Frame::Body(selected, f));
+                        }
+                        Instruction::AnalyzeString(a) => {
+                            let parts = iteration::analyze(a, &f, globals)?;
+                            let size = parts.len();
+                            let rows =
+                                parts
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(move |(i, (text, captures))| {
+                                        let mut row =
+                                            f.at(Item::Atomic(Atomic::String(text)), i + 1, size);
+                                        row.passed.captures = captures.map(Arc::new);
+                                        row
+                                    });
+                            stack.push(Frame::Substrings(a, Box::new(rows)));
                         }
                         Instruction::Iterate(it) => {
                             stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {

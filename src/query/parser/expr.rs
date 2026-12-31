@@ -178,6 +178,15 @@ impl<'a, 'c> Parser<'a, 'c> {
                 args.insert(0, Some(expr));
                 if let Kind::Reference(name, arity) = &mut kind {
                     *arity = args.len();
+                    if !dynamic && self.context.xslt && name.uri == crate::query::FN
+                        && name.local == "regex-group" && *arity == 1
+                    {
+                        expr = Expr {
+                            offset: op.start,
+                            kind: Kind::Call("xslt:regex-group".into(), args.into_iter().flatten().collect()),
+                        };
+                        continue;
+                    }
                     self.validate_function(
                         name,
                         *arity,

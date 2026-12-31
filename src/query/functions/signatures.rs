@@ -229,6 +229,9 @@ pub(in crate::query) fn available(name: &QName, arity: usize) -> Option<bool> {
 }
 
 pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
+    if name.uri == FN && name.local == "regex-group" {
+        return builtin("xslt:regex-group", n);
+    }
     if name.uri == FN && name.local == "key" {
         return builtin("xslt:key", n);
     }
@@ -331,6 +334,7 @@ const FOUR_ARGS: usize = 4;
 
 pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
+        "xslt:regex-group" => (n == 1, |_| (vec![int()], string())),
         "xslt:key" => (matches!(n, 2 | 3), |_| {
             (vec![string(), atom(Many), node(One)], node(Many))
         }),

@@ -132,6 +132,13 @@ impl Scope {
                     }
                     self.body(fallback, exe)?;
                 }
+                Instruction::AnalyzeString(a) => {
+                    self.query(&a.select);
+                    self.segments(&a.regex);
+                    self.segments(&a.flags);
+                    self.body(&a.matching, exe)?;
+                    self.body(&a.non_matching, exe)?;
+                }
                 Instruction::Iterate(it) => {
                     self.query(&it.select);
                     let outer = self.locals.clone();

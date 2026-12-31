@@ -195,9 +195,9 @@ pub(super) fn run(
         .attr("file")
         .map(|file| fixture(set.root, set.dir, file))
         .transpose()?;
-    let base = path.as_deref().and_then(|p| p.parent()).unwrap_or(set.dir);
+    let base_dir = path.as_deref().and_then(|p| p.parent()).unwrap_or(set.dir);
     let resolve = |uri: &str| {
-        let path = fixture(set.root, base, uri).ok()?;
+        let path = fixture(set.root, base_dir, uri).ok()?;
         yax_db::decode_xml(&fs::read(path).ok()?).ok()
     };
     let executable = match Compiler::compile_with_resolver(&code, statics, resolve) {
@@ -273,6 +273,12 @@ pub(super) fn run(
             .documents
             .insert(uri.clone(), Node::stored(doc, 0).unwrap());
     }
+    if let (Some(uri), Some(source)) = (input.and_then(|e| e.attr("uri")), node.as_ref()) {
+        params
+            .documents
+            .entry(uri.to_owned())
+            .or_insert_with(|| source.clone());
+    }
     params.text_resources.extend(texts);
     for parent in env.into_iter().chain([test]).chain(entry) {
         for param in parent.named("param") {
@@ -344,13 +350,28 @@ pub(super) fn run(
         Some(file) => results::output_uri(&location, file)?,
     };
     let initial_uri = (file != Some("#absent")).then_some(base.as_str());
-    let delivery = match executable.transform_results_with_resolver(
+    // A stylesheet may load a companion XML fixture that isn't an initial
+    // source. Resolve only relative XML paths inside the pinned catalog.
+    let mut resources = DynamicContext::default();
+    let root = set.root.to_owned();
+    let dir = base_dir.to_owned();
+    resources.set_document_resolver(move |uri| {
+        use yax_db::query::ErrorCode::FODC0002;
+        if uri.contains(':') || Path::new(uri).is_absolute() || !uri.ends_with(".xml") {
+            return Err(FODC0002);
+        }
+        let path = fixture(&root, &dir, uri).map_err(|_| FODC0002)?;
+        let bytes = fs::read(path).map_err(|_| FODC0002)?;
+        Document::from_xml(&yax_db::decode_xml(&bytes).map_err(|_| FODC0002)?).map_err(|_| FODC0002)
+    });
+    let delivery = match executable.transform_results_with_resources(
         node,
         options,
         params,
         tree,
         initial_uri,
         resolve,
+        resources,
     ) {
         Ok(items) => items,
         Err(e) if serialize && e.code == "SENR0001" => return check_error(e, detail, "serialize"),

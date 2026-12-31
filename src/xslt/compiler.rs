@@ -190,7 +190,8 @@ impl<'a> Element<'a> {
             }
             NodeKind::Value(ValueKind::Text) => {
                 (self.option("space") == Some("preserve")
-                    && !(self.name().uri == XSL && self.name().local == "attribute-set"))
+                    && !(self.name().uri == XSL
+                        && matches!(self.name().local, "attribute-set" | "analyze-string")))
                     || !self
                         .doc
                         .value(i)
@@ -598,6 +599,10 @@ impl<'a> Element<'a> {
                         let test = e.require("test")?;
                         let body = e.body(depth + 1)?;
                         Instruction::Choose(vec![(xpath(&sc, test)?, body)], vec![])
+                    }
+                    "analyze-string" => e.analyze_string(depth, &sc)?,
+                    "matching-substring" | "non-matching-substring" => {
+                        return Err(error("XTSE0010", "misplaced substring branch"));
                     }
                     "iterate" => e.iterate(depth, &sc)?,
                     "next-iteration" | "break" => e.loop_transfer(depth)?,

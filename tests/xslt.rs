@@ -2494,3 +2494,88 @@ fn iterate_checks_tail_position_scope_and_absent_focus() {
         assert_eq!(serialized(&format!(r#"<x:template match="/" xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</x:template>"#)).unwrap_err().code,code,"{body}");
     }
 }
+
+#[test]
+fn analyze_string_scopes_captures_and_counts_both_kinds_of_substring() {
+    check(
+        r#"
+    <x:template name="capture"><g value="{regex-group(1)}"/></x:template>
+    <x:template match="/">
+      <x:variable name="pattern" select="'([a-z]+)([0-9]+)?'"/>
+      <out>
+        <x:analyze-string select="r" regex="{$pattern}" flags="{r/@flags}">
+          <x:matching-substring>
+            <hit n="{position()}" of="{last()}" whole="{regex-group(0)}" digits="{regex-group(2)}">
+              <x:analyze-string select="'x'" regex="(x)">
+                <x:matching-substring><x:call-template name="capture"/></x:matching-substring>
+              </x:analyze-string>
+              <x:call-template name="capture"/>
+            </hit>
+          </x:matching-substring>
+          <x:non-matching-substring><gap n="{position()}" value="{.}" empty="{regex-group(0)}"/></x:non-matching-substring>
+          <x:fallback><unused/></x:fallback>
+        </x:analyze-string>
+        <x:call-template name="capture"/>
+      </out>
+    </x:template>"#,
+        r#"<r flags="i">Ab12🐝Z</r>"#,
+        r#"<out><hit n="1" of="3" whole="Ab12" digits="12"><g value="x"/><g value="Ab"/></hit><gap n="2" value="🐝" empty=""/><hit n="3" of="3" whole="Z" digits=""><g value="x"/><g value="Z"/></hit><g value=""/></out>"#,
+    );
+}
+
+#[test]
+fn analyze_string_empty_matches_advance_by_unicode_character() {
+    check(
+        r#"<x:template match="/"><out>
+      <x:analyze-string select="'🦀é'" regex="">
+        <x:matching-substring><m pos="{position()}"/></x:matching-substring>
+        <x:non-matching-substring><x:value-of select="."/></x:non-matching-substring>
+      </x:analyze-string>
+      <x:analyze-string select="'(a)'" regex="(a)" flags="q">
+        <x:matching-substring><literal text="{.}" missing="{regex-group(1)}"/></x:matching-substring>
+      </x:analyze-string>
+    </out></x:template>"#,
+        "<r/>",
+        r#"<out><m pos="1"/>🦀<m pos="3"/>é<m pos="5"/><literal text="(a)" missing=""/></out>"#,
+    );
+}
+
+#[test]
+fn analyze_string_reports_structure_and_dynamic_regex_errors() {
+    for (regex, flags, body, code) in [
+        ("a", "", "", "XTSE1130"),
+        (
+            "a",
+            "",
+            "<x:non-matching-substring/><x:matching-substring/>",
+            "XTSE0010",
+        ),
+        (
+            "a",
+            "",
+            "<x:matching-substring/><x:matching-substring/>",
+            "XTSE0010",
+        ),
+        ("[", "", "<x:matching-substring/>", "XTDE1140"),
+        ("a", "z", "<x:matching-substring/>", "XTDE1145"),
+    ] {
+        assert_eq!(serialized(&format!(r#"<x:template match="/"><x:analyze-string select="'a'" regex="{regex}" flags="{flags}">{body}</x:analyze-string></x:template>"#)).unwrap_err().code,code);
+    }
+}
+
+#[test]
+fn analyze_string_dynamic_calls_have_no_current_captures() {
+    check(
+        r#"<x:template match="/"><out>
+      <x:analyze-string select="'abc'" regex="(abc)">
+        <x:matching-substring>
+          <x:variable name="ref" select="regex-group#1"/>
+          <x:variable name="lookup" select="function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'regex-group'), 1)"/>
+          <g direct="{1 => regex-group()}" ref="{$ref(1)}" lookup="{$lookup(1)}" negative="{regex-group(-1)}"/>
+        </x:matching-substring>
+      </x:analyze-string>
+    </out></x:template>"#,
+        "<r/>",
+        r#"<out><g direct="abc" ref="" lookup="" negative=""/></out>"#,
+    );
+}

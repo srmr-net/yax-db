@@ -206,6 +206,31 @@ Unsorted loops pull from the native XPath iterator when the body cannot
 observe the total size. The executor buffers selections for sorting and
 when focus size may be needed, including indirect template calls.
 
+### Analyzing strings
+
+Use `xsl:analyze-string` to process matching and intervening substrings
+in input order. The `regex` and `flags` attributes are attribute value
+templates. Double literal braces in a quantifier.
+
+```xml
+<xsl:analyze-string select="." regex="([A-Z]{{2}})-([0-9]+)" flags="i">
+  <xsl:matching-substring>
+    <code region="{regex-group(1)}" number="{regex-group(2)}"/>
+  </xsl:matching-substring>
+  <xsl:non-matching-substring><xsl:value-of select="."/></xsl:non-matching-substring>
+</xsl:analyze-string>
+```
+
+Each branch sees its substring as `.`. Both kinds count toward `position()`
+and `last()`, even if one branch is omitted. The processor buffers the
+substrings to establish this focus. Empty matches advance the search by
+one Unicode character without discarding intervening text.
+
+`regex-group(0)` returns the whole match. Positive indices identify
+capturing groups. Missing groups and non-matching branches return an
+empty string. Nested analyses restore the outer captures on exit.
+Dynamic calls through `regex-group#1` have no current captures.
+
 ### Stateful iteration
 
 Use `xsl:iterate` to carry parameters between items. Declare the parameters
@@ -577,6 +602,9 @@ are discarded. Source locations and `rollback-output="no"` remain pending.
 Bind document nodes in `Parameters::documents` and bytes in
 `Parameters::text_resources` for XPath `doc()` and `unparsed-text()`.
 The host provides the URI keys. These bindings grant no filesystem access.
+Use `transform_results_with_resources` to supply a `DynamicContext` with
+a host-controlled document resolver. Explicit document bindings take
+precedence over the resolver.
 
 ### Secondary results
 

@@ -18,7 +18,7 @@ const PATTERN_CACHE_CAPACITY: usize = 8;
 
 // Reuse repeated patterns in predicates and quantified expressions. Keep
 // the cache small and thread-local because regexml uses non-Send state.
-fn compile(source: &str, flags: &str) -> Result<Rc<Regex>> {
+pub(crate) fn compile(source: &str, flags: &str) -> Result<Rc<Regex>> {
     thread_local! {
         static CACHE: RefCell<Vec<Pattern>> = const { RefCell::new(Vec::new()) };
     }
