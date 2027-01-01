@@ -94,6 +94,7 @@ pub struct Executable {
 }
 #[derive(Debug)]
 struct Function {
+    public: bool,
     cache: bool,
     fresh: bool,
     params: Vec<Binding>,
@@ -124,6 +125,8 @@ struct Program {
 
 #[derive(Default, Debug, Clone)]
 pub struct Options {
+    /// Disable dynamic XPath execution and use xsl:fallback when supplied.
+    pub disable_evaluation: bool,
     /// Evaluate xsl:assert instructions. Disabled by default.
     pub enable_assertions: bool,
     /// Disable XPath index lookups for this run.
@@ -190,6 +193,7 @@ enum Instruction {
     MapEntry(Box<MapEntry>),
     ResultDocument(Box<Redirect>),
     Diagnostic(Box<Diagnostic>),
+    Evaluate(Box<DynamicXPath>),
     Try(Box<Attempt>),
     SourceDocument(Vec<Segment>, Query, Vec<Instruction>),
     Bind(Box<Binding>),
@@ -240,6 +244,29 @@ struct Diagnostic {
     namespaces: Vec<(String, String)>,
     select: Option<Query>,
     body: Vec<Instruction>,
+}
+#[derive(Debug)]
+struct DynamicXPath {
+    xpath: Query,
+    context: Option<Query>,
+    namespaces: Option<Query>,
+    params: Option<Query>,
+    module_uri: String,
+    arguments: Vec<Binding>,
+    base: Option<Vec<Segment>>,
+    schema: Vec<Segment>,
+    result: Option<BindingType>,
+    fallback: Option<Vec<Instruction>>,
+    scope: Vec<(String, String)>,
+    collation: Collation,
+    cache: std::sync::Mutex<Option<(XPathKey, Query)>>,
+}
+#[derive(Debug, PartialEq)]
+struct XPathKey {
+    source: String,
+    namespaces: Vec<(String, String)>,
+    base: Option<String>,
+    schema: bool,
 }
 #[derive(Debug)]
 struct Attempt {
@@ -454,6 +481,7 @@ pub(crate) fn element_available(name: &QName) -> bool {
                 | "copy-of"
                 | "document"
                 | "element"
+                | "evaluate"
                 | "fallback"
                 | "for-each"
                 | "for-each-group"

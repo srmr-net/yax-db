@@ -16,7 +16,7 @@ pub(crate) use dynamic_context::Group;
 pub(crate) use decimal_format::zero as decimal_zero;
 pub(crate) use functions::{compile_regex, integer_picture, numbering_integer, optional_string, resolve_uri};
 pub(crate) use functions::{atomic_equal, compare_keys, group_bucket, stable_order};
-use decimal_format::DecimalFormats;
+pub(crate) use decimal_format::DecimalFormats;
 use lazy::Stored;
 pub use num_bigint::BigInt;
 mod function_item;
@@ -83,7 +83,7 @@ pub struct Query {
     copy_namespaces: CopyNamespaces,
     base_uri: Option<Arc<str>>,
     collation: Collation,
-    formats: Arc<DecimalFormats>,
+    pub(crate) formats: Arc<DecimalFormats>,
     source: Arc<str>,
     expr: Arc<Expr>,
     externals: Arc<parser::Externals>,

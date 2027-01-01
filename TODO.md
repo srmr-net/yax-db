@@ -181,6 +181,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Collect [secondary result documents](docs/xslt-design.md#secondary-results) with per-output serialization, URI resolution and duplicate destination checks.
 - [x] Implement [`xsl:message` and `xsl:assert`](docs/xslt-design.md#messages-and-assertions), per-run diagnostics and native catalog assertions.
 - [x] Implement [map constructors](docs/xslt-design.md#map-constructors) with `xsl:map` and `xsl:map-entry`.
+- [x] Implement [dynamic XPath evaluation](docs/xslt-design.md#dynamic-xpath-evaluation) with isolated parameters, public functions and a per-run fallback policy.
 - [x] Implement [`xsl:try` and `xsl:catch`](docs/xslt-design.md#error-handling) with source locations, error values, global error propagation and both rollback settings.
 - [ ] Track external document reads and reject conflicting result destinations with `XTDE1500`.
 - [x] Implement [stateful iteration](docs/xslt-design.md#stateful-iteration) with `xsl:iterate`, `xsl:next-iteration`, `xsl:break` and `xsl:on-completion`.

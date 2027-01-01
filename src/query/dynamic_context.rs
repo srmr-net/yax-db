@@ -23,6 +23,7 @@ pub struct DynamicContext<'a> {
     pub(crate) current: Option<Item<'a>>,
     pub(crate) xslt_errors: std::sync::Weak<ErrorValues<'a>>,
     pub(crate) xslt: bool,
+    pub(crate) disable_evaluation: bool,
     pub(crate) captures: Option<Arc<Vec<String>>>,
     pub(crate) group: Option<Arc<Group<'a>>>,
     pub(super) updates: Option<Arc<std::sync::Mutex<update::Sink<'a>>>>,

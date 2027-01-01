@@ -211,6 +211,22 @@ impl Scope {
                     self.segments(href);
                     self.body(body, exe)?;
                 }
+                Instruction::Evaluate(d) => {
+                    self.query(&d.xpath);
+                    for q in [&d.context, &d.namespaces, &d.params].into_iter().flatten() {
+                        self.query(q);
+                    }
+                    self.segments(&d.schema);
+                    if let Some(parts) = &d.base {
+                        self.segments(parts);
+                    }
+                    for b in &d.arguments {
+                        self.binding(b, exe)?;
+                    }
+                    if let Some(body) = &d.fallback {
+                        self.body(body, exe)?;
+                    }
+                }
                 Instruction::Try(attempt) => {
                     self.body(&attempt.body, exe)?;
                     let outer = self.locals.clone();

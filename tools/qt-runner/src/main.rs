@@ -89,6 +89,7 @@ impl Options {
         if opt.native {
             opt.features.insert("XPath_3.1".into());
             opt.features.insert("schema_aware".into());
+            opt.features.insert("dynamic_evaluation".into());
             opt.features.insert("serialization".into());
         }
         if let Some(program) = &mut opt.processor {

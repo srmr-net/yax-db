@@ -59,7 +59,7 @@ pub struct StaticContext {
     pub(super) copy_namespaces: CopyNamespaces,
     pub(super) base_uri: Option<Arc<str>>,
     pub(crate) collation: Collation,
-    pub(super) formats: Arc<DecimalFormats>,
+    pub(crate) formats: Arc<DecimalFormats>,
     pub(super) namespaces: HashMap<String, String>,
 }
 impl Default for StaticContext {

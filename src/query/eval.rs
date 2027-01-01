@@ -29,7 +29,7 @@ impl Query {
         base.evaluation = Arc::new(Evaluation {
             stylesheet: context.stylesheet.clone(),
             xquery: self.language == Language::XQuery,
-            error_values: if context.xslt {
+            error_values: if context.xslt_errors.strong_count() != 0 {
                 context.xslt_errors.clone()
             } else {
                 Arc::downgrade(values)

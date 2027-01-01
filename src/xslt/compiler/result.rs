@@ -6,6 +6,7 @@ use std::{collections::HashSet, sync::Arc};
 pub(super) struct Declarations {
     pub(super) statics: std::cell::RefCell<DynamicContext<'static>>,
     pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
+    pub(super) decimals: Arc<crate::query::DecimalFormats>,
     pub(super) functions: Arc<HashSet<(QName, usize)>>,
     aliases: HashMap<String, (String, String)>,
     sets: HashSet<QName>,
@@ -48,12 +49,48 @@ impl<'a> Element<'a> {
             ..Default::default()
         };
         let mut sources = vec![];
+        // Each decimal symbol has independent import precedence. Validate the
+        // combined format only after all declarations have contributed.
+        let mut decimals: HashMap<Option<QName>, HashMap<&str, (usize, &str, bool)>> =
+            HashMap::new();
         let mut highest = HashMap::new();
         for (rank, level) in graph.levels.iter().enumerate() {
             let mut aliases = HashMap::new();
             for &(file, pre) in &level.entries {
                 let e = graph.files[file].element(pre, empty);
                 match e.name().local {
+                    "decimal-format" => {
+                        e.empty()?;
+                        let name = e
+                            .attr("name")
+                            .map(|s| {
+                                e.qname(s).map_err(|err| {
+                                    if s.contains(':') {
+                                        err
+                                    } else {
+                                        error("XTSE0020", s)
+                                    }
+                                })
+                            })
+                            .transpose()?;
+                        let symbols = decimals.entry(name).or_default();
+                        for (n, v) in e.attrs() {
+                            if !n.uri.is_empty()
+                                || matches!(n.local, "name" | "version" | "use-when")
+                            {
+                                continue;
+                            }
+                            if !matches!(n.local, "infinity" | "NaN") && v.chars().count() != 1 {
+                                return Err(error("XTSE0020", n.local));
+                            }
+                            let entry = symbols.entry(n.local).or_insert((rank, v, false));
+                            if entry.0 == rank {
+                                entry.2 |= entry.1 != v;
+                            } else {
+                                *entry = (rank, v, false);
+                            }
+                        }
+                    }
                     "output" => {
                         if let Some(name) = e.attr("name") {
                             env.formats.insert(e.qname(name)?);
@@ -132,6 +169,28 @@ impl<'a> Element<'a> {
                 }
             }
         }
+        let mut sc = StaticContext::default();
+        for (name, symbols) in decimals {
+            let mut props = vec![];
+            for (symbol, (_, value, conflict)) in symbols {
+                if conflict {
+                    return Err(error("XTSE1290", symbol));
+                }
+                props.push((symbol, value));
+            }
+            sc.install_decimal_format(name, &props).map_err(|code| {
+                use crate::query::ErrorCode::*;
+                error(
+                    match code {
+                        XQST0097 => "XTSE1295",
+                        XQST0098 => "XTSE1300",
+                        _ => "XTSE0090",
+                    },
+                    "invalid decimal format",
+                )
+            })?;
+        }
+        env.decimals = sc.formats;
         if !sources.is_empty() {
             let sources = sources
                 .into_iter()

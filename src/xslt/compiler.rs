@@ -2,6 +2,7 @@ use super::*;
 use patterns::Pattern;
 use templates::Policy;
 mod diagnostics;
+mod evaluate;
 mod modules;
 pub(super) use modules::resource;
 mod result;
@@ -90,6 +91,7 @@ impl<'a> Element<'a> {
         let mut sc = StaticContext::default();
         sc.xslt = true;
         sc.xslt_location = self.locations.get(&self.pre).cloned();
+        sc.formats = self.declarations.decimals.clone();
         sc.stylesheet_functions = self.declarations.functions.clone();
         if let Some(base) = self.option("base") {
             // Relative references require an absolute ancestor or module URI.
@@ -193,7 +195,10 @@ impl<'a> Element<'a> {
             NodeKind::Value(ValueKind::Text) => {
                 (self.option("space") == Some("preserve")
                     && !(self.name().uri == XSL
-                        && matches!(self.name().local, "attribute-set" | "analyze-string")))
+                        && matches!(
+                            self.name().local,
+                            "attribute-set" | "analyze-string" | "evaluate"
+                        )))
                     || !self
                         .doc
                         .value(i)
@@ -383,6 +388,9 @@ impl<'a> Element<'a> {
             .attr("new-each-time")
             .is_some_and(|s| matches!(s.trim(), "no" | "false" | "0"));
         Ok(Function {
+            public: self
+                .attr("visibility")
+                .is_some_and(|v| matches!(v.trim(), "public" | "final")),
             cache: stable || self.flag("cache")?,
             fresh,
             params,
@@ -472,7 +480,7 @@ impl<'a> Element<'a> {
         }
     }
     fn choose(self, depth: usize) -> Result<Instruction> {
-        self.check(&[])?;
+        self.check(&["use-when"])?;
         let mut branches = Vec::new();
         let mut fallback = None;
         for pre in self.content() {
@@ -592,7 +600,22 @@ impl<'a> Element<'a> {
                         Instruction::Bind(Box::new(b))
                     }
                     "function" => return Err(error("XTSE0010", "nested xsl:function")),
-                    "choose" => e.choose(depth)?,
+                    "evaluate" | "choose" => {
+                        if let Some(expr) = e.attr("use-when") {
+                            let q = xpath(&sc, expr)?;
+                            let v = evaluate(&q, &e.declarations.statics.borrow())?;
+                            if !crate::query::effective_boolean(&v)
+                                .ok_or_else(|| error("FORG0006", expr))?
+                            {
+                                continue;
+                            }
+                        }
+                        if n.local == "evaluate" {
+                            e.dynamic_xpath(depth, &sc)?
+                        } else {
+                            e.choose(depth)?
+                        }
+                    }
                     "when" | "otherwise" => {
                         return Err(error("XTSE0010", "branch outside xsl:choose"));
                     }
@@ -794,7 +817,7 @@ impl Compiler {
             for &(file, pre) in &level.entries {
                 let e = graph.files[file].element(pre, &env);
                 match e.name().local {
-                    "import-schema" | "namespace-alias" => (),
+                    "import-schema" | "namespace-alias" | "decimal-format" => (),
                     "strip-space" | "preserve-space" => {
                         let elements = e.require("elements")?;
                         e.check(&["elements"])?;

@@ -273,6 +273,16 @@ pub(super) fn run(
             .documents
             .insert(uri.clone(), Node::stored(doc, 0).unwrap());
     }
+    // File-backed sources retain their document URI through whitespace stripping.
+    if let Some(e) = input
+        && e.attr("uri").is_none()
+        && let Some(file) = e.attr("file")
+        && let Some(doc) = &doc
+    {
+        let path = fixture(set.root, set.dir, file)?;
+        let uri = format!("file://{}", path.display()).replace(' ', "%20");
+        params.documents.entry(uri).or_insert_with(|| Node::stored(doc, 0).unwrap());
+    }
     if let (Some(uri), Some(source)) = (input.and_then(|e| e.attr("uri")), node.as_ref()) {
         params
             .documents

@@ -144,9 +144,14 @@ fn native_only_expected_processor_errors_pass() {
     )
     .unwrap();
     assert_eq!(
-        transform("<xsl:decimal-format/>", "", "", expected)
-            .unwrap_err()
-            .0,
+        transform(
+            "<xsl:accumulator name='count' initial-value='0'><xsl:accumulator-rule match='*' select='$value + 1'/></xsl:accumulator>",
+            "",
+            "",
+            expected,
+        )
+        .unwrap_err()
+        .0,
         "UNSUPPORTED"
     );
     assert_eq!(

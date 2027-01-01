@@ -285,11 +285,7 @@ impl<'a, 'c> Parser<'a, 'c> {
         start: usize,
         direct: bool,
     ) -> Result<(), Error> {
-        if self.context.xslt
-            && self
-                .context
-                .stylesheet_functions
-                .contains(&(name.clone(), arity))
+        if self.context.stylesheet_functions.contains(&(name.clone(), arity))
         {
             return Ok(());
         }

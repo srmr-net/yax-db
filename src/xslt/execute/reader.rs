@@ -139,6 +139,7 @@ impl Executable {
             HashMap::new(),
             options.scan,
             options.enable_assertions,
+            options.disable_evaluation,
             Default::default(),
         )?;
         let mut out = Output::new(false);

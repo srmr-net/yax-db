@@ -112,9 +112,9 @@ impl DecimalFormat {
 }
 
 #[derive(Debug, Default, Clone)]
-pub(super) struct DecimalFormats {
-    pub default: DecimalFormat,
-    pub named: HashMap<QName, DecimalFormat>,
+pub(crate) struct DecimalFormats {
+    pub(super) default: DecimalFormat,
+    pub(super) named: HashMap<QName, DecimalFormat>,
 }
 
 impl StaticContext {
@@ -132,7 +132,7 @@ impl StaticContext {
         self.install_decimal_format(name, properties)
     }
 
-    pub(super) fn install_decimal_format(
+    pub(crate) fn install_decimal_format(
         &mut self,
         name: Option<QName>,
         properties: &[(&str, &str)],

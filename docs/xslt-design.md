@@ -206,7 +206,37 @@ Unsorted loops pull from the native XPath iterator when the body cannot
 observe the total size. The executor buffers selections for sorting and
 when focus size may be needed, including indirect template calls.
 
-### Analyzing strings
+### Dynamic XPath evaluation
+
+[`xsl:evaluate`](https://www.w3.org/TR/xslt-30/#element-evaluate) evaluates
+`xpath` in the calling stylesheet to obtain XPath source. The target expression
+gets a separate focus and variable bindings. For example, the outer expression
+reads a parameter from the stylesheet and the inner expression counts books.
+
+```xml
+<xsl:evaluate xpath="'count(book[@category = $category])'" context-item="."
+              as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xsl:with-param name="category" select="$requested-category"/>
+</xsl:evaluate>
+```
+
+Without `context-item`, the target has no focus. Map entries in `with-params`
+use QName keys and override matching child parameters. Only public and final
+stylesheet functions are visible. The target inherits decimal formats and the
+default collation. Use `namespace-context` to take namespace bindings from a
+node, `base-uri` to resolve relative references and `schema-aware="yes"` to
+make imported schema types available. The `as` type uses function conversion.
+
+Each instruction caches at most one compiled expression, keyed by source,
+namespace bindings, base URI and schema awareness. The cache excludes runtime
+values. Source longer than 64 KiB bypasses the cache.
+
+Treat XPath source as executable code. Pass untrusted values as parameters.
+Set `Options::disable_evaluation` to run `xsl:fallback` instead, or raise
+`XTDE3175` if none is supplied. With evaluation enabled, catch malformed
+XPath as `XTDE3160` and runtime errors by their original codes.
+
+## Analyzing strings
 
 Use `xsl:analyze-string` to process matching and intervening substrings
 in input order. The `regex` and `flags` attributes are attribute value
@@ -726,7 +756,7 @@ cross-run stylesheet cache.
 3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add packages, accumulators,
-   `xsl:merge`, broader schema coverage and dynamic evaluation.
+   `xsl:merge` and broader schema coverage.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.
 

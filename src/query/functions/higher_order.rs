@@ -59,11 +59,32 @@ pub(in crate::query) fn invoke<'a>(
                 e
             });
         }
+        "xslt:system-property" => {
+            let raw = strings::string(&args[0]).map_err(error)?;
+            let q = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
+                .map_err(|_| error((crate::query::ErrorCode::XTDE1390, "invalid property name")))?;
+            let value = if q.uri == "http://www.w3.org/1999/XSL/Transform" {
+                match q.local.as_str() {
+                    "version" => "3.0",
+                    "vendor" | "product-name" => "yax-db",
+                    "product-version" => env!("CARGO_PKG_VERSION"),
+                    "xpath-version" => "3.1",
+                    "xsd-version" => "1.0",
+                    "is-schema-aware" | "supports-serialization" | "supports-higher-order-functions" => "yes",
+                    "supports-dynamic-evaluation" if !ctx.disable_evaluation => "yes",
+                    "supports-dynamic-evaluation" | "supports-streaming" | "supports-backwards-compatibility" => "no",
+                    _ => "",
+                }
+            } else { "" };
+            return Ok(vec![Item::Atomic(Atomic::String(value.into()))]);
+        }
         "xslt:element-available" => {
             let raw = strings::string(&args[0]).map_err(error)?;
             let q = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
                 .map_err(|_| error((crate::query::ErrorCode::XTDE1440, "invalid element name")))?;
-            return Ok(vec![Item::Atomic(Atomic::Boolean(crate::xslt::element_available(&q)))]);
+            let available = crate::xslt::element_available(&q)
+                && !(ctx.disable_evaluation && q.local == "evaluate");
+            return Ok(vec![Item::Atomic(Atomic::Boolean(available))]);
         }
         "xslt:function-available" => {
             let raw = strings::string(&args[0]).map_err(error)?;
@@ -78,7 +99,7 @@ pub(in crate::query) fn invoke<'a>(
                 || (matches(1) && namespaces.schemas.constructor(&q))
                 || (q.uri == FN && match q.local.as_str() {
                     "current" | "current-output-uri" | "current-group" | "current-grouping-key" => matches(0),
-                    "regex-group" | "element-available" => matches(1),
+                    "regex-group" | "element-available" | "system-property" => matches(1),
                     "copy-of" => matches(0) || matches(1),
                     "key" => matches(2) || matches(3),
                     "function-available" => matches(1) || matches(2),
@@ -147,7 +168,7 @@ pub(in crate::query) fn invoke<'a>(
             }
             if signatures::available(&q, n) != Some(true)
                 && !(ctx.xslt && q.uri == FN && q.local == "regex-group" && n == 1)
-                && !(ctx.evaluation.stylesheet.is_some()
+                && !(ctx.xslt && ctx.evaluation.stylesheet.is_some()
                     && q.uri == FN
                     && q.local == "key"
                     && matches!(n, 2 | 3))

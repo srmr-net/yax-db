@@ -13,18 +13,18 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,089 passed (45.17%)**. Indexed and scan-only runs produced identical
+in scope, **6,238 passed (46.27%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,089 | 4,998 result assertions and expected errors during compilation (334), transformation (736) and serialization (21) |
-| FAIL | 396 | 265 unexpected compiler errors, 23 unexpected dynamic errors and 108 result mismatches |
-| UNSUPPORTED | 1,638 | Missing language features or unsupported catalog setup |
-| SKIP | 5,358 | Dependency or resource gates |
+| PASS | 6,238 | 5,094 result assertions and expected errors during compilation (349), transformation (774) and serialization (21) |
+| FAIL | 372 | 245 unexpected compiler errors, 23 unexpected dynamic errors and 104 result mismatches |
+| UNSUPPORTED | 1,568 | Missing language features or unsupported catalog setup |
+| SKIP | 5,303 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
-The native profile declares `XPath_3.1`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
+The native profile declares `XPath_3.1`, `dynamic_evaluation`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
 named environments and entry points, and passes trees, raw sequences
 or serialized strings to assertions according to catalog output settings. Named templates can run without a context item. Initial
 selections currently require a singleton node. Unsupported features and
@@ -42,12 +42,19 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The latest run retained all 6,074 previous passes and added 15.
-Ten prior failures and five unsupported cases now pass.
+The latest run retained all 6,089 previous passes and added 149.
+These include 56 formerly skipped cases, 70 formerly unsupported cases and
+23 prior failures. One prior failure now reaches an unsupported extension
+instruction. The disabled-evaluation case is excluded by the native profile.
 
-All 36 runnable [error handling](xslt-design.md#error-handling) cases in
-`try` pass. Five cases target XSLT 2.0 only. Case `try-027` requires
-dynamic evaluation. The runner passes the principal stylesheet filename
+All 55 runnable [dynamic evaluation](xslt-design.md#dynamic-xpath-evaluation)
+cases pass. The runner skips `evaluate-046` for streaming and `evaluate-048`
+for higher-order functions. File-backed principal sources retain their URI
+when whitespace rules rebuild the source tree.
+
+All 37 runnable [error handling](xslt-design.md#error-handling) cases in
+`try` pass, including `try-027`. Five cases target XSLT 2.0 only.
+The runner passes the principal stylesheet filename
 to the compiler for location assertions.
 
 All 53 applicable [string analysis](xslt-design.md#analyzing-strings) cases

@@ -2,6 +2,7 @@ use super::*;
 mod construction;
 mod destinations;
 mod diagnostics;
+mod evaluate;
 mod iteration;
 mod keys;
 mod number;
@@ -37,6 +38,7 @@ struct Entries<'a> {
     resources: DynamicContext<'a>,
     messages: std::sync::Mutex<Vec<Message>>,
     assertions: bool,
+    disable_evaluation: bool,
     keys: keys::Cache<'a>,
     variables: HashMap<QName, Global<'a>>,
     memo: std::sync::Mutex<HashMap<QName, Vec<Memo<'a>>>>,
@@ -71,6 +73,7 @@ impl<'s, 'a> Globals<'s, 'a> {
         mut supplied: Values<'a>,
         scan: bool,
         assertions: bool,
+        disable_evaluation: bool,
         resources: DynamicContext<'a>,
     ) -> Result<Self> {
         let params = Arc::new(supplied.clone());
@@ -107,6 +110,7 @@ impl<'s, 'a> Globals<'s, 'a> {
                 resources,
                 messages: Default::default(),
                 assertions,
+                disable_evaluation,
                 keys: Default::default(),
                 variables: entries,
                 memo: Default::default(),
@@ -163,18 +167,7 @@ impl<'s, 'a> Globals<'s, 'a> {
         ctx: &mut DynamicContext<'a>,
         locals: Option<&Values<'a>>,
     ) -> Result<()> {
-        ctx.xslt = true;
-        ctx.xslt_errors = Arc::downgrade(&self.entries.errors);
-        ctx.inherit_resources(&self.entries.resources);
-        if !self.exe.program.functions.is_empty() || !self.exe.program.keys.is_empty() {
-            ctx.stylesheet = Some(Arc::new(Functions {
-                program: self.exe.program.clone(),
-                initial: self.initial.clone(),
-                entries: Arc::downgrade(&self.entries),
-                supplied: self.supplied.clone(),
-                scan: self.scan,
-            }));
-        }
+        self.environment(ctx, false);
         for name in q.external_names() {
             let value = match locals.and_then(|m| m.get(name)) {
                 Some(v) => v,
@@ -184,10 +177,29 @@ impl<'s, 'a> Globals<'s, 'a> {
         }
         Ok(())
     }
+    fn environment(&self, ctx: &mut DynamicContext<'a>, public_only: bool) {
+        ctx.xslt = !public_only;
+        ctx.disable_evaluation = self.entries.disable_evaluation;
+        ctx.xslt_errors = Arc::downgrade(&self.entries.errors);
+        ctx.inherit_resources(&self.entries.resources);
+        if !self.exe.program.functions.is_empty() || !self.exe.program.keys.is_empty() {
+            ctx.stylesheet = Some(Arc::new(Functions {
+                public_only,
+                disable_evaluation: self.entries.disable_evaluation,
+                program: self.exe.program.clone(),
+                initial: self.initial.clone(),
+                entries: Arc::downgrade(&self.entries),
+                supplied: self.supplied.clone(),
+                scan: self.scan,
+            }));
+        }
+    }
 }
 // Function items may outlive a transformation. Keep the compiled program and
 // input, but never create a strong cycle through a global function value.
 pub(crate) struct Functions<'a> {
+    public_only: bool,
+    disable_evaluation: bool,
     program: Arc<Program>,
     entries: std::sync::Weak<Entries<'a>>,
     supplied: Arc<Values<'a>>,
@@ -214,6 +226,7 @@ impl<'a> Functions<'a> {
                 (*self.supplied).clone(),
                 self.scan,
                 false,
+                self.disable_evaluation,
                 Default::default(),
             )?
         })
@@ -221,11 +234,18 @@ impl<'a> Functions<'a> {
     pub(crate) fn available(&self, name: &QName, arity: Option<i64>) -> bool {
         match arity {
             Some(n) => usize::try_from(n).is_ok_and(|n| self.contains(name, n)),
-            None => self.program.functions.keys().any(|(q, _)| q == name),
+            None => self
+                .program
+                .functions
+                .iter()
+                .any(|((q, _), f)| q == name && (!self.public_only || f.public)),
         }
     }
     pub(crate) fn contains(&self, name: &QName, arity: usize) -> bool {
-        self.program.functions.contains_key(&(name.clone(), arity))
+        self.program
+            .functions
+            .get(&(name.clone(), arity))
+            .is_some_and(|f| !self.public_only || f.public)
     }
     pub(crate) fn types(
         &self,
@@ -233,6 +253,9 @@ impl<'a> Functions<'a> {
         arity: usize,
     ) -> Option<(Vec<Option<&BindingType>>, Option<&BindingType>)> {
         let f = self.program.functions.get(&(name.clone(), arity))?;
+        if self.public_only && !f.public {
+            return None;
+        }
         Some((
             f.params.iter().map(|p| p.ty.as_ref()).collect(),
             f.result.as_ref(),
@@ -584,10 +607,11 @@ impl Executable {
         let mut global_focus = initial.clone();
         global_focus.item = global.map(Item::Node);
         for (uri, node) in params.documents {
-            let node = rules
-                .prepare(&node)?
-                .select(node)
-                .ok_or_else(|| error("XPTY0004", "missing resource root"))?;
+            let node = match &view {
+                Some(v) if v.contains(&node) => v.select(node),
+                _ => rules.prepare(&node)?.select(node),
+            }
+            .ok_or_else(|| error("XPTY0004", "missing resource root"))?;
             resources
                 .bind_document_node(uri, node)
                 .map_err(|_| error("XPTY0004", "expected document node"))?;
@@ -601,6 +625,7 @@ impl Executable {
             params.global,
             options.scan,
             options.enable_assertions,
+            options.disable_evaluation,
             resources,
         )?;
         globals.parameters = resolve;
@@ -1007,6 +1032,23 @@ impl Executable {
                                 .pop()
                                 .ok_or_else(|| error("FODC0002", "missing document"))?;
                             stack.push(Frame::Body(body, f.at(doc, 1, 1)));
+                        }
+                        Instruction::Evaluate(d) => {
+                            if globals.entries.disable_evaluation {
+                                let body = d.fallback.as_ref().ok_or_else(|| {
+                                    error("XTDE3175", "dynamic evaluation disabled")
+                                })?;
+                                stack.push(Frame::Body(body, f));
+                            } else {
+                                output.sequence(self.dynamic_xpath(d, &f, globals).map_err(
+                                    |mut e| {
+                                        if e.failure.location.is_none() {
+                                            e.failure.location = d.xpath.xslt_location.clone();
+                                        }
+                                        e
+                                    },
+                                )?)?;
+                            }
                         }
                         Instruction::Try(attempt) => {
                             match self.attempt(attempt, f, globals, output, params)? {

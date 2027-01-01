@@ -2671,3 +2671,94 @@ fn try_catch_validates_syntax_even_in_unselected_handlers() {
         );
     }
 }
+
+#[test]
+fn evaluate_reuses_static_context_without_capturing_parameters_or_focus() {
+    check(
+        r#"<x:template match="/"><out>
+        <x:for-each select="r/n">
+          <v><x:evaluate xpath="'concat($v, ., position(), last())'" context-item="." as="xs:string" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+            <x:with-param name="v" select="position()"/>
+          </x:evaluate></v>
+        </x:for-each>
+      </out></x:template>"#,
+        "<r><n>A</n><n>B</n></r>",
+        "<out><v>1A11</v><v>2B11</v></out>",
+    );
+}
+
+#[test]
+fn evaluate_uses_supplied_namespaces_and_map_parameters() {
+    check(
+        r#"<x:template match="/"><out><x:for-each select="r/n">
+        <x:evaluate xpath="'concat($v, count(p:a))'" context-item="." namespace-context="."
+          with-params="map{QName('', 'v'):'m'}">
+          <x:with-param name="v" select="'child'"/>
+        </x:evaluate>
+    </x:for-each></out></x:template>"#,
+        r#"<r xmlns:q="urn:q"><n xmlns:p="urn:q"><q:a/></n><n xmlns:p="urn:r"><q:a/></n></r>"#,
+        "<out>m1 m0</out>",
+    );
+}
+
+#[test]
+fn evaluate_isolates_variables_and_reports_catchable_errors() {
+    for (expr, code) in [
+        ("$secret", "XPST0008"),
+        (".", "XPDY0002"),
+        ("1 +", "XTDE3160"),
+        ("1 div 0", "FOAR0001"),
+    ] {
+        let body = format!(
+            r#"<x:variable name="secret" select="42"/><x:template match="/"><x:evaluate xpath="'{expr}'"/></x:template>"#
+        );
+        assert_eq!(serialized(&body).unwrap_err().code, code);
+    }
+    check(
+        r#"<x:template match="/"><x:try><x:evaluate xpath="'1 +'"/><x:catch errors="err:XTDE3160" xmlns:err="http://www.w3.org/2005/xqt-errors">caught</x:catch></x:try></x:template>"#,
+        "<r/>",
+        "caught",
+    );
+}
+
+#[test]
+fn evaluate_disabled_uses_fallback_without_running_xpath() {
+    let exe=Compiler::compile(&sheet(r#"<x:template match="/"><out enabled="{element-available('x:evaluate')}"><x:evaluate xpath="error()"><x:fallback>disabled</x:fallback></x:evaluate></out></x:template>"#)).unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options {
+                disable_evaluation: true,
+                ..Default::default()
+            }
+        ),
+        r#"<out enabled="false">disabled</out>"#
+    );
+}
+
+#[test]
+fn evaluate_converts_results_and_inherits_decimal_formats() {
+    check(
+        r#"<x:decimal-format name="p:f" decimal-separator=","/>
+      <x:decimal-format name="p:f" grouping-separator="."/>
+      <x:template match="/"><out>
+        <x:evaluate xpath="'r/@v'" context-item="." as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <x:evaluate xpath="&quot;format-number(1.5, '0,00', 'p:f')&quot;"/>
+      </out></x:template>"#,
+        r#"<r v="003"/>"#,
+        "<out>3 1,50</out>",
+    );
+}
+
+#[test]
+fn evaluate_only_exposes_public_stylesheet_functions() {
+    check(
+        r#"<x:function name="p:hidden" visibility="private"><x:sequence select="5"/></x:function>
+        <x:function name="p:visible" visibility="public"><x:sequence select="p:hidden() + 1"/></x:function>
+        <x:template match="/"><out><x:evaluate xpath="'p:visible()'"/>
+        <x:try><x:evaluate xpath="'p:hidden()'"/><x:catch errors="err:XTDE3160" xmlns:err="http://www.w3.org/2005/xqt-errors">private</x:catch></x:try></out></x:template>"#,
+        "<r/>",
+        "<out>6private</out>",
+    );
+}
