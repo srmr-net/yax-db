@@ -150,7 +150,10 @@ impl Executable {
                         return Err(violation("sorting streamed nodes"));
                     }
                     let inner = self.check(b, sel.posture != Posture::Grounded)?;
-                    if sel.posture == Posture::Crawling && inner.sweep == Sweep::Consuming {
+                    if sel.posture == Posture::Crawling
+                        && inner.sweep == Sweep::Consuming
+                        && !q.disjoint_union()
+                    {
                         return Err(violation("consuming overlapping descendants"));
                     }
                     if sel.sweep == Sweep::Consuming {
@@ -190,7 +193,11 @@ impl Executable {
                         return Err(violation("sorting streamed nodes"));
                     }
                     if let Some(q) = q {
-                        self.expr(q)?.absorb()
+                        let selection = self.expr(q)?;
+                        if selection.posture == Posture::Crawling {
+                            return Err(violation("applying templates to overlapping descendants"));
+                        }
+                        selection.absorb()
                     } else {
                         Usage::CONSUMING
                     }

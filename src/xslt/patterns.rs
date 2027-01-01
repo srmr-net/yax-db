@@ -246,6 +246,9 @@ impl Pattern {
                 && !matches!(s.test, Test::Key(_) | Test::Alternatives(_))
         })
     }
+    pub fn single_element(&self) -> bool {
+        self.steps.len() == 1 && self.record_local() && matches!(self.key(), Some((false, _)))
+    }
     pub fn document_only(&self) -> bool {
         self.steps.is_empty()
     }

@@ -19,10 +19,11 @@ enum Action<'s> {
     Body(&'s [Instruction]),
     Dispatch(Mode),
     Iterate(&'s Iteration),
-    Adjacent(&'s Query, &'s Collation, bool, &'s [Instruction]),
+    Group(&'s Grouping, &'s [Instruction]),
 }
 
 struct Plan<'s> {
+    root: Option<(&'s QName, usize)>,
     wrappers: Vec<&'s Instruction>,
     select: Option<crate::query::Batch>,
     action: Action<'s>,
@@ -30,10 +31,54 @@ struct Plan<'s> {
     accumulators: &'s AccumulatorNames,
 }
 
+fn constant_parts(parts: &[Segment]) -> bool {
+    parts.iter().all(|p| match p {
+        Segment::Text(_) => true,
+        Segment::Expression(q) => q.source_independent(),
+    })
+}
+
+// Wrapper names and attributes are replayed on each writer batch. They
+// must be independent of the source focus and safe to evaluate again.
+fn wrapper_body(ins: &Instruction) -> Option<&[Instruction]> {
+    let (options, body) = match ins {
+        Instruction::Literal(_, attrs, body, options)
+            if attrs.iter().all(|(_, v)| constant_parts(v)) =>
+        {
+            (options, body)
+        }
+        Instruction::Build(c)
+            if matches!(c.kind, Constructor::Element)
+                && constant_parts(&c.name)
+                && c.namespace.as_ref().is_none_or(|v| constant_parts(v)) =>
+        {
+            (&c.options, &c.body)
+        }
+        _ => return None,
+    };
+    (options.sets.is_empty()
+        && matches!(options.validation, Validation::Strip | Validation::Preserve))
+    .then_some(body)
+}
+
 fn literal_body(body: &[Instruction]) -> bool {
     let fixed = |segments: &[Segment]| segments.iter().all(|s| matches!(s, Segment::Text(_)));
     body.iter().all(|ins| match ins {
         Instruction::Text(parts) => fixed(parts),
+        Instruction::Build(c) => {
+            matches!(
+                c.kind,
+                Constructor::Attribute
+                    | Constructor::Element
+                    | Constructor::Namespace
+                    | Constructor::Value
+            ) && fixed(&c.name)
+                && c.options.sets.is_empty()
+                && c.namespace.as_ref().is_none_or(|v| fixed(v))
+                && c.separator.as_ref().is_none_or(|v| fixed(v))
+                && c.select.as_ref().is_none_or(Query::constant_initializer)
+                && literal_body(&c.body)
+        }
         Instruction::Literal(_, attrs, body, opts) => {
             opts.sets.is_empty() && attrs.iter().all(|(_, v)| fixed(v)) && literal_body(body)
         }
@@ -104,7 +149,14 @@ impl Executable {
 
     fn plan(&self, options: &Options, source_uri: Option<&str>, merging: bool) -> Option<Plan<'_>> {
         // Keys span the document and set bodies can access ancestors.
-        if !self.program.sets.is_empty() || !self.program.keys.is_empty() {
+        if self
+            .program
+            .sets
+            .values()
+            .flatten()
+            .any(|set| !local(&self.program.bodies[set.body]))
+            || !self.program.keys.is_empty()
+        {
             return None;
         }
         if !self.program.globals.iter().all(|b| match &b.init {
@@ -156,6 +208,7 @@ impl Executable {
         let mut names = &rules.accumulators;
         let mut wrappers = vec![];
         let mut requested = source_uri;
+        let mut root = None;
         loop {
             if let (Some(uri), [Instruction::SourceDocument(href, _, acc, true, inner)]) =
                 (requested, body)
@@ -168,23 +221,29 @@ impl Executable {
                 body = inner;
                 continue;
             }
-            let [ins @ Instruction::Literal(_, attrs, inner, settings)] = body else {
+            if root.is_none()
+                && !merging
+                && names.is_empty()
+                && let [Instruction::Apply(Some(q), target, args, sorts)] = body
+                && args.is_empty()
+                && sorts.is_empty()
+                && let Some(name) = q.root_element_name()
+                && let Some(rules) = self.program.modes.get(target.as_ref().unwrap_or(&mode))
+                && let Some(id) = rules.root_element_rule(name)
+            {
+                root = Some((q, name, wrappers.len()));
+                body = &self.program.bodies[id];
+                continue;
+            }
+            let [ins] = body else { break };
+            let Some(inner) = wrapper_body(ins) else {
                 break;
             };
-            if !matches!(
-                settings.validation,
-                Validation::Preserve | Validation::Strip
-            ) {
-                return None;
-            }
-            if attrs
-                .iter()
-                .any(|(_, v)| v.iter().any(|p| matches!(p, Segment::Expression(_))))
-            {
-                return None;
-            }
             wrappers.push(ins);
             body = inner;
+        }
+        if root.is_some() && !matches!(body, [Instruction::Group(..) | Instruction::ForEach(..)]) {
+            return None;
         }
         if requested.is_some() {
             return None;
@@ -223,6 +282,7 @@ impl Executable {
                 return None;
             }
             return Some(Plan {
+                root: None,
                 wrappers,
                 select: None,
                 mode,
@@ -275,6 +335,7 @@ impl Executable {
                 return None;
             }
             return Some(Plan {
+                root: None,
                 wrappers,
                 select: None,
                 mode,
@@ -328,36 +389,47 @@ impl Executable {
                 (&it.select, Action::Iterate(it))
             }
             [Instruction::Group(select, group, sorts, body)] if sorts.is_empty() && local(body) => {
-                let Grouping::Key {
-                    query,
-                    adjacent: true,
-                    composite,
-                    collation: None,
-                    default,
-                } = group.as_ref()
-                else {
-                    return None;
+                let safe = match group.as_ref() {
+                    Grouping::Key {
+                        query, collation, ..
+                    } => {
+                        query.record_local() && collation.as_ref().is_none_or(|v| constant_parts(v))
+                    }
+                    Grouping::Pattern {
+                        patterns,
+                        predicates,
+                        ..
+                    } => {
+                        patterns.iter().all(|p| p.record_local())
+                            && predicates.iter().all(Query::record_local)
+                    }
                 };
-                if !query.record_local() {
+                if !safe {
                     return None;
                 }
-                (select, Action::Adjacent(query, default, *composite, body))
+                (select, Action::Group(group, body))
             }
             _ => return None,
         };
-        if !names.is_empty() && matches!(action, Action::Adjacent(..) | Action::Iterate(..)) {
+        if !names.is_empty() && matches!(action, Action::Group(..) | Action::Iterate(..)) {
             return None;
         }
+        let batch = match root {
+            Some((q, _, _)) => select.under_root(q)?.batch()?,
+            None => select.batch()?,
+        };
         Some(Plan {
+            root: root.map(|(_, name, n)| (name, n)),
             accumulators: names,
             wrappers,
             action,
-            select: Some(select.batch()?),
+            select: Some(batch),
             mode,
         })
     }
 
-    /// Whether transform_reader can process independent records or adjacent groups incrementally.
+    /// Whether transform_reader can read the source incrementally. Non-adjacent
+    /// group-by retains all groups, so this does not imply bounded memory.
     pub fn streams_input(&self, options: &Options) -> bool {
         self.record_plan(options).is_some()
     }
@@ -366,7 +438,9 @@ impl Executable {
     pub fn stream_source_uri(&self, options: &Options) -> Option<&str> {
         let id = self.program.named.get(options.initial_template.as_ref()?)?;
         let mut body = self.program.bodies[*id].as_slice();
-        while let [Instruction::Literal(_, _, inner, _)] = body {
+        while let [ins] = body
+            && let Some(inner) = wrapper_body(ins)
+        {
             body = inner;
         }
         let [Instruction::SourceDocument(href, _, _, true, _)] = body else {
@@ -444,7 +518,8 @@ impl Executable {
     }
 
     /// Transform encoded XML from a buffered reader. Eligible selections
-    /// retain one record or adjacent group plus lookahead. Other stylesheets use a complete source tree.
+    /// retain one record or boundary group plus lookahead, except that group-by
+    /// buffers all groups. Other stylesheets use a complete source tree.
     /// The principal result document is always retained.
     pub fn transform_reader(&self, input: impl BufRead, options: Options) -> Result<Document> {
         let invalid = |e: crate::ImportError| error("FODC0006", e.to_string());
@@ -501,9 +576,21 @@ impl Executable {
             options.disable_evaluation,
             Default::default(),
         )?;
-        let start = || -> Result<Output<'static>> {
+        let start = |limit: usize| -> Result<Output<'static>> {
             let mut out = Output::new(false);
-            for wrapper in &plan.wrappers {
+            for wrapper in &plan.wrappers[..limit] {
+                if let Instruction::Build(c) = wrapper {
+                    out.stripping |= c.options.validation == Validation::Strip;
+                    let tag = c.tag(&initial, &globals)?;
+                    out.start(
+                        tag.name(),
+                        &ElementOptions {
+                            inherit: c.options.inherit,
+                            ..Default::default()
+                        },
+                    )?;
+                    continue;
+                }
                 let Instruction::Literal(tag, attrs, _, options) = wrapper else {
                     unreachable!()
                 };
@@ -515,7 +602,7 @@ impl Executable {
             }
             Ok(out)
         };
-        let mut out = start()?;
+        let mut out = start(plan.wrappers.len())?;
         let mut closing = Vec::new();
         let depth = plan.wrappers.len();
         let mut drain = |out: &mut Output<'static>| -> Result<()> {
@@ -526,7 +613,7 @@ impl Executable {
                 return Ok(());
             }
             let atomic = out.atomic_run();
-            let mut batch = std::mem::replace(out, start()?);
+            let mut batch = std::mem::replace(out, start(depth)?);
             for _ in 0..depth {
                 batch.end()?;
             }
@@ -609,6 +696,38 @@ impl Executable {
                     prefix,
                     suffix,
                 } = plan.select.unwrap();
+                let split = if plan.accumulators.is_empty() {
+                    select.record_depth()
+                } else {
+                    2
+                };
+                let mut records =
+                    Document::record_batches(input, split, plan.root.is_some()).map_err(invalid)?;
+                if let Some((name, outer)) = plan.root {
+                    let header = records
+                        .next()
+                        .ok_or_else(|| error("FODC0006", "missing root"))?
+                        .map_err(invalid)?;
+                    if !header
+                        .name(1)
+                        .is_some_and(|n| n.local == name.local && n.uri == name.uri)
+                    {
+                        // No selected root. Validate the complete stream, then
+                        // emit only the wrappers belonging to the caller.
+                        for doc in records {
+                            doc.map_err(invalid)?;
+                        }
+                        let mut empty = start(outer)?;
+                        for _ in 0..outer {
+                            empty.end()?;
+                        }
+                        let result = empty.document()?;
+                        if let Some(w) = writer {
+                            result.write_xml(w).map_err(io_error)?;
+                        }
+                        return Ok(result);
+                    }
+                }
                 let mut state = initial.clone();
                 if let Action::Iterate(it) = &plan.action {
                     for b in &it.params {
@@ -621,13 +740,18 @@ impl Executable {
                 let mut position = 0;
                 let mut previous_text = false;
                 let mut first = true;
-                let mut pending: Option<Group<'_>> = None;
+                let mut grouping = match &plan.action {
+                    Action::Group(group, _) => {
+                        Some(iteration::Grouper::new(group, &initial, &globals)?)
+                    }
+                    _ => None,
+                };
                 let mut group_number = 0;
                 let mut emit_group = |group: Group<'static>, out: &mut Output<'static>| {
                     group_number += 1;
                     let mut row = initial.at(group.members[0].clone(), group_number, group_number);
                     row.passed.group = Some(Arc::new(group));
-                    let Action::Adjacent(_, _, _, body) = &plan.action else {
+                    let Action::Group(_, body) = &plan.action else {
                         unreachable!()
                     };
                     self.render_into(Frame::Body(body, row), &globals, out)
@@ -643,27 +767,17 @@ impl Executable {
                         position += 1;
                         let mut row = state.at(item, position, position);
                         match &plan.action {
-                            Action::Adjacent(query, col, composite, _) => {
-                                let key = iteration::atomize(row.evaluate(query, &globals)?)?;
-                                if !*composite && key.len() != 1 {
-                                    return Err(error(
-                                        "XTTE1100",
-                                        "group-adjacent requires one key",
-                                    ));
-                                }
-                                if let Some(group) = &pending
-                                    && !iteration::same(group.key.as_ref().unwrap(), &key, col)?
-                                {
-                                    emit_group(pending.take().unwrap(), &mut out)?;
+                            Action::Group(..) => {
+                                if let Some(group) = grouping.as_mut().unwrap().push(
+                                    row.item.unwrap(),
+                                    position,
+                                    position,
+                                    &initial,
+                                    &globals,
+                                )? {
+                                    emit_group(group, &mut out)?;
                                     drain(&mut out)?;
                                 }
-                                pending
-                                    .get_or_insert_with(|| Group {
-                                        key: Some(key),
-                                        members: vec![],
-                                    })
-                                    .members
-                                    .push(row.item.unwrap());
                                 continue;
                             }
                             Action::Merge(_) | Action::Reduce(_) => unreachable!(),
@@ -721,12 +835,7 @@ impl Executable {
                 } else {
                     false
                 };
-                let split = if plan.accumulators.is_empty() {
-                    select.record_depth()
-                } else {
-                    2
-                };
-                for doc in Document::records_from(input, split).map_err(invalid)? {
+                for doc in records {
                     let doc = doc.map_err(invalid)?;
                     if done {
                         continue;
@@ -741,8 +850,11 @@ impl Executable {
                 if !done && let Some(q) = suffix {
                     consume(initial.evaluate(&q, &globals)?, false)?;
                 }
-                if let Some(group) = pending {
-                    emit_group(group, &mut out)?;
+                if let Some(grouping) = grouping {
+                    for group in grouping.finish() {
+                        emit_group(group, &mut out)?;
+                        drain(&mut out)?;
+                    }
                 }
                 if !stopped && let Action::Iterate(it) = &plan.action {
                     self.render_into(Frame::Body(&it.completion, state), &globals, &mut out)?;

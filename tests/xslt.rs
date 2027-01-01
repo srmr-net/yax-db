@@ -3800,3 +3800,119 @@ fn stream_sequence_members_outside_the_record_loop_run_once() {
         compare_stream(&style, "<r/>");
     }
 }
+
+#[test]
+fn stream_group_boundaries_and_non_adjacent_keys() {
+    let xml = "<r><a k='A'/><b k='B'/><b k='B'/><a k='A'/><c k='A'/></r>";
+    for grouping in [
+        r#"group-starting-with="b""#,
+        r#"group-ending-with="b""#,
+        r#"group-by="(@k, @k, name())""#,
+        r#"group-by="(@k, name())" composite="yes""#,
+        r#"group-adjacent="@k" collation="http://www.w3.org/2005/xpath-functions/collation/codepoint""#,
+    ] {
+        let style = format!(
+            r#"<x:template match="/"><out>
+            <x:for-each-group select="r/*" {grouping}>
+                <group n="{{position()}}" size="{{count(current-group())}}">
+                    <x:copy-of select="current-group()"/>
+                </group>
+            </x:for-each-group>
+        </out></x:template>"#
+        );
+        compare_stream(&style, xml);
+        compare_stream(&style, "<r/>");
+    }
+}
+
+#[test]
+fn stream_group_in_selected_root_template() {
+    let style = r#"<x:mode name="m" streamable="yes"/>
+        <x:template match="/"><top><x:apply-templates select="r" mode="m"/></top></x:template>
+        <x:template match="r" mode="m"><groups>
+            <x:for-each-group select="a" group-adjacent="@k">
+                <g k="{current-grouping-key()}"><x:value-of select="current-group()/@v"/></g>
+            </x:for-each-group>
+        </groups></x:template>"#;
+    for xml in [
+        "<r/>",
+        "<s><a/></s>",
+        "<r><a k='x' v='1'/><a k='x' v='2'/><a k='y' v='3'/></r>",
+    ] {
+        compare_stream(style, xml);
+    }
+}
+
+#[test]
+fn stream_dynamic_wrapper_and_record_attribute_sets() {
+    let style = r#"<x:param name="tag" select="'results'"/>
+        <x:attribute-set name="fields"><x:attribute name="n" select="@id"/></x:attribute-set>
+        <x:template match="/"><x:element name="{$tag}" namespace="urn:out">
+            <x:for-each select="r/a">
+                <x:element name="{@tag}" use-attribute-sets="fields">
+                    <x:attribute name="{@attr}" select="."/>
+                </x:element>
+            </x:for-each>
+        </x:element></x:template>"#;
+    compare_stream(
+        style,
+        "<r><a id='1' tag='b' attr='t'>one</a><a id='2' tag='c' attr='s'>two</a></r>",
+    );
+    compare_stream(style, "<r/>");
+}
+
+#[test]
+fn stream_set_operations_overlapping_paths_and_descendants() {
+    for query in [
+        "count((//a | //b) except //x/a)",
+        "count(//a intersect //x//a)",
+        "exists(//a except //a)",
+        "empty(//b intersect //a)",
+        "count(//a | //a//a)",
+        "count((r/x/a union r/x/b)/v)",
+        "count((r/x/* except r/x/a)/v)",
+    ] {
+        let style =
+            format!(r#"<x:template match="/"><o><x:value-of select="{query}"/></o></x:template>"#);
+        compare_stream(
+            &style,
+            "<r><x><a><v/><a/></a><b><v/></b></x><a/><x><a><v/></a></x></r>",
+        );
+        compare_stream(&style, "<r/>");
+    }
+}
+
+#[test]
+fn stream_set_with_constructed_globals() {
+    for expr in [
+        "r/a | $extra",
+        "$extra union r/a",
+        "$extra except r/a",
+        "r/a except $extra",
+        "$extra intersect r/a",
+        "count(//a union $extra)",
+    ] {
+        let style = format!(
+            r#"<x:variable name="extra" as="element()*"><a>X</a><a>Y</a></x:variable>
+            <x:template match="/"><o><x:value-of select="{expr}" separator="|"/></o></x:template>"#
+        );
+        compare_stream(&style, "<r><a>1</a><a>2</a></r>");
+        compare_stream(&style, "<r/>");
+    }
+}
+
+#[test]
+fn streaming_group_and_union_static_errors() {
+    for instruction in [
+        r#"<x:for-each-group select="r/a" group-adjacent="@k"><o><x:sequence select="count(current-group()),current-group()"/></o></x:for-each-group>"#,
+        r#"<x:apply-templates select="(r/a | r/b)/c"/>"#,
+    ] {
+        let style = sheet(&format!(
+            r#"<x:mode streamable="yes"/><x:template match="/"><o>{instruction}</o></x:template>"#
+        ));
+        assert_eq!(
+            Compiler::compile_streaming(&style).unwrap_err().code,
+            "XTSE3430"
+        );
+    }
+}

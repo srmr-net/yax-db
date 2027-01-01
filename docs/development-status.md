@@ -177,7 +177,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Stateful iteration](xslt-design.md#stateful-iteration) supports typed
   parameters, simultaneous updates, early exits and completion without focus.
   Unsorted loops pull items lazily when possible. The [streaming reader](xslt-design.md#streaming-xml-input)
-  supports filtered child records, template dispatch, adjacent groups,
+  supports filtered child records, root template dispatch, all four grouping forms,
   iteration and explicit source readers. `transform_reader_into` writes
   incremental XML. Check `streams_input` before reading to avoid tree fallback.
   Use `compile_streaming` for [XPath posture and sweep checks](xslt-design.md#xpath-classification),
@@ -185,7 +185,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   aggregate forks and nested record-local dispatch have reader plans.
   [Incremental XPath plans](xslt-design.md#incremental-xpath-plans) cover
   general comparisons with literals, scalar calls around aggregates,
-  fixed sequence windows and record-local set operations.
+  fixed sequence windows, dynamic element wrappers and nested set operations.
+  Adjacent and pattern groups release completed groups. Non-adjacent
+  `group-by` keeps group members until the end of input.
   The opt-in streaming catalog tracks remaining gaps separately.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)
   support shallow and deep copies, dynamic names and namespace fixup.

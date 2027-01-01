@@ -91,6 +91,15 @@ impl Rules {
             .chain(&self.general)
             .all(|r| r.pattern.document_only() || r.pattern.record_local() && check(r.body))
     }
+    pub fn root_element_rule(&self, name: &QName) -> Option<usize> {
+        if !self.general.is_empty() || !self.accumulators.is_empty() {
+            return None;
+        }
+        let [rule] = self.exact.get(&(false, name.clone()))?.as_slice() else {
+            return None;
+        };
+        rule.pattern.single_element().then_some(rule.body)
+    }
     pub fn sole_document_rule(&self) -> Option<usize> {
         match self.general.as_slice() {
             [rule] if rule.pattern.document_only() => Some(rule.body),

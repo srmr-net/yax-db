@@ -17,6 +17,36 @@ impl Query {
         Some(steps)
     }
 
+    pub(crate) fn disjoint_union(&self) -> bool {
+        disjoint_union(&self.expr)
+    }
+
+    pub(crate) fn root_element_name(&self) -> Option<&super::QName> {
+        let [step] = self.stream_path()? else {
+            return None;
+        };
+        let Test::Name(name) = &step.test else {
+            return None;
+        };
+        (step.axis == Axis::Child && !step.deep && step.predicates.is_empty()).then_some(name)
+    }
+
+    // Fuse an exact root template's relative selection with its caller.
+    pub(crate) fn under_root(&self, root: &Query) -> Option<Query> {
+        let Kind::Path(Start::Focus, steps) = &self.expr.kind else {
+            return None;
+        };
+        let mut joined = root.stream_path()?.to_vec();
+        joined.extend_from_slice(steps);
+        Some(Query {
+            expr: std::sync::Arc::new(Expr {
+                kind: Kind::Path(Start::Focus, joined),
+                offset: self.expr.offset,
+            }),
+            ..self.clone()
+        })
+    }
+
     pub(crate) fn selects_records(&self) -> bool {
         self.stream_path().and_then(path_depth).is_some()
     }
@@ -53,6 +83,25 @@ impl Query {
         matches!(self.expr.kind, Kind::Literal(_))
             || matches!(&self.expr.kind, Kind::Call(n,args) if args.is_empty() && matches!(n.as_str(),"true"|"false"))
             || matches!(&self.expr.kind,Kind::Sequence(v) if v.is_empty())
+    }
+
+    pub(crate) fn source_independent(&self) -> bool {
+        fn fixed(e: &Expr) -> bool {
+            match &e.kind {
+                Kind::Literal(_) | Kind::Variable(_) => true,
+                Kind::Sequence(items) => items.iter().all(fixed),
+                Kind::Call(n, args)
+                    if matches!(
+                        n.as_str(),
+                        "concat" | "upper-case" | "lower-case" | "true" | "false"
+                    ) =>
+                {
+                    args.iter().all(fixed)
+                }
+                _ => false,
+            }
+        }
+        fixed(&self.expr)
     }
 
     pub(crate) fn record_local(&self) -> bool {
@@ -120,7 +169,19 @@ fn batch_depth(e: &Expr) -> Option<usize> {
             if let Start::Input(input) = start
                 && !matches!(input.kind, Kind::Context)
             {
-                return None;
+                if steps.iter().any(|s| {
+                    !matches!(
+                        s.axis,
+                        Axis::Child
+                            | Axis::SelfNode
+                            | Axis::Attribute
+                            | Axis::Descendant
+                            | Axis::DescendantOrSelf
+                    ) || !s.predicates.iter().all(local)
+                }) {
+                    return None;
+                }
+                return batch_depth(input);
             }
             path_depth(steps)
         }
@@ -131,7 +192,11 @@ fn batch_depth(e: &Expr) -> Option<usize> {
             batch_depth(input)
         }
         Kind::Binary(op, a, b) if matches!(op.as_str(), "union" | "|" | "intersect" | "except") => {
-            Some(batch_depth(a)?.min(batch_depth(b)?))
+            match (&a.kind, &b.kind) {
+                (Kind::Sequence(v), _) if v.is_empty() => batch_depth(b),
+                (_, Kind::Sequence(v)) if v.is_empty() => batch_depth(a),
+                _ => Some(batch_depth(a)?.min(batch_depth(b)?)),
+            }
         }
         Kind::Filter(input, tests) if tests.iter().all(record_filter) => batch_depth(input),
         Kind::Call(n, args)
@@ -203,16 +268,22 @@ fn local(expr: &Expr) -> bool {
             else_branch,
         } => local(condition) && local(then_branch) && local(else_branch),
         Kind::Filter(base, tests) => local(base) && tests.iter().all(local),
-        Kind::Path(Start::Focus, steps) => steps.iter().all(|s| {
-            matches!(
-                s.axis,
-                Axis::Child
-                    | Axis::SelfNode
-                    | Axis::Attribute
-                    | Axis::Descendant
-                    | Axis::DescendantOrSelf
-            ) && s.predicates.iter().all(local)
-        }),
+        Kind::ComputedStep { input, step, .. } => local(input) && local(step),
+        Kind::Path(start, steps)
+            if matches!(start, Start::Focus)
+                || matches!(start,Start::Input(base) if local(base)) =>
+        {
+            steps.iter().all(|s| {
+                matches!(
+                    s.axis,
+                    Axis::Child
+                        | Axis::SelfNode
+                        | Axis::Attribute
+                        | Axis::Descendant
+                        | Axis::DescendantOrSelf
+                ) && s.predicates.iter().all(local)
+            })
+        }
         Kind::Call(name, args) => {
             matches!(
                 name.as_str(),
@@ -280,6 +351,43 @@ impl Window {
     }
 }
 
+// Source nodes and constructed stylesheet globals are disjoint trees.
+// Apply the set operator separately to each domain. Keeping the operator
+// on both sides preserves type checks, document order and deduplication,
+// including when the input contains no matching records.
+fn split_set(e: &Expr) -> Option<(Expr, Expr)> {
+    let Kind::Binary(op, a, b) = &e.kind else {
+        return None;
+    };
+    if !matches!(op.as_str(), "union" | "|" | "except" | "intersect") {
+        return None;
+    }
+    let (input, fixed, left) = match (&a.kind, &b.kind) {
+        (Kind::Path(Start::Root | Start::Focus, _), Kind::Variable(_)) => (a, b, true),
+        (Kind::Variable(_), Kind::Path(Start::Root | Start::Focus, _)) => (b, a, false),
+        _ => return None,
+    };
+    let empty = Box::new(Expr {
+        offset: e.offset,
+        kind: Kind::Sequence(vec![]),
+    });
+    let part = |a, b| Expr {
+        offset: e.offset,
+        kind: Kind::Binary(op.clone(), a, b),
+    };
+    Some(if left {
+        (
+            part(input.clone(), empty.clone()),
+            part(empty, fixed.clone()),
+        )
+    } else {
+        (
+            part(empty.clone(), input.clone()),
+            part(fixed.clone(), empty),
+        )
+    })
+}
+
 // Evaluate fixed sequence members once even when the XML has no matching
 // records. Variables here are source-independent stylesheet globals.
 pub(crate) struct Batch {
@@ -290,6 +398,10 @@ pub(crate) struct Batch {
 }
 impl Query {
     pub(crate) fn batch(&self) -> Option<Batch> {
+        self.plan_batch(false)
+    }
+
+    fn plan_batch(&self, allow_events: bool) -> Option<Batch> {
         let mut prefix = None;
         let mut suffix = None;
         let mut base = self.clone();
@@ -321,10 +433,22 @@ impl Query {
             suffix = fragment(&items[pivot + 1..]);
             base.expr = std::sync::Arc::new(items[pivot].clone());
         }
+        if prefix.is_none()
+            && suffix.is_none()
+            && let Some((input, fixed)) = split_set(&base.expr)
+        {
+            base.expr = std::sync::Arc::new(input);
+            suffix = Some(Query {
+                expr: std::sync::Arc::new(fixed),
+                ..self.clone()
+            });
+        }
         let (query, window) = match base.window() {
             Some((query, w)) => (query, Some(w)),
             None => {
-                base.batch_depth()?;
+                if !allow_events || event_set(&base.expr, None).is_none() {
+                    base.batch_depth()?;
+                }
                 (base, None)
             }
         };
@@ -474,7 +598,7 @@ impl Query {
             window,
             prefix,
             suffix,
-        } = select.batch().unwrap_or(Batch {
+        } = select.plan_batch(true).unwrap_or(Batch {
             query: select,
             window: None,
             prefix: None,
@@ -492,6 +616,66 @@ impl Query {
         (fold.events() || fold.depth.is_some()).then_some(fold)
     }
 }
+// Set membership is evaluated once for each start event. This preserves
+// document order and deduplicates nodes that match multiple branches.
+fn event_set(expr: &Expr, path: Option<&[super::QName]>) -> Option<bool> {
+    let steps = match &expr.kind {
+        Kind::Sequence(v) if v.is_empty() => return Some(false),
+        Kind::Sequence(v) if v.len() == 1 => return event_set(&v[0], path),
+        Kind::Binary(op, l, r) => {
+            let a = event_set(l, path)?;
+            let b = event_set(r, path)?;
+            return Some(match op.as_str() {
+                "|" | "union" => a || b,
+                "intersect" => a && b,
+                "except" => a && !b,
+                _ => return None,
+            });
+        }
+        Kind::Path(start, steps) if !matches!(start,Start::Input(e) if !matches!(e.kind,Kind::Context)) => {
+            steps
+        }
+        _ => return None,
+    };
+    if steps.is_empty()
+        || !steps.iter().all(|s| {
+            s.predicates.is_empty()
+                && matches!(s.axis, Axis::Child | Axis::Descendant)
+                && matches!(
+                    s.test,
+                    Test::Name(_) | Test::Wildcard { .. } | Test::Element(_, None, _)
+                )
+        })
+    {
+        return None;
+    }
+    let Some(path) = path else { return Some(false) };
+    // A frontier of reachable depths avoids double-counting a node
+    // matched via several descendant paths.
+    let mut matches = vec![false; path.len() + 1];
+    matches[0] = true;
+    for step in steps {
+        let deep = step.deep || step.axis == Axis::Descendant;
+        let mut prev = matches[0];
+        matches[0] = false;
+        for (i, q) in path.iter().enumerate() {
+            let prior = matches[i + 1];
+            matches[i + 1] = prev
+                && match &step.test {
+                    Test::Name(n) | Test::Element(Some(n), _, _) => q == n,
+                    Test::Wildcard { uri, local } => {
+                        uri.as_ref().is_none_or(|u| *u == q.uri)
+                            && local.as_ref().is_none_or(|n| *n == q.local)
+                    }
+                    Test::Element(None, _, _) => true,
+                    _ => false,
+                };
+            prev = prior || deep && prev;
+        }
+    }
+    Some(matches[path.len()])
+}
+
 impl Reduction<'_> {
     pub(crate) fn depth(&self) -> Option<usize> {
         self.depth
@@ -520,47 +704,13 @@ impl Reduction<'_> {
     pub(crate) fn events(&self) -> bool {
         self.window.is_none()
             && !matches!(self.value, Fold::Numeric(_))
-            && self.select.stream_path().is_some_and(|steps| {
-                !steps.is_empty()
-                    && steps.iter().all(|s| {
-                        s.predicates.is_empty()
-                            && matches!(s.axis, Axis::Child | Axis::Descendant)
-                            && matches!(
-                                s.test,
-                                Test::Name(_) | Test::Wildcard { .. } | Test::Element(_, None, _)
-                            )
-                    })
-            })
+            && event_set(&self.select.expr, None).is_some()
     }
     pub(crate) fn start_element(&mut self, path: &[super::QName]) {
         if self.satisfied() {
             return;
         }
-        let steps = self.select.stream_path().unwrap();
-        // A frontier of reachable depths avoids double-counting a node
-        // matched via several descendant paths.
-        let mut matches = vec![false; path.len() + 1];
-        matches[0] = true;
-        for step in steps {
-            let deep = step.deep || step.axis == Axis::Descendant;
-            let mut prev = matches[0];
-            matches[0] = false;
-            for (i, q) in path.iter().enumerate() {
-                let prior = matches[i + 1];
-                matches[i + 1] = prev
-                    && match &step.test {
-                        Test::Name(n) | Test::Element(Some(n), _, _) => q == n,
-                        Test::Wildcard { uri, local } => {
-                            uri.as_ref().is_none_or(|u| *u == q.uri)
-                                && local.as_ref().is_none_or(|n| *n == q.local)
-                        }
-                        Test::Element(None, _, _) => true,
-                        _ => false,
-                    };
-                prev = prior || deep && prev;
-            }
-        }
-        if matches[path.len()] {
+        if event_set(&self.select.expr, Some(path)) == Some(true) {
             match &mut self.value {
                 Fold::Count(n) => *n += 1,
                 Fold::Exists(_, v) => *v = true,
@@ -849,7 +999,8 @@ fn usage(
                 return Some(left);
             }
             let right = usage(step, bindings, true, atomizes)?;
-            if right.sweep == FreeRanging || (right.sweep == Consuming && left.posture != Striding)
+            if right.sweep == FreeRanging
+                || (right.sweep == Consuming && left.posture != Striding && !disjoint_union(input))
             {
                 return Some(Usage::FREE);
             }
@@ -879,7 +1030,6 @@ fn usage(
             if combined.posture == Striding
                 && matches!(op.as_str(), "union" | "|")
                 && left.posture == right.posture
-                && !same_path_depth(a, b)
             {
                 combined.posture = Crawling;
             }
@@ -981,7 +1131,11 @@ fn usage(
                         focus
                     }
                 }
-                "current-group" | "current-merge-group" => focus,
+                "current-group" => Usage {
+                    posture: Striding,
+                    sweep: Consuming,
+                },
+                "current-merge-group" => focus,
                 "root" => {
                     let mut value = first()?;
                     if value.posture != Grounded && (nested || !args.is_empty()) {
@@ -1118,7 +1272,21 @@ fn usage(
     })
 }
 
-fn same_path_depth(a: &Expr, b: &Expr) -> bool {
+// A simple map or loop can consume a union of equal-depth children
+// independently, even though the general union posture is crawling.
+fn disjoint_union(expr: &Expr) -> bool {
+    if let Kind::Sequence(v) = &expr.kind
+        && v.len() == 1
+    {
+        return disjoint_union(&v[0]);
+    }
+    let Kind::Binary(op, a, b) = &expr.kind else {
+        return false;
+    };
+    if !matches!(op.as_str(), "union" | "|") {
+        return false;
+    }
+
     let depth = |expr: &Expr| {
         let Kind::Path(start, steps) = &expr.kind else {
             return None;
@@ -1204,7 +1372,7 @@ mod tests {
             ("count((a | b))", Grounded, Consuming),
             ("outermost(//a)", Striding, Consuming),
             ("//a/text()[. = 'ok']", Striding, Consuming),
-            ("a | b", Striding, Consuming),
+            ("a | b", Crawling, Consuming),
             ("a | b/c", Crawling, Consuming),
             ("map{'a': string(a), 'b': string(b)}", Grounded, Consuming),
             (

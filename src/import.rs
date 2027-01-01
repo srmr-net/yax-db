@@ -137,7 +137,7 @@ impl Document {
 
     // Only transient XDM document nodes may contain arbitrary fragments.
     pub(crate) fn read_xml(input: impl BufRead, fragment: bool) -> Result<Self, ImportError> {
-        Self::read_parts(input, fragment, 0, None)
+        Self::read_parts(input, fragment, 0, None, false)
             .next()
             .expect("whole XML input yields a document or an error")
     }
@@ -148,12 +148,23 @@ impl Document {
         input: impl BufRead + 'r,
         split_depth: usize,
     ) -> Result<impl Iterator<Item = Result<Self, ImportError>> + 'r, ImportError> {
+        Self::record_batches(input, split_depth, false)
+    }
+
+    /// An optional root header allows template dispatch even when the
+    /// document has no children at the requested split depth.
+    pub(crate) fn record_batches<'r>(
+        input: impl BufRead + 'r,
+        split_depth: usize,
+        header: bool,
+    ) -> Result<impl Iterator<Item = Result<Self, ImportError>> + 'r, ImportError> {
         debug_assert!(split_depth >= 2);
         Ok(Self::read_parts(
             encoding::reader(input, false)?,
             false,
             split_depth,
             None,
+            header,
         ))
     }
 
@@ -163,8 +174,13 @@ impl Document {
         input: impl BufRead,
         mut visit: impl FnMut(&[crate::query::QName]),
     ) -> Result<(), ImportError> {
-        for result in Self::read_parts(encoding::reader(input, false)?, false, 0, Some(&mut visit))
-        {
+        for result in Self::read_parts(
+            encoding::reader(input, false)?,
+            false,
+            0,
+            Some(&mut visit),
+            false,
+        ) {
             result?;
         }
         Ok(())
@@ -175,6 +191,7 @@ impl Document {
         fragment: bool,
         split_depth: usize,
         mut visit: Option<&mut dyn FnMut(&[crate::query::QName])>,
+        header: bool,
     ) -> impl Iterator<Item = Result<Self, ImportError>> {
         let mut path = Vec::new();
         let mut seen_root = false;
@@ -242,6 +259,13 @@ impl Document {
                                 start(&mut builder, reader.resolver(), &tag)?;
                             }
                             depth += 1;
+                            if header && depth == 1 {
+                                let mut root = DocumentBuilder::default();
+                                start(&mut root, reader.resolver(), &tag)?;
+                                root.end_element()?;
+                                first = false;
+                                return Ok(Some(root.finish()?));
+                            }
                         }
                         Event::Empty(_) => {
                             return Err(Invalid("unexpected unexpanded empty element"));

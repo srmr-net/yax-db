@@ -248,22 +248,55 @@ pub(super) fn same(a: &[Atomic], b: &[Atomic], col: &Collation) -> Result<bool> 
     }
     Ok(true)
 }
-pub(super) fn groups<'a>(
-    items: Sequence<'a>,
-    group: &Grouping,
-    f: &Focus<'a>,
-    g: &Globals<'_, 'a>,
-) -> Result<Vec<Focus<'a>>> {
-    let size = items.len();
-    let mut groups: Vec<Group<'a>> = vec![];
-    match group {
-        Grouping::Pattern {
-            patterns,
-            predicates,
-            ending,
-        } => {
-            let mut start = true;
-            for item in items {
+// Adjacent and boundary groups release their members as soon as the
+// boundary is known. Non-adjacent keys retain groups in first-seen order.
+pub(super) struct Grouper<'s, 'a> {
+    grouping: &'s Grouping,
+    collation: Option<Collation>,
+    buckets: HashMap<Vec<Vec<u8>>, Vec<usize>>,
+    pending: Vec<Group<'a>>,
+}
+
+impl<'s, 'a> Grouper<'s, 'a> {
+    pub(super) fn new(grouping: &'s Grouping, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<Self> {
+        let collation = match grouping {
+            Grouping::Pattern { .. } => None,
+            Grouping::Key {
+                collation: None,
+                default,
+                ..
+            } => Some(default.clone()),
+            Grouping::Key {
+                collation: Some(v), ..
+            } => {
+                let uri = expand(v, f, g)?;
+                Some(Collation::resolve(uri.trim()).map_err(|_| error("XTDE1110", uri))?)
+            }
+        };
+        Ok(Self {
+            grouping,
+            collation,
+            buckets: HashMap::new(),
+            pending: vec![],
+        })
+    }
+
+    pub(super) fn push(
+        &mut self,
+        item: Item<'a>,
+        pos: usize,
+        size: usize,
+        f: &Focus<'a>,
+        g: &Globals<'_, 'a>,
+    ) -> Result<Option<Group<'a>>> {
+        let groups = &mut self.pending;
+        let mut completed = None;
+        match self.grouping {
+            Grouping::Pattern {
+                patterns,
+                predicates,
+                ending,
+            } => {
                 let mut matched = false;
                 if let Item::Node(n) = &item {
                     for p in patterns {
@@ -281,35 +314,30 @@ pub(super) fn groups<'a>(
                         }
                     }
                 }
-                if start || (!ending && matched) {
+
+                if !ending && matched {
+                    completed = groups.pop();
+                }
+                if groups.is_empty() {
                     groups.push(Group {
                         members: vec![],
                         key: None,
                     });
                 }
-                groups.last_mut().unwrap().members.push(item);
-                start = *ending && matched;
-            }
-        }
-        Grouping::Key {
-            query,
-            adjacent,
-            composite,
-            collation,
-            default,
-        } => {
-            let col = match collation {
-                Some(v) => {
-                    let uri = expand(v, f, g)?;
-                    Collation::resolve(uri.trim()).map_err(|_| error("XTDE1110", uri))?
+                groups[0].members.push(item);
+                if *ending && matched {
+                    completed = groups.pop();
                 }
-                None => default.clone(),
-            };
-            // Narrow string keys with collation keys. Verify equality within
-            // each bucket to preserve XPath numeric promotion and NaN equality.
-            let mut buckets: HashMap<Vec<Vec<u8>>, Vec<usize>> = HashMap::new();
-            for (pos, item) in items.into_iter().enumerate() {
-                let key = atomize(f.at(item.clone(), pos + 1, size).evaluate(query, g)?)?;
+            }
+            Grouping::Key {
+                query,
+                adjacent,
+                composite,
+                ..
+            } => {
+                let col = self.collation.as_ref().unwrap();
+                let buckets = &mut self.buckets;
+                let key = atomize(f.at(item.clone(), pos, size).evaluate(query, g)?)?;
                 if *adjacent && !composite && key.len() != 1 {
                     return Err(error("XTTE1100", "group-adjacent requires one key"));
                 }
@@ -322,19 +350,21 @@ pub(super) fn groups<'a>(
                 for key in keys {
                     let mut index = None;
                     if *adjacent {
-                        if let Some(last) = groups.last()
-                            && same(last.key.as_ref().unwrap(), &key, &col)?
-                        {
-                            index = Some(groups.len() - 1);
+                        if let Some(last) = groups.last() {
+                            if same(last.key.as_ref().unwrap(), &key, col)? {
+                                index = Some(0);
+                            } else {
+                                completed = groups.pop();
+                            }
                         }
                     } else {
                         let bucket = key
                             .iter()
-                            .map(|a| crate::query::group_bucket(a, &col))
+                            .map(|a| crate::query::group_bucket(a, col))
                             .collect();
                         let candidates = buckets.entry(bucket).or_default();
                         for &i in candidates.iter() {
-                            if same(groups[i].key.as_ref().unwrap(), &key, &col)? {
+                            if same(groups[i].key.as_ref().unwrap(), &key, col)? {
                                 index = Some(i);
                                 break;
                             }
@@ -356,7 +386,27 @@ pub(super) fn groups<'a>(
                 }
             }
         }
+        Ok(completed)
     }
+
+    pub(super) fn finish(self) -> Vec<Group<'a>> {
+        self.pending
+    }
+}
+
+pub(super) fn groups<'a>(
+    items: Sequence<'a>,
+    group: &Grouping,
+    f: &Focus<'a>,
+    g: &Globals<'_, 'a>,
+) -> Result<Vec<Focus<'a>>> {
+    let size = items.len();
+    let mut groups = Vec::new();
+    let mut grouper = Grouper::new(group, f, g)?;
+    for (i, item) in items.into_iter().enumerate() {
+        groups.extend(grouper.push(item, i + 1, size, f, g)?);
+    }
+    groups.extend(grouper.finish());
     let size = groups.len();
     Ok(groups
         .into_iter()

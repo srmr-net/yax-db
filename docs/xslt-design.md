@@ -569,9 +569,9 @@ Other accumulator plans require tree execution.
 
 ## Streaming XML input
 
-Use `Executable::transform_reader` with a buffered XML reader. Check
-`streams_input(&options)` before opening the input if bounded source memory
-is required. For example, this template qualifies.
+Use `Executable::transform_reader` with a buffered XML reader. Call
+`streams_input(&options)` before opening the input to check reader eligibility.
+For example, this template qualifies.
 
 ```xml
 <xsl:template match="/" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
@@ -595,8 +595,15 @@ and namespace context. For `r/group/item[1]`, it keeps the group so the
 predicate sees all siblings. Running accumulators use direct child records
 to preserve traversal order. The planner supports record-local filters,
 unsorted loops, local bindings, template dispatch,
-stateful iteration and adjacent grouping. Literal wrappers can surround
-the selection. The writer retains one output batch, preserving wrapper
+stateful iteration and all four grouping forms. An exact root template can
+dispatch a relative child selection into the reader. The root header
+distinguishes a matching empty root from a different root.
+
+Literal wrappers and `xsl:element` can surround a selection when their
+names, namespaces and attributes are independent of the input. Within
+a record, the reader can evaluate dynamic names, attributes, namespaces
+and record-local attribute sets using the ordinary constructor code.
+The writer retains one output batch, preserving wrapper
 namespaces and spacing between atomic results across batches.
 
 For example, reject fallback before consuming a potentially large input.
@@ -609,9 +616,11 @@ if !executable.streams_input(&options) {
 executable.transform_reader_into(reader, options, writer)?;
 ```
 
-Memory depends on the largest record, current group, transformation state
-and output batch. A group containing the entire input, or an iteration
-parameter that accumulates every item, can still exhaust memory.
+Adjacent groups and groups with start or end patterns release their
+members as each boundary is reached. Non-adjacent `group-by` retains
+all groups until end of input to preserve first-seen order. Its memory
+usage can grow with the entire population, even with incremental XML
+output. Iteration parameters that accumulate every item can also exhaust memory.
 `transform_reader` also retains the complete result document.
 
 Global dependencies, sorting, positional record filters, `last()`, and
@@ -646,7 +655,14 @@ remaining XML for well-formedness.
 
 Eligible filters, computed steps, simple maps and set operations run
 within each batch. A union uses the shallower of its two split depths
-to preserve document order and node identity. For `round(avg(r/item), 2)`
+to preserve document order and node identity. Eligible `count()`, `empty()`
+and `exists()` calls over nested union, intersection and difference
+expressions check membership at each element start. Paths can overlap
+without double counting. For a source path combined with a constructed
+global variable, the reader applies the set operation separately to
+the two disjoint trees and emits the global result once.
+
+For `round(avg(r/item), 2)`
 the aggregate spans all batches and rounding runs once at the end.
 
 `head()`, `tail()`, `remove()` and `subsequence()` share one position
@@ -666,7 +682,7 @@ whether evaluating the expression advances the input.
 | --- | --- | --- |
 | `@id` | Grounded | Motionless |
 | `../..` | Climbing | Motionless |
-| `a union b` | Striding | Consuming |
+| `a union b` | Crawling | Consuming |
 | `//a` | Crawling | Consuming |
 | `if (@flag) then count(a) else count(b)` | Grounded | Consuming |
 | `count(a) + count(b)` | Roaming | Free-ranging |

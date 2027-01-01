@@ -5,7 +5,7 @@ const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 
 impl Construction {
-    fn tag<'a>(&self, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<Tag> {
+    pub(super) fn tag<'a>(&self, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<Tag> {
         let name = expand(&self.name, f, g)?;
         let name = name.trim();
         let attr = self.kind == Attribute;
