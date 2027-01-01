@@ -247,7 +247,6 @@ pub(super) fn property(
             .normalize()
             .to_string(),
         "version" | "encoding" | "normalization-form" | "media-type" => value.into(),
-        "use-when" => return Err(unsupported("xsl:output @use-when")),
         _ => return Err(error("XTSE0090", key)),
     };
 

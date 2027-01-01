@@ -10,7 +10,6 @@ impl Element<'_> {
             "base-uri",
             "with-params",
             "as",
-            "use-when",
         ])?;
         let attr = |name| self.attr(name).map(|s| xpath(sc, s)).transpose();
         let source = xpath(sc, self.require("xpath")?)?;

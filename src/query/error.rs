@@ -6,6 +6,8 @@ use super::{Arc, CastError, QName};
 pub enum ErrorCode {
     XTDE1260,
     XTDE1270,
+    XTDE1370,
+    XTDE1380,
     XTDE1390,
     XTDE1400,
     XTDE1440,

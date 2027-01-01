@@ -122,16 +122,6 @@ impl Element<'_> {
                 | "exclude-result-prefixes" => continue,
                 "output-version" => "version",
                 "parameter-document" => continue,
-                "use-when" => {
-                    return Err(unsupported(format!("xsl:result-document @{}", name.local)));
-                }
-                k if k.starts_with('_') => {
-                    // Shadow attributes use the static XPath context.
-                    let mut context = sc.clone();
-                    context.xslt = false;
-                    avt(&context, raw)?;
-                    return Err(unsupported("shadow attribute on xsl:result-document"));
-                }
                 "name" => return Err(error("XTSE0090", name.local)),
                 key => key,
             };

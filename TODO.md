@@ -166,7 +166,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [ ] Extend pattern grammar, support schema discovery without a location and investigate remaining imported attribute-set mismatches.
 - [ ] Run compiled stylesheets directly against stored and memory-mapped documents through `fn:transform()`. Compare indexed and scan-only results.
 - [x] Add [variables and parameters](docs/xslt-design.md#variables-and-parameters), including template arguments, tunnel parameters and atomic static values.
-- [ ] Extend static bindings to non-atomic values, `use-when` and shadow attributes.
+- [x] Implement [conditional inclusion and shadow attributes](docs/xslt-design.md#conditional-inclusion-and-shadow-attributes) across stylesheet modules.
+- [ ] Extend static bindings to non-atomic values.
 - [x] Compile [`xsl:output`](docs/xslt-design.md#principal-output), character maps and named definitions. Deliver principal sequences, strings and encoded bytes.
 - [x] Implement [control flow and iteration](docs/xslt-design.md#control-flow-and-iteration) with `xsl:if`, `xsl:choose` and `xsl:for-each`.
 - [x] Add [sorting and grouping](docs/xslt-design.md#sorting-and-grouping) with group-aware XPath expressions.

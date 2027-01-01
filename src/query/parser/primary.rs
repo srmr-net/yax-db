@@ -359,15 +359,20 @@ impl<'a, 'c> Parser<'a, 'c> {
             {
                 return Ok(Kind::Call("xslt:key".into(), args.into_iter().flatten().collect()));
             }
-            if self.context.xslt && name.uri == FN && matches!(name.local.as_str(), "element-available" | "system-property")
+            if (self.context.xslt || self.context.xslt_static) && name.uri == FN && matches!(name.local.as_str(), "element-available" | "system-property")
                 && args.len() == 1 && args[0].is_some()
             {
                 return Ok(Kind::Call(format!("xslt:{}", name.local), args.into_iter().flatten().collect()));
             }
-            if self.context.xslt && name.uri == FN && name.local == "function-available"
+            if (self.context.xslt || self.context.xslt_static) && name.uri == FN && name.local == "function-available"
                 && matches!(args.len(), 1 | 2) && args.iter().all(Option::is_some)
             {
                 return Ok(Kind::Call("xslt:function-available".into(), args.into_iter().flatten().collect()));
+            }
+            if self.context.xslt && name.uri == FN && matches!(name.local.as_str(), "unparsed-entity-uri" | "unparsed-entity-public-id")
+                && args.len() == 1 && args[0].is_some()
+            {
+                return Ok(Kind::Call(format!("xslt:{}", name.local), args.into_iter().flatten().collect()));
             }
             if self.context.xslt && name.uri == FN && name.local == "copy-of"
                 && args.len() <= 1 && args.iter().all(Option::is_some)

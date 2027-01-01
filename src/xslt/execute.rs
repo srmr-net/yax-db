@@ -387,7 +387,7 @@ enum Frame<'s, 'a> {
     Validate(Validation, Box<Output<'a>>),
     EndDocument(Box<Output<'a>>),
 }
-fn string(items: Sequence<'_>, separator: &str) -> Result<String> {
+pub(super) fn string(items: Sequence<'_>, separator: &str) -> Result<String> {
     let mut values = vec![];
     for item in items {
         for value in item

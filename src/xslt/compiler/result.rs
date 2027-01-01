@@ -4,6 +4,7 @@ use std::{collections::HashSet, sync::Arc};
 
 #[derive(Default)]
 pub(super) struct Declarations {
+    pub(super) bindings: std::cell::RefCell<HashMap<QName, preprocess::StaticBinding>>,
     pub(super) statics: std::cell::RefCell<DynamicContext<'static>>,
     pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
     pub(super) decimals: Arc<crate::query::DecimalFormats>,
@@ -51,8 +52,10 @@ impl<'a> Element<'a> {
         let mut sources = vec![];
         // Each decimal symbol has independent import precedence. Validate the
         // combined format only after all declarations have contributed.
-        let mut decimals: HashMap<Option<QName>, HashMap<&str, (usize, &str, bool)>> =
-            HashMap::new();
+        let mut decimals: HashMap<
+            Option<QName>,
+            std::collections::BTreeMap<&str, (usize, &str, bool)>,
+        > = HashMap::new();
         let mut highest = HashMap::new();
         for (rank, level) in graph.levels.iter().enumerate() {
             let mut aliases = HashMap::new();

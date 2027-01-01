@@ -22,7 +22,9 @@ impl Element<'_> {
             .find(|(a, _)| a.uri == XSL && a.local == "inherit-namespaces")
             .map(|(_, v)| v))?;
         let mut namespaces = self.scope();
-        namespaces.retain(|(p, u)| p != "xml" && u != XSL && !u.is_empty());
+        namespaces.retain(|(p, u)| {
+            p != "xml" && u != XSL && !u.is_empty() && !self.filter.extensions.contains(u)
+        });
         let mut ancestor = Some(self);
         while let Some(e) = ancestor {
             let attr_uri = if e.name().uri == XSL { "" } else { XSL };

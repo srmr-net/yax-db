@@ -4,10 +4,10 @@ impl Element<'_> {
     pub(super) fn diagnostic(self, sc: &StaticContext, depth: usize) -> Result<Instruction> {
         let assertion = self.name().local == "assert";
         let test = if assertion {
-            self.check(&["test", "select", "error-code", "use-when"])?;
+            self.check(&["test", "select", "error-code"])?;
             Some(xpath(sc, self.require("test")?)?)
         } else {
-            self.check(&["terminate", "select", "error-code", "use-when"])?;
+            self.check(&["terminate", "select", "error-code"])?;
             if self
                 .attr("terminate")
                 .is_some_and(|s| !s.contains(['{', '}']))

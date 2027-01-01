@@ -166,6 +166,14 @@ fn call<'a>(
             Item::Node(n) => n.copied(true).map(Item::Node).map_err(|code| (code, "cannot copy node")),
             other => Ok(other),
         }).collect(),
+        "xslt:unparsed-entity-uri" | "xslt:unparsed-entity-public-id" => {
+            let uri = name == "xslt:unparsed-entity-uri";
+            if !matches!(ctx.focus.as_ref(), Some((Item::Node(n), _, _)) if n.root_pre()==0 && n.document().table().records()[0].kind()==crate::NodeKind::Document) {
+                return Err((if uri {crate::query::ErrorCode::XTDE1370} else {crate::query::ErrorCode::XTDE1380}, "expected a document tree"));
+            }
+            // The XML importer rejects DTDs, so no unparsed entity is declared.
+            if uri { library::text_type("anyURI", Default::default()) } else { String(Default::default()) }
+        }
         "xslt:regex-group" => {
             let index = integer(&input)?;
             String(usize::try_from(index).ok()

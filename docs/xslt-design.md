@@ -449,9 +449,35 @@ fn with_title(exe: &Executable, doc: &Document) -> Result<Document, yax_db::xslt
   items and use XPath function conversion. An empty untyped binding defaults
   to the empty string. An explicitly typed empty binding defaults to `()`.
 - Use `Compiler::compile_with_static_parameters` for atomic static parameters.
-  Static expressions can reference preceding static declarations. Non-atomic
-  static values, conditional inclusion with `use-when`, and shadow attributes
-  remain unsupported.
+  Non-atomic static values remain unsupported.
+
+## Conditional inclusion and shadow attributes
+
+The compiler processes [conditional inclusion](https://www.w3.org/TR/xslt-30/#conditional-inclusion)
+before linking declarations or compiling template bodies. Use `use-when` on
+XSLT instructions and `xsl:use-when` on literal result elements. A false
+condition excludes the entire subtree, including nested static expressions.
+On the stylesheet root it excludes only the children. An excluded import
+or include never calls the module resolver.
+
+```xml
+<xsl:param name="debug" static="yes" select="false()"/>
+<xsl:param name="field" static="yes" select="'title'"/>
+<xsl:template match="book">
+  <trace xsl:use-when="$debug">Reading book</trace>
+  <xsl:value-of _select="{$field}"/>
+</xsl:template>
+```
+
+A shadow attribute such as `_select` supplies a static value template. Its
+expanded text replaces any ordinary `select` before XPath compilation. Here
+the compiled expression selects the `title` child of each book. Underscored
+attributes on literal result elements retain their ordinary names.
+
+Static expressions have no source focus. They see preceding static bindings
+in stylesheet tree order, including those from included and imported modules.
+An inconsistent later declaration with higher import precedence raises
+`XTSE3450`. The compiler keeps the original source locations for diagnostics.
 
 ## Boundaries and ownership
 

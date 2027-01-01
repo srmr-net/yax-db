@@ -2762,3 +2762,118 @@ fn evaluate_only_exposes_public_stylesheet_functions() {
         "<out>6private</out>",
     );
 }
+
+#[test]
+fn use_when_prunes_before_validation_linking_and_module_resolution() {
+    let style = sheet(
+        r#"
+      <x:import use-when="false()" href="missing.xsl"/>
+      <x:include use-when="false()" _href="{error()}"/>
+      <x:output use-when="false()" method="bad"/>
+      <x:template match="/" use-when="false()"><x:unknown use-when="invalid///xpath"/></x:template>
+      <x:template match="/">
+        <out use-when="literal" x:use-when="true()">
+          <skip x:use-when="false()"><x:sequence select="invalid///xpath"/></skip>
+          <x:value-of use-when="false()" select="$undefined"/>
+          <x:sequence select="'ok'"/>
+        </out>
+      </x:template>"#,
+    );
+    let exe =
+        Compiler::compile_with_resolver(&style, Default::default(), |_| panic!("excluded module"))
+            .unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options::default()
+        ),
+        r#"<out use-when="literal">ok</out>"#
+    );
+}
+
+#[test]
+fn shadow_attributes_follow_static_bindings_across_includes() {
+    let style = sheet(
+        r#"<x:param static="yes" name="module" select="'unused'"/>
+        <x:include href="missing.xsl" _href="{$module}.xsl"/>
+        <x:template match="/" _use-when="{$enabled}()" use-when="invalid///xpath">
+            <out _ordinary="unchanged"><x:value-of _select="{$expr}" select="invalid///xpath"/></out>
+        </x:template>"#,
+    );
+    let exe = Compiler::compile_with_resolver(
+        &style,
+        [(
+            QName {
+                uri: String::new(),
+                local: "module".into(),
+            },
+            vec![yax_db::query::Atomic::String("values".into())],
+        )]
+        .into(),
+        |uri| {
+            assert_eq!(uri, "values.xsl");
+            Some(sheet(
+                r#"<x:variable name="enabled" _static="yes" select="true()"/>
+            <x:variable name="expr" static="yes" select="'2 + 3'"/>"#,
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options::default()
+        ),
+        r#"<out _ordinary="unchanged">5</out>"#
+    );
+}
+
+#[test]
+fn use_when_has_no_dynamic_focus_or_nonstatic_variables() {
+    for (body, code) in [
+        (r#"<x:template match="/" use-when="."/>"#, "XPDY0002"),
+        (
+            r#"<x:variable name="v" select="true()"/><x:template match="/" use-when="$v"/>"#,
+            "XPST0008",
+        ),
+        (r#"<x:template match="/" use-when="1, 2"/>"#, "FORG0006"),
+        (
+            r#"<x:template match="/"><x:value-of x:use-when="false()" select="1"/></x:template>"#,
+            "XTSE0090",
+        ),
+    ] {
+        assert_eq!(Compiler::compile(&sheet(body)).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn use_when_retains_root_attributes_and_checks_import_precedence() {
+    let root = r#"<x:stylesheet xmlns:x="http://www.w3.org/1999/XSL/Transform" _version="{'3.0'}" use-when="false()"><x:include href="missing"/></x:stylesheet>"#;
+    Compiler::compile(root).unwrap();
+    let imported = sheet(r#"<x:variable name="v" static="yes" select="false()"/>"#);
+    let import = r#"<x:import href="other"/>"#;
+    let variable = r#"<x:variable name="v" static="yes" select="true()"/>"#;
+    let compile = |body: &str| {
+        Compiler::compile_with_resolver(&sheet(body), Default::default(), |_| {
+            Some(imported.clone())
+        })
+    };
+    assert_eq!(
+        compile(&format!("{import}{variable}")).unwrap_err().code,
+        "XTSE3450"
+    );
+    let exe = compile(&format!(
+        r#"{variable}{import}<x:template match="/" use-when="$v">visible</x:template>"#
+    ))
+    .unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<a/>").unwrap(),
+            Options::default()
+        ),
+        "visible"
+    );
+}

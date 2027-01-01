@@ -155,6 +155,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   runs 2.0 and 3.0 stylesheets on owned and mapped documents. It supports
   [variables and parameters](xslt-design.md#variables-and-parameters), including
   per-run global bindings, tunnel parameters and atomic static values.
+  [Conditional inclusion and shadow attributes](xslt-design.md#conditional-inclusion-and-shadow-attributes)
+  run during module loading, before excluded code can resolve resources or
+  register declarations.
   [Principal output](xslt-design.md#principal-output) supports named and
   unnamed `xsl:output` definitions, raw sequences and encoded serialization.
   [Messages and assertions](xslt-design.md#messages-and-assertions) retain
@@ -197,8 +200,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Dynamic evaluation](xslt-design.md#dynamic-xpath-evaluation) isolates the
   target focus and variables, supports public functions and inherited decimal
   formats, and can be disabled per transformation with `Options::disable_evaluation`.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,238 passes
-  and 372 failures. `fn:transform()` integration and version 4.0 remain pending.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,462 passes
+  and 360 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

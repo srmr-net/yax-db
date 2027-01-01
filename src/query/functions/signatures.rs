@@ -338,6 +338,8 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "xslt:key" => (matches!(n, 2 | 3), |_| {
             (vec![string(), atom(Many), node(One)], node(Many))
         }),
+        "xslt:unparsed-entity-uri" => (n == 1, |_| (vec![string()], atomic("anyURI", One))),
+        "xslt:unparsed-entity-public-id" => (n == 1, |_| (vec![string()], string())),
         "xslt:system-property" => (n == 1, |_| (vec![string()], string())),
         "xslt:element-available" => (n == 1, |_| (vec![string()], boolean())),
         "xslt:function-available" => (matches!(n, 1 | 2), |_| {

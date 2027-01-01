@@ -4,6 +4,7 @@ use templates::Policy;
 mod diagnostics;
 mod evaluate;
 mod modules;
+mod preprocess;
 pub(super) use modules::resource;
 mod result;
 use result::Declarations;
@@ -37,6 +38,7 @@ fn check_version(value: &str) -> Result<()> {
 
 #[derive(Clone, Copy)]
 struct Element<'a> {
+    filter: &'a preprocess::Filter,
     locations: &'a HashMap<usize, std::sync::Arc<Location>>,
     doc: &'a Document,
     uri: &'a str,
@@ -52,7 +54,19 @@ impl<'a> Element<'a> {
             .table()
             .attributes(self.pre)
             .unwrap()
-            .map(move |i| (self.doc.name(i).unwrap(), self.doc.value(i).unwrap()))
+            .filter_map(move |i| {
+                if self.filter.removed.contains(&i) {
+                    return None;
+                }
+                let mut name = self.doc.name(i).unwrap();
+                let value = if let Some(value) = self.filter.shadows.get(&i) {
+                    name.local = &name.local[1..];
+                    value.as_str()
+                } else {
+                    self.doc.value(i).unwrap()
+                };
+                Some((name, value))
+            })
     }
     fn attr(self, key: &str) -> Option<&'a str> {
         self.attrs()
@@ -155,8 +169,7 @@ impl<'a> Element<'a> {
                 )
             {
                 if matches!(self.name().local, "strip-space" | "preserve-space")
-                    && n.local != "use-when"
-                    && !n.local.starts_with('_')
+                    || (self.name().local == "element" && n.local == "select")
                 {
                     return Err(error("XTSE0090", n.local));
                 }
@@ -172,42 +185,45 @@ impl<'a> Element<'a> {
         Ok(())
     }
     fn content(self) -> impl Iterator<Item = usize> + 'a {
-        children(self.doc, self.pre).filter(move |&i| match self.doc.table().records()[i].kind() {
-            NodeKind::Element(_) => {
-                // Ignore fallback for implemented instructions, including
-                // when checking whether a select attribute has competing content.
-                !(self.name().uri == XSL
-                    && matches!(
-                        self.name().local,
-                        "map"
-                            | "map-entry"
-                            | "iterate"
-                            | "break"
-                            | "next-iteration"
-                            | "on-completion"
-                            | "catch"
-                    )
-                    && self
-                        .doc
-                        .name(i)
-                        .is_some_and(|n| n.uri == XSL && n.local == "fallback"))
-            }
-            NodeKind::Value(ValueKind::Text) => {
-                (self.option("space") == Some("preserve")
-                    && !(self.name().uri == XSL
+        children(self.doc, self.pre)
+            .filter(move |i| !self.filter.removed.contains(i))
+            .filter(move |&i| match self.doc.table().records()[i].kind() {
+                NodeKind::Element(_) => {
+                    // Ignore fallback for implemented instructions, including
+                    // when checking whether a select attribute has competing content.
+                    !(self.name().uri == XSL
                         && matches!(
                             self.name().local,
-                            "attribute-set" | "analyze-string" | "evaluate"
-                        )))
-                    || !self
-                        .doc
-                        .value(i)
-                        .unwrap()
-                        .trim_matches([' ', '\t', '\r', '\n'])
-                        .is_empty()
-            }
-            _ => false,
-        })
+                            "value-of"
+                                | "map"
+                                | "map-entry"
+                                | "iterate"
+                                | "break"
+                                | "next-iteration"
+                                | "on-completion"
+                                | "catch"
+                        )
+                        && self
+                            .doc
+                            .name(i)
+                            .is_some_and(|n| n.uri == XSL && n.local == "fallback"))
+                }
+                NodeKind::Value(ValueKind::Text) => {
+                    (self.option("space") == Some("preserve")
+                        && !(self.name().uri == XSL
+                            && matches!(
+                                self.name().local,
+                                "attribute-set" | "analyze-string" | "evaluate"
+                            )))
+                        || !self
+                            .doc
+                            .value(i)
+                            .unwrap()
+                            .trim_matches([' ', '\t', '\r', '\n'])
+                            .is_empty()
+                }
+                _ => false,
+            })
     }
     fn empty(self) -> Result<()> {
         if self.content().next().is_some() {
@@ -411,6 +427,12 @@ impl<'a> Element<'a> {
         if global && self.flag("tunnel")? {
             return Err(error("XTSE0020", "global parameter cannot be tunnelled"));
         }
+        if self.attr("select").is_some() && self.content().next().is_some() {
+            return Err(error(
+                "XTSE0620",
+                "select and content are mutually exclusive",
+            ));
+        }
         if self.flag("static")?
             && (self.content().next().is_some()
                 || (kind == "variable" && self.attr("select").is_none()))
@@ -421,7 +443,11 @@ impl<'a> Element<'a> {
             ));
         }
         let name = self.qname(self.require("name")?)?;
-        let sc = self.context()?;
+        let sc = if self.flag("static")? {
+            self.static_context()?
+        } else {
+            self.context()?
+        };
         let ty = self
             .attr("as")
             .map(|s| BindingType::compile(&sc, s).map_err(|e| query_error(e, Some(s))))
@@ -432,12 +458,6 @@ impl<'a> Element<'a> {
             return Err(error("XTSE0010", "required parameter with a default"));
         }
         let init = if let Some(expr) = self.attr("select") {
-            if content {
-                return Err(error(
-                    "XTSE0620",
-                    "select and content are mutually exclusive",
-                ));
-            }
             Initializer::Select(xpath(&sc, expr)?)
         } else if content {
             Initializer::Body(self.body(depth + 1)?)
@@ -480,7 +500,7 @@ impl<'a> Element<'a> {
         }
     }
     fn choose(self, depth: usize) -> Result<Instruction> {
-        self.check(&["use-when"])?;
+        self.check(&[])?;
         let mut branches = Vec::new();
         let mut fallback = None;
         for pre in self.content() {
@@ -548,11 +568,16 @@ impl<'a> Element<'a> {
                 continue;
             };
             let sc = e.context()?;
+            if self.filter.extensions.contains(n.uri) {
+                return Err(unsupported(format!("extension instruction {}", n.local)));
+            }
             out.push(if n.uri != XSL {
                 let mut attrs = vec![];
                 for (a, v) in e.attrs() {
                     if a.uri != XSL {
                         attrs.push((e.alias(a, true), avt(&sc, v)?));
+                    } else if a.local.starts_with('_') || a.local=="if" {
+                        return Err(error("XTSE0805",a.local));
                     } else if a.local == "version" {
                         check_version(v)?;
                     } else if !matches!(
@@ -600,22 +625,8 @@ impl<'a> Element<'a> {
                         Instruction::Bind(Box::new(b))
                     }
                     "function" => return Err(error("XTSE0010", "nested xsl:function")),
-                    "evaluate" | "choose" => {
-                        if let Some(expr) = e.attr("use-when") {
-                            let q = xpath(&sc, expr)?;
-                            let v = evaluate(&q, &e.declarations.statics.borrow())?;
-                            if !crate::query::effective_boolean(&v)
-                                .ok_or_else(|| error("FORG0006", expr))?
-                            {
-                                continue;
-                            }
-                        }
-                        if n.local == "evaluate" {
-                            e.dynamic_xpath(depth, &sc)?
-                        } else {
-                            e.choose(depth)?
-                        }
-                    }
+                    "evaluate" => e.dynamic_xpath(depth,&sc)?,
+                    "choose" => e.choose(depth)?,
                     "when" | "otherwise" => {
                         return Err(error("XTSE0010", "branch outside xsl:choose"));
                     }
@@ -655,20 +666,7 @@ impl<'a> Element<'a> {
                             sorts,
                         )
                     }
-                    "message" | "assert" => {
-                        if let Some(expr) = e.attr("use-when") {
-                            let mut context = sc.clone();
-                            context.xslt = false;
-                            let q = xpath(&context, expr)?;
-                            let v = evaluate(&q, &e.declarations.statics.borrow())?;
-                            if !crate::query::effective_boolean(&v)
-                                .ok_or_else(|| error("FORG0006", expr))?
-                            {
-                                continue;
-                            }
-                        }
-                        e.diagnostic(&sc, depth)?
-                    }
+                    "message" | "assert" => e.diagnostic(&sc, depth)?,
                     "map" => {
                         e.check(&[])?;
                         Instruction::Map(e.body(depth + 1)?)
@@ -725,7 +723,7 @@ impl<'a> Element<'a> {
                     "text" => {
                         e.check(&[])?;
                         let mut text = String::new();
-                        for i in children(e.doc, pre) {
+                        for i in children(e.doc, pre).filter(|i| !e.filter.removed.contains(i)) {
                             match e.doc.table().records()[i].kind() {
                                 NodeKind::Element(_) => {
                                     return Err(error("XTSE0010", "element in xsl:text"));
@@ -788,11 +786,11 @@ impl Compiler {
     pub fn compile_named(
         xml: &str,
         name: &str,
-        mut parameters: HashMap<QName, Vec<Atomic>>,
+        parameters: HashMap<QName, Vec<Atomic>>,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Executable> {
         let empty = Declarations::default();
-        let graph = modules::Modules::load(xml, name, &resolve, &empty)?;
+        let graph = modules::Modules::load(xml, name, &resolve, &empty, &parameters)?;
         let env = Element::declarations(&graph, &empty, &resolve)?;
         let root = graph.files[0].root(&env);
         let mut exe = Program {
@@ -844,8 +842,8 @@ impl Compiler {
                             return Err(error("XTSE0630", b.name.local));
                         }
                         if e.flag("static")? {
-                            let supplied = parameters.remove(&b.name);
-                            b.freeze(&mut env.statics.borrow_mut(), supplied)?;
+                            b.init = Initializer::Constant(e.filter.constants[&pre].clone());
+                            b.param = false;
                         }
                         globals.insert(b.name.clone());
                         if let Some(&id) = global_ids.get(&b.name) {
@@ -1021,7 +1019,10 @@ fn avt(sc: &StaticContext, source: &str) -> Result<Vec<Segment>> {
                     '}' => {
                         depth -= 1;
                         if depth == 0 {
-                            parts.push(Segment::Expression(xpath(sc, &source[i + 1..j])?));
+                            let expr = &source[i + 1..j];
+                            if !expr.trim().is_empty() {
+                                parts.push(Segment::Expression(xpath(sc, expr)?));
+                            }
                             break;
                         }
                     }

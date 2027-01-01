@@ -4,6 +4,7 @@ use super::*;
 use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
 
 pub(super) struct Module {
+    pub(super) filter: preprocess::Filter,
     locations: HashMap<usize, std::sync::Arc<Location>>,
     doc: Document,
     root: usize,
@@ -12,6 +13,7 @@ pub(super) struct Module {
 impl Module {
     pub(super) fn element<'a>(&'a self, pre: usize, declarations: &'a Declarations) -> Element<'a> {
         Element {
+            filter: &self.filter,
             locations: &self.locations,
             doc: &self.doc,
             pre,
@@ -26,11 +28,13 @@ impl Module {
 
 #[derive(Default)]
 pub(super) struct Level {
+    precedence: Vec<usize>,
     pub first: usize,
     pub entries: Vec<(usize, usize)>,
 }
 #[derive(Default)]
 pub(super) struct Modules {
+    principal: String,
     pub files: Vec<Module>,
     pub levels: Vec<Level>,
 }
@@ -47,7 +51,10 @@ fn join(base: &str, href: &str) -> Result<String> {
 }
 impl Element<'_> {
     pub(super) fn location(self, href: &str) -> Result<String> {
-        let mut base = self.uri.to_owned();
+        self.resolve_from(self.uri, href)
+    }
+    pub(super) fn resolve_from(self, base: &str, href: &str) -> Result<String> {
+        let mut base = base.to_owned();
         let mut path = vec![];
         let mut current = Some(self.pre);
         while let Some(pre) = current {
@@ -73,10 +80,20 @@ impl Modules {
         name: &str,
         resolve: &impl Fn(&str) -> Option<String>,
         env: &Declarations,
+        parameters: &HashMap<QName, Vec<Atomic>>,
     ) -> Result<Self> {
         let mut graph = Self::default();
+        graph.principal = join(BASE, name).unwrap_or_else(|_| BASE.into());
         let mut level = Level::default();
-        graph.expand(xml, BASE.to_owned(), resolve, env, &mut vec![], &mut level)?;
+        graph.expand(
+            xml,
+            BASE.to_owned(),
+            resolve,
+            env,
+            parameters,
+            &mut vec![],
+            &mut level,
+        )?;
         if !name.is_empty() {
             let module: std::sync::Arc<str> = name.into();
             for loc in graph.files[0].locations.values_mut() {
@@ -92,6 +109,7 @@ impl Modules {
         uri: String,
         resolve: &impl Fn(&str) -> Option<String>,
         env: &Declarations,
+        parameters: &HashMap<QName, Vec<Atomic>>,
         path: &mut Vec<String>,
         level: &mut Level,
     ) -> Result<()> {
@@ -134,12 +152,21 @@ impl Modules {
                 .find(|&i| matches!(doc.table().records()[i].kind(), NodeKind::Element(_)))
                 .ok_or_else(|| error("XTSE0150", "missing stylesheet"))?
         };
-        let module = Module {
+        let mut module = Module {
+            filter: preprocess::Filter {
+                base: if path.len() == 1 {
+                    self.principal.clone()
+                } else {
+                    document_uri.into()
+                },
+                ..Default::default()
+            },
             locations: locations(xml, &doc, resource(document_uri))?,
             doc,
             uri: document_uri.into(),
             root: pre,
         };
+        let included = module.include_element(pre, env, true)?;
         let root = module.root(env);
         if root.name().uri == XSL && root.name().local == "package" {
             return Err(unsupported("xsl:package"));
@@ -158,13 +185,22 @@ impl Modules {
             ));
         }
         root.require("version")?;
-        root.check(&["default-validation", "extension-element-prefixes"])?;
-        if root
-            .attr("extension-element-prefixes")
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            return Err(unsupported("stylesheet @extension-element-prefixes"));
+        root.check(&["default-validation", "extension-element-prefixes", "id"])?;
+        let mut extensions = std::collections::HashSet::new();
+        if let Some(prefixes) = root.attr("extension-element-prefixes") {
+            for token in prefixes.split_ascii_whitespace() {
+                let prefix = if token == "#default" { "" } else { token };
+                let uri = root
+                    .doc
+                    .namespace_scope(pre)
+                    .find(|(p, _)| *p == prefix)
+                    .map(|(_, u)| u)
+                    .ok_or_else(|| error("XTSE1430", prefix))?;
+                extensions.insert(uri.to_owned());
+            }
         }
+        module.filter.extensions = extensions;
+        let root = module.root(env);
         if !matches!(
             root.attr("default-validation").unwrap_or("strip").trim(),
             "strip" | "preserve"
@@ -172,9 +208,19 @@ impl Modules {
             return Err(error("XTSE0020", "default-validation"));
         }
         let index = self.files.len();
-        let entries = root.content().collect::<Vec<_>>();
+        let entries = if included {
+            root.content().collect::<Vec<_>>()
+        } else {
+            vec![]
+        };
         self.files.push(module);
         for pre in entries {
+            if self.files[index].doc.name(pre).is_none() {
+                return Err(error("XTSE0120", "text at stylesheet top level"));
+            }
+            if !self.files[index].preprocess(pre, env, parameters, &level.precedence)? {
+                continue;
+            }
             let e = self.files[index].element(pre, env);
             if e.doc.name(pre).is_none_or(|n| n.uri != XSL) {
                 return Err(error("XTSE0010", "invalid top-level content"));
@@ -199,14 +245,19 @@ impl Modules {
             let source = resolve(resource(location.split('#').next().unwrap()))
                 .ok_or_else(|| error("XTSE0165", resource(&location)))?;
             if import {
+                let mut precedence = level.precedence.clone();
+                precedence.push(self.files.len());
                 let mut child = Level {
+                    precedence,
                     first: self.levels.len(),
                     ..Default::default()
                 };
-                self.expand(&source, location, resolve, env, path, &mut child)?;
+                self.expand(
+                    &source, location, resolve, env, parameters, path, &mut child,
+                )?;
                 self.levels.push(child);
             } else {
-                self.expand(&source, location, resolve, env, path, level)?;
+                self.expand(&source, location, resolve, env, parameters, path, level)?;
             }
         }
         path.pop();

@@ -66,6 +66,7 @@ pub(in crate::query) fn invoke<'a>(
             let value = if q.uri == "http://www.w3.org/1999/XSL/Transform" {
                 match q.local.as_str() {
                     "version" => "3.0",
+                    "vendor-url" => "https://github.com/srmr-net/yax-db",
                     "vendor" | "product-name" => "yax-db",
                     "product-version" => env!("CARGO_PKG_VERSION"),
                     "xpath-version" => "3.1",
@@ -98,10 +99,11 @@ pub(in crate::query) fn invoke<'a>(
             let available = ctx.evaluation.stylesheet.as_ref().is_some_and(|s| s.available(&q, arity))
                 || (matches(1) && namespaces.schemas.constructor(&q))
                 || (q.uri == FN && match q.local.as_str() {
-                    "current" | "current-output-uri" | "current-group" | "current-grouping-key" => matches(0),
-                    "regex-group" | "element-available" | "system-property" => matches(1),
-                    "copy-of" => matches(0) || matches(1),
-                    "key" => matches(2) || matches(3),
+                    "current" | "current-output-uri" | "current-group" | "current-grouping-key" => ctx.xslt && matches(0),
+                    "element-available" | "system-property" => matches(1),
+                    "regex-group" | "unparsed-entity-uri" | "unparsed-entity-public-id" => ctx.xslt && matches(1),
+                    "copy-of" => ctx.xslt && (matches(0) || matches(1)),
+                    "key" => ctx.xslt && (matches(2) || matches(3)),
                     "function-available" => matches(1) || matches(2),
                     _ => false,
                 })

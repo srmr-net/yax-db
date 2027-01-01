@@ -295,6 +295,9 @@ impl<'a, 'c> Parser<'a, 'c> {
         if self.context.xslt && name.uri == FN && name.local == "key" && matches!(arity, 2 | 3) {
             return Ok(());
         }
+        if self.context.xslt && name.uri == FN && name.local == "snapshot" && arity <= 1 {
+            return Err(Error::new(self.source, start, crate::query::ErrorCode::Unsupported, "XSLT snapshot()"));
+        }
         let put = name.uri == FN && name.local == "put";
         if put && (self.language != Language::XQuery || !matches!(arity, 2 | 3)) {
             return Err(Error::new(
