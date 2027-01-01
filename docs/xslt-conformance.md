@@ -168,9 +168,11 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 The experimental profile checks the selected entry and declared streamable
 modes. Streaming cases must have an incremental plan. Inspect `streamed`
 in the case details to distinguish reader execution from static errors.
-Of 2,819 additional cases, 56 passed result assertions, 26 passed with
-expected static errors, 189 failed and 2,548 were unsupported. The largest
-gaps are unclassified XPath expressions and missing reader plans.
+Of 2,819 additional cases, 65 passed result assertions, 60 passed with
+expected static errors, 189 failed and 2,505 were unsupported. No case
+stopped at unclassified XPath streamability. The main remaining blocker
+is missing incremental input plans (1,813 cases). Another 147 cases need
+XSLT instruction classification.
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

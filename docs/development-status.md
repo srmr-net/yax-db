@@ -180,7 +180,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   supports filtered child records, template dispatch, adjacent groups,
   iteration and explicit source readers. `transform_reader_into` writes
   incremental XML. Check `streams_input` before reading to avoid tree fallback.
-  Use `compile_streaming` for partial static checks. Event reductions,
+  Use `compile_streaming` for [XPath posture and sweep checks](xslt-design.md#xpath-classification),
+  including declared parameter types for stylesheet function calls. Event reductions,
   aggregate forks and nested record-local dispatch have reader plans.
   The opt-in streaming catalog tracks remaining gaps separately.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)

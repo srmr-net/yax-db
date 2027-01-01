@@ -635,6 +635,31 @@ it cannot classify. These partial posture and sweep checks do not
 guarantee an executable reader plan. Ordinary compilation continues to
 allow tree execution.
 
+### XPath classification
+
+The classifier tracks two properties from the [XSLT streamability rules](https://www.w3.org/TR/xslt-30/#streamability).
+Posture describes where the result nodes can occur. Sweep describes
+whether evaluating the expression advances the input.
+
+| Expression | Posture | Sweep |
+| --- | --- | --- |
+| `@id` | Grounded | Motionless |
+| `../..` | Climbing | Motionless |
+| `a union b` | Striding | Consuming |
+| `//a` | Crawling | Consuming |
+| `if (@flag) then count(a) else count(b)` | Grounded | Consuming |
+| `count(a) + count(b)` | Roaming | Free-ranging |
+
+Mutually exclusive branches may each consume input. Sequential operands
+compete for the same reader. A filter on streamed nodes must be motionless.
+For example, `a[@id]` can inspect the start tag, while `a[last()]` needs
+the sequence size. The classifier tracks local variable bindings, set
+operations, maps, arrays and functions that pass through node sequences.
+For unclassified stylesheet functions (XSLT 3.0 §19.8.5.1),
+an atomic parameter such as `xs:decimal*` atomizes streamed nodes. Passing
+them to an `element()*` parameter raises `XTSE3430`. Calls with unresolved
+signatures and streamed arguments remain unsupported. Classification alone never enables reader execution.
+
 ## Variables and parameters
 
 Use `xsl:variable` for global or local values. Supply stylesheet parameters

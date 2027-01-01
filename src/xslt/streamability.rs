@@ -33,7 +33,10 @@ impl Executable {
         }
         for (i, body) in self.program.bodies.iter().enumerate() {
             if entry.is_none_or(|id| id == i) || marked.contains(&i) {
-                check(body, marked.contains(&i))?;
+                if marked.contains(&i) && self.returns_streamed(body) {
+                    return Err(violation("streamed node returned from template"));
+                }
+                self.check(body, marked.contains(&i))?;
             }
         }
         Ok(())
@@ -42,159 +45,170 @@ impl Executable {
 fn violation(message: &str) -> Error {
     error("XTSE3430", message)
 }
-fn expr(q: &Query) -> Result<Usage> {
-    let value = q
-        .stream_usage()
-        .ok_or_else(|| unsupported("unclassified XPath streamability"))?;
-    if value.sweep == Sweep::FreeRanging {
-        return Err(violation("free-ranging XPath expression"));
+impl Executable {
+    fn stream_usage(&self, q: &Query) -> Option<Usage> {
+        q.stream_usage(&|name, arity, index| {
+            let function = self.program.functions.get(&(name.clone(), arity))?;
+            let param = function.params.get(index)?;
+            Some(param.ty.as_ref().is_some_and(BindingType::atomizes))
+        })
     }
-    Ok(value)
-}
-fn parts(segments: &[Segment]) -> Result<Usage> {
-    segments.iter().try_fold(Usage::GROUNDED, |u, p| match p {
-        Segment::Text(_) => Ok(u),
-        Segment::Expression(q) => Ok(u.then(expr(q)?.absorb())),
-    })
-}
-fn returns_streamed(body: &[Instruction]) -> bool {
-    body.iter().any(|ins| match ins {
-        Instruction::Sequence(q) => q
-            .stream_usage()
-            .is_some_and(|u| u.posture != Posture::Grounded),
-        Instruction::Block(b) | Instruction::Fork(b) => returns_streamed(b),
-        Instruction::ForEach(q, _, b) => {
-            q.stream_usage()
-                .is_some_and(|u| u.posture != Posture::Grounded)
-                && returns_streamed(b)
+
+    fn expr(&self, q: &Query) -> Result<Usage> {
+        let value = self
+            .stream_usage(q)
+            .ok_or_else(|| unsupported("unclassified XPath streamability"))?;
+        if value.sweep == Sweep::FreeRanging {
+            return Err(violation("free-ranging XPath expression"));
         }
-        Instruction::Iterate(it) => {
-            it.select
-                .stream_usage()
-                .is_some_and(|u| u.posture != Posture::Grounded)
-                && returns_streamed(&it.body)
-        }
-        Instruction::Choose(arms, b) => {
-            returns_streamed(b) || arms.iter().any(|(_, body)| returns_streamed(body))
-        }
-        _ => false,
-    })
-}
-fn check(body: &[Instruction], active: bool) -> Result<Usage> {
-    let mut usage = Usage::GROUNDED;
-    for ins in body {
-        let next = match ins {
-            Instruction::SourceDocument(_, _, _, stream, body) => {
-                if *stream && returns_streamed(body) {
-                    return Err(violation("streamed node returned from source-document"));
-                }
-                check(body, *stream)?;
-                Usage::GROUNDED
-            }
-            Instruction::Block(b)
-            | Instruction::Conditional(b)
-            | Instruction::OnEmpty(b)
-            | Instruction::OnNonEmpty(b)
-            | Instruction::WherePopulated(b) => check(b, active)?,
-            Instruction::Literal(_, attrs, b, _) => {
-                let mut value = Usage::GROUNDED;
-                if active {
-                    for (_, v) in attrs {
-                        value = value.then(parts(v)?);
-                    }
-                }
-                value.then(check(b, active)?)
-            }
-            Instruction::Fork(prongs) => {
-                let mut value = Usage::GROUNDED;
-                for prong in prongs {
-                    if check(std::slice::from_ref(prong), active)?.sweep == Sweep::Consuming {
-                        value = Usage::CONSUMING;
-                    }
-                }
-                value
-            }
-            Instruction::Choose(branches, otherwise) => {
-                let mut selected = check(otherwise, active)?;
-                let mut tests = Usage::GROUNDED;
-                for (test, b) in branches {
-                    if active {
-                        tests = tests.then(expr(test)?);
-                    }
-                    if check(b, active)?.sweep == Sweep::Consuming {
-                        selected = Usage::CONSUMING;
-                    }
-                }
-                tests.then(selected)
-            }
-            Instruction::ForEach(q, sorts, b) | Instruction::Group(q, _, sorts, b) => {
-                if !active {
-                    check(b, false)?;
-                    continue;
-                }
-                let sel = expr(q)?;
-                if sel.posture != Posture::Grounded && !sorts.is_empty() {
-                    return Err(violation("sorting streamed nodes"));
-                }
-                let inner = check(b, sel.posture != Posture::Grounded)?;
-                if sel.posture == Posture::Crawling && inner.sweep == Sweep::Consuming {
-                    return Err(violation("consuming overlapping descendants"));
-                }
-                if sel.sweep == Sweep::Consuming {
-                    Usage::CONSUMING
-                } else {
-                    inner
-                }
-            }
-            Instruction::Build(c) => {
-                let inner = check(&c.body, active)?;
-                if !active {
-                    continue;
-                }
-                let mut v = parts(&c.name)?;
-                if let Some(q) = &c.select {
-                    v = v.then(expr(q)?.absorb());
-                }
-                v.then(inner)
-            }
-            _ if !active => continue,
-            Instruction::Text(v) => parts(v)?,
-            Instruction::Value(q, v) => expr(q)?.absorb().then(parts(v)?),
-            Instruction::Sequence(q) => expr(q)?.absorb(),
-            Instruction::Bind(b) => match &b.init {
-                Initializer::Select(q) => {
-                    let u = expr(q)?;
-                    if u.posture != Posture::Grounded {
-                        return Err(violation("binding a streamed node without grounding it"));
-                    }
-                    u
-                }
-                Initializer::Body(b) => check(b, true)?,
-                _ => Usage::GROUNDED,
-            },
-            Instruction::Apply(q, _, _, sorts) => {
-                if !sorts.is_empty() {
-                    return Err(violation("sorting streamed nodes"));
-                }
-                if let Some(q) = q {
-                    expr(q)?.absorb()
-                } else {
-                    Usage::CONSUMING
-                }
+        Ok(value)
+    }
+    fn parts(&self, segments: &[Segment]) -> Result<Usage> {
+        segments.iter().try_fold(Usage::GROUNDED, |u, p| match p {
+            Segment::Text(_) => Ok(u),
+            Segment::Expression(q) => Ok(u.then(self.expr(q)?.absorb())),
+        })
+    }
+    fn returns_streamed(&self, body: &[Instruction]) -> bool {
+        body.iter().any(|ins| match ins {
+            Instruction::Sequence(q) => self
+                .stream_usage(q)
+                .is_some_and(|u| u.posture != Posture::Grounded),
+            Instruction::Block(b) | Instruction::Fork(b) => self.returns_streamed(b),
+            Instruction::ForEach(q, _, b) => {
+                self.stream_usage(q)
+                    .is_some_and(|u| u.posture != Posture::Grounded)
+                    && self.returns_streamed(b)
             }
             Instruction::Iterate(it) => {
-                let select = expr(&it.select)?;
-                check(&it.body, select.posture != Posture::Grounded)?;
-                select.absorb()
+                self.stream_usage(&it.select)
+                    .is_some_and(|u| u.posture != Posture::Grounded)
+                    && self.returns_streamed(&it.body)
             }
-            _ => return Err(unsupported("unclassified XSLT streamability")),
-        };
-        usage = usage.then(next);
-        if usage.sweep == Sweep::FreeRanging {
-            return Err(violation(
-                "multiple consuming operands in a sequence constructor",
-            ));
-        }
+            Instruction::Choose(arms, b) => {
+                self.returns_streamed(b) || arms.iter().any(|(_, body)| self.returns_streamed(body))
+            }
+            _ => false,
+        })
     }
-    Ok(usage)
+    fn check(&self, body: &[Instruction], active: bool) -> Result<Usage> {
+        let mut usage = Usage::GROUNDED;
+        for ins in body {
+            let next = match ins {
+                Instruction::SourceDocument(_, _, _, stream, body) => {
+                    if *stream && self.returns_streamed(body) {
+                        return Err(violation("streamed node returned from source-document"));
+                    }
+                    self.check(body, *stream)?;
+                    Usage::GROUNDED
+                }
+                Instruction::Block(b)
+                | Instruction::Conditional(b)
+                | Instruction::OnEmpty(b)
+                | Instruction::OnNonEmpty(b)
+                | Instruction::WherePopulated(b) => self.check(b, active)?,
+                Instruction::Literal(_, attrs, b, _) => {
+                    let mut value = Usage::GROUNDED;
+                    if active {
+                        for (_, v) in attrs {
+                            value = value.then(self.parts(v)?);
+                        }
+                    }
+                    value.then(self.check(b, active)?)
+                }
+                Instruction::Fork(prongs) => {
+                    let mut value = Usage::GROUNDED;
+                    for prong in prongs {
+                        if self.check(std::slice::from_ref(prong), active)?.sweep
+                            == Sweep::Consuming
+                        {
+                            value = Usage::CONSUMING;
+                        }
+                    }
+                    value
+                }
+                Instruction::Choose(branches, otherwise) => {
+                    let mut selected = self.check(otherwise, active)?;
+                    let mut tests = Usage::GROUNDED;
+                    for (test, b) in branches {
+                        if active {
+                            tests = tests.then(self.expr(test)?);
+                        }
+                        if self.check(b, active)?.sweep == Sweep::Consuming {
+                            selected = Usage::CONSUMING;
+                        }
+                    }
+                    tests.then(selected)
+                }
+                Instruction::ForEach(q, sorts, b) | Instruction::Group(q, _, sorts, b) => {
+                    if !active {
+                        self.check(b, false)?;
+                        continue;
+                    }
+                    let sel = self.expr(q)?;
+                    if sel.posture != Posture::Grounded && !sorts.is_empty() {
+                        return Err(violation("sorting streamed nodes"));
+                    }
+                    let inner = self.check(b, sel.posture != Posture::Grounded)?;
+                    if sel.posture == Posture::Crawling && inner.sweep == Sweep::Consuming {
+                        return Err(violation("consuming overlapping descendants"));
+                    }
+                    if sel.sweep == Sweep::Consuming {
+                        Usage::CONSUMING
+                    } else {
+                        inner
+                    }
+                }
+                Instruction::Build(c) => {
+                    let inner = self.check(&c.body, active)?;
+                    if !active {
+                        continue;
+                    }
+                    let mut v = self.parts(&c.name)?;
+                    if let Some(q) = &c.select {
+                        v = v.then(self.expr(q)?.absorb());
+                    }
+                    v.then(inner)
+                }
+                _ if !active => continue,
+                Instruction::Text(v) => self.parts(v)?,
+                Instruction::Value(q, v) => self.expr(q)?.absorb().then(self.parts(v)?),
+                Instruction::Sequence(q) => self.expr(q)?.absorb(),
+                Instruction::Bind(b) => match &b.init {
+                    Initializer::Select(q) => {
+                        let u = self.expr(q)?;
+                        if u.posture != Posture::Grounded {
+                            return Err(violation("binding a streamed node without grounding it"));
+                        }
+                        u
+                    }
+                    Initializer::Body(b) => self.check(b, true)?,
+                    _ => Usage::GROUNDED,
+                },
+                Instruction::Apply(q, _, _, sorts) => {
+                    if !sorts.is_empty() {
+                        return Err(violation("sorting streamed nodes"));
+                    }
+                    if let Some(q) = q {
+                        self.expr(q)?.absorb()
+                    } else {
+                        Usage::CONSUMING
+                    }
+                }
+                Instruction::Iterate(it) => {
+                    let select = self.expr(&it.select)?;
+                    self.check(&it.body, select.posture != Posture::Grounded)?;
+                    select.absorb()
+                }
+                _ => return Err(unsupported("unclassified XSLT streamability")),
+            };
+            usage = usage.then(next);
+            if usage.sweep == Sweep::FreeRanging {
+                return Err(violation(
+                    "multiple consuming operands in a sequence constructor",
+                ));
+            }
+        }
+        Ok(usage)
+    }
 }

@@ -3685,3 +3685,31 @@ fn streaming_nested_dispatch_and_direct_output() {
         compare_stream(&style, "<r/>");
     }
 }
+
+#[test]
+fn streaming_function_arguments_follow_the_declared_parameter_type() {
+    let style = sheet(
+        r#"<x:mode streamable="yes"/>
+        <x:function name="p:count" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+            <x:param name="values" as="xs:decimal*"/>
+            <x:sequence select="count($values)"/>
+        </x:function>
+        <x:template match="/"><out><x:value-of select="p:count(r/item)"/></out></x:template>"#,
+    );
+    Compiler::compile_streaming(&style).unwrap();
+    for ty in ["element()*", "item()*"] {
+        let invalid = style.replace("xs:decimal*", ty);
+        assert_eq!(
+            Compiler::compile_streaming(&invalid).unwrap_err().code,
+            "XTSE3430"
+        );
+    }
+    let escaping = sheet(
+        r#"<x:mode streamable="yes"/>
+        <x:template match="r"><x:sequence select="if (lang('en')) then a else b"/></x:template>"#,
+    );
+    assert_eq!(
+        Compiler::compile_streaming(&escaping).unwrap_err().code,
+        "XTSE3430"
+    );
+}

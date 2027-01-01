@@ -334,6 +334,7 @@ pub(crate) enum Posture {
     Striding,
     Crawling,
     Climbing,
+    Roaming,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Sweep {
@@ -356,7 +357,7 @@ impl Usage {
         sweep: Sweep::Consuming,
     };
     pub const FREE: Self = Self {
-        posture: Posture::Grounded,
+        posture: Posture::Roaming,
         sweep: Sweep::FreeRanging,
     };
     pub fn then(self, next: Self) -> Self {
@@ -385,12 +386,38 @@ impl Usage {
         }
     }
 }
-impl Query {
-    pub(crate) fn stream_usage(&self) -> Option<Usage> {
-        usage(&self.expr)
+impl super::BindingType {
+    pub(crate) fn atomizes(&self) -> bool {
+        use super::types::{ItemType, SequenceType};
+        matches!(
+            self.0,
+            SequenceType::Items(ItemType::Atomic(_) | ItemType::Schema(..), _)
+        )
     }
 }
-fn usage(expr: &Expr) -> Option<Usage> {
+
+// A missing signature is distinct from an untyped (item()*) parameter.
+type Atomizes<'a> = dyn Fn(&super::QName, usize, usize) -> Option<bool> + 'a;
+
+impl Query {
+    pub(crate) fn stream_usage(&self, atomizes: &Atomizes<'_>) -> Option<Usage> {
+        let result = usage(&self.expr, &[], false, atomizes)?;
+        Some(if result.sweep == Sweep::FreeRanging {
+            Usage::FREE
+        } else {
+            result
+        })
+    }
+}
+// Bindings outside XPath are grounded by the stylesheet checker. A local
+// range variable, however, may designate the current streamed item.
+fn usage(
+    expr: &Expr,
+    bindings: &[(&super::QName, Posture)],
+    nested: bool,
+    atomizes: &Atomizes<'_>,
+) -> Option<Usage> {
+    let classify = |e: &Expr| usage(e, bindings, nested, atomizes);
     use Posture::*;
     use Sweep::*;
     let focus = Usage {
@@ -399,21 +426,91 @@ fn usage(expr: &Expr) -> Option<Usage> {
     };
     let operands = |args: &[Expr]| {
         args.iter()
-            .try_fold(Usage::GROUNDED, |a, e| Some(a.then(usage(e)?.absorb())))
+            .try_fold(Usage::GROUNDED, |a, e| Some(a.then(classify(e)?.absorb())))
     };
     Some(match &expr.kind {
-        Kind::Literal(_) => Usage::GROUNDED,
+        Kind::Literal(_) | Kind::Reference(..) => Usage::GROUNDED,
+        Kind::Variable(n) => Usage {
+            posture: bindings
+                .iter()
+                .rev()
+                .find(|(name, _)| *name == n)
+                .map_or(Grounded, |(_, p)| *p),
+            sweep: Motionless,
+        },
         Kind::Context => focus,
+        Kind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let test = classify(condition)?;
+            let a = classify(then_branch)?;
+            let b = classify(else_branch)?;
+            test.then(alternative(a, b))
+        }
+        Kind::Let(name, init, body) => {
+            let init = classify(init)?;
+            if init.posture != Grounded {
+                return Some(Usage::FREE);
+            }
+            let mut scope = bindings.to_vec();
+            scope.push((name, Grounded));
+            init.then(usage(body, &scope, nested, atomizes)?)
+        }
+        Kind::For(binding, input, body) | Kind::Quantified(_, binding, input, body) => {
+            let input = classify(input)?;
+            let mut scope = bindings.to_vec();
+            scope.push((&binding.name, input.posture));
+            if let Some(pos) = &binding.position {
+                scope.push((pos, Grounded));
+            }
+            let result = usage(body, &scope, nested, atomizes)?;
+            if result.sweep != Motionless {
+                return Some(Usage::FREE);
+            }
+            if matches!(expr.kind, Kind::Quantified(..)) {
+                input.then(Usage::GROUNDED)
+            } else {
+                input.then(result)
+            }
+        }
+        Kind::Type(op, e) => {
+            let value = classify(e)?;
+            match op {
+                super::types::Operator::Cast { .. } => value.absorb(),
+                super::types::Operator::Instance(_) => value.then(Usage::GROUNDED),
+                _ => value,
+            }
+        }
+        Kind::Filter(base, tests) => {
+            let base = classify(base)?;
+            if base.posture != Grounded {
+                for test in tests {
+                    if usage(test, bindings, true, atomizes)?.sweep != Motionless {
+                        return Some(Usage::FREE);
+                    }
+                }
+            }
+            base
+        }
         Kind::Path(start, steps) => {
             let mut value = match start {
-                Start::Input(e) => usage(e)?,
+                Start::Input(e) => classify(e)?,
+                Start::Root if nested => Usage {
+                    posture: Climbing,
+                    sweep: Motionless,
+                },
                 Start::Root | Start::Focus => focus,
             };
             for s in steps {
-                if value.posture == Grounded {
+                if value.posture == Grounded || value.sweep == FreeRanging {
                     break;
                 }
                 if s.deep {
+                    if value.posture == Climbing {
+                        return Some(Usage::FREE);
+                    }
                     value = Usage {
                         posture: Crawling,
                         sweep: Consuming,
@@ -436,39 +533,418 @@ fn usage(expr: &Expr) -> Option<Usage> {
                     }
                     _ => return Some(Usage::FREE),
                 }
+                // Leaf nodes have no descendants, even on a descendant axis.
+                let leaf = matches!(s.test, Test::Text | Test::Comment | Test::Pi(_));
+                if leaf && value.posture == Crawling {
+                    value.posture = Striding;
+                }
                 for pred in &s.predicates {
-                    if value.posture != Grounded && usage(pred)?.sweep != Motionless {
+                    if leaf && leaf_predicate(pred) {
+                        continue;
+                    }
+                    if value.posture != Grounded
+                        && usage(pred, bindings, true, atomizes)?.sweep != Motionless
+                    {
                         return Some(Usage::FREE);
                     }
                 }
             }
             value
         }
-        Kind::Unary(_, e) | Kind::Constructor(_, e) => usage(e)?.absorb(),
-        Kind::Binary(op, _, _)
-            if matches!(op.as_str(), "union" | "|" | "intersect" | "except" | "!") =>
+        Kind::Unary(_, e) | Kind::Constructor(_, e) => classify(e)?.absorb(),
+        Kind::ComputedStep { input, step, .. } | Kind::Binary(_, input, step)
+            if matches!(&expr.kind, Kind::ComputedStep { .. })
+                || matches!(&expr.kind,Kind::Binary(op,..) if op=="!") =>
         {
-            return None;
-        }
-        Kind::Binary(_, a, b) => usage(a)?.absorb().then(usage(b)?.absorb()),
-        Kind::Sequence(args) => operands(args)?,
-        Kind::Call(n, args) => {
-            let first = || args.first().map_or(Some(focus), usage);
-            match n.as_str() {
-                "name" | "local-name" | "namespace-uri" | "count" | "exists" | "empty"
-                | "boolean" | "not" => Usage {
-                    posture: Grounded,
-                    sweep: first()?.sweep,
+            let left = classify(input)?;
+            if left.posture == Grounded || left.sweep == FreeRanging {
+                return Some(left);
+            }
+            let right = usage(step, bindings, true, atomizes)?;
+            if right.sweep == FreeRanging || (right.sweep == Consuming && left.posture != Striding)
+            {
+                return Some(Usage::FREE);
+            }
+            Usage {
+                posture: if right.posture == Striding {
+                    left.posture
+                } else {
+                    right.posture
                 },
-                "position" | "true" | "false" | "xslt:accumulator-before" => Usage::GROUNDED,
-                "xslt:accumulator-after" => Usage::GROUNDED,
+                sweep: if right.sweep == Consuming {
+                    Consuming
+                } else {
+                    left.sweep
+                },
+            }
+        }
+        Kind::Binary(op, a, b) if matches!(op.as_str(), "union" | "|" | "intersect" | "except") => {
+            let left = classify(a)?;
+            let right = classify(b)?;
+            let mut combined = alternative(left, right);
+            if matches!(
+                (left.posture, right.posture),
+                (Climbing, Striding | Crawling) | (Striding | Crawling, Climbing)
+            ) {
+                return Some(Usage::FREE);
+            }
+            if combined.posture == Striding
+                && matches!(op.as_str(), "union" | "|")
+                && left.posture == right.posture
+                && !same_path_depth(a, b)
+            {
+                combined.posture = Crawling;
+            }
+            combined
+        }
+        Kind::Binary(op, a, b) if matches!(op.as_str(), "and" | "or" | "is" | "<<" | ">>") => {
+            classify(a)?.then(classify(b)?).then(Usage::GROUNDED)
+        }
+        Kind::Binary(_, a, b) => classify(a)?.absorb().then(classify(b)?.absorb()),
+        Kind::Sequence(args) => {
+            let mut combined = Usage::GROUNDED;
+            for item in args {
+                let next = classify(item)?;
+                let posture = alternative(combined, next).posture;
+                combined = combined.then(next);
+                combined.posture = posture;
+            }
+            combined
+        }
+        Kind::Array(items, _) => grounded_members(items.iter(), classify)?,
+        Kind::Map(entries) => {
+            // Each entry is an independent fork. Its key is atomized, while
+            // the value must be safe to retain after the stream advances.
+            let mut combined = Usage::GROUNDED;
+            for (key, value) in entries {
+                let value = classify(value)?;
+                if value.posture != Grounded {
+                    return Some(Usage::FREE);
+                }
+                combined = alternative(combined, classify(key)?.absorb().then(value));
+            }
+            combined
+        }
+        Kind::Lookup(source, key) => {
+            let value = classify(source)?;
+            if value.posture != Grounded {
+                return Some(Usage::FREE);
+            }
+            if let Some(key) = key {
+                value.then(classify(key)?.absorb())
+            } else {
+                value
+            }
+        }
+        Kind::Invoke(target, args) => {
+            let mut value = classify(target)?;
+            if value.posture != Grounded {
+                return None;
+            }
+            for (index, arg) in args.iter().enumerate() {
+                let Some(arg) = arg else { continue };
+                let mut argument = classify(arg)?;
+                if argument.posture != Grounded {
+                    let Kind::Reference(name, arity) = &target.kind else {
+                        return None;
+                    };
+                    if !atomizes(name, *arity, index)? {
+                        return Some(Usage::FREE);
+                    }
+                    argument = argument.absorb();
+                }
+                value = value.then(argument);
+            }
+            value
+        }
+        Kind::Call(n, args) => {
+            let first = || args.first().map_or(Some(focus), classify);
+            match n.as_str() {
+                // Inspection observes node identity or metadata without reading descendants.
+                "name" | "local-name" | "namespace-uri" | "node-name" | "base-uri"
+                | "document-uri" | "generate-id" | "nilled" | "path" | "count" | "exists"
+                | "empty" | "boolean" | "not" | "has-children" | "in-scope-prefixes" => {
+                    first()?.then(Usage::GROUNDED)
+                }
+                "position"
+                | "true"
+                | "false"
+                | "current-date"
+                | "current-time"
+                | "current-dateTime"
+                | "implicit-timezone"
+                | "current-grouping-key"
+                | "current-merge-key"
+                | "static-base-uri"
+                | "default-collation" => Usage::GROUNDED,
+                "lang" => {
+                    let language = classify(args.first()?)?.absorb();
+                    let node = args.get(1).map_or(Some(focus), classify)?;
+                    language.then(node).then(Usage::GROUNDED)
+                }
+                "last" => Usage::FREE,
+                "current" => {
+                    if nested {
+                        Usage {
+                            posture: Climbing,
+                            sweep: Motionless,
+                        }
+                    } else {
+                        focus
+                    }
+                }
+                "current-group" | "current-merge-group" => focus,
+                "root" => {
+                    let mut value = first()?;
+                    if value.posture != Grounded && (nested || !args.is_empty()) {
+                        value.posture = Climbing;
+                    }
+                    value
+                }
+                "xslt:accumulator-before" | "xslt:accumulator-after" => operands(args)?,
                 "snapshot" | "copy-of" | "data" | "string" | "number" | "string-length"
                 | "normalize-space" => first()?.absorb(),
-                "avg" | "min" | "max" | "sum" | "concat" | "string-join" | "upper-case"
-                | "lower-case" => operands(args)?,
+                // These functions transmit nodes, including their stream dependencies.
+                "head" | "tail" | "exactly-one" | "zero-or-one" | "one-or-more" | "subsequence"
+                | "remove" | "unordered" | "trace" | "outermost" => {
+                    let mut value = first()?;
+                    let other = operands(&args[1..])?;
+                    value.sweep = value.then(other).sweep;
+                    if n == "outermost" && value.posture == Crawling {
+                        value.posture = Striding;
+                    }
+                    value
+                }
+                "insert-before" => {
+                    let [a, index, b] = args.as_slice() else {
+                        return None;
+                    };
+                    let a = classify(a)?;
+                    let b = classify(b)?;
+                    let mut result = a.then(classify(index)?.absorb()).then(b);
+                    result.posture = alternative(a, b).posture;
+                    result
+                }
+                "reverse" | "innermost" => {
+                    let value = first()?;
+                    if value.posture == Grounded {
+                        value
+                    } else {
+                        Usage::FREE
+                    }
+                }
+                "avg"
+                | "min"
+                | "max"
+                | "sum"
+                | "concat"
+                | "string-join"
+                | "upper-case"
+                | "lower-case"
+                | "deep-equal"
+                | "index-of"
+                | "distinct-values"
+                | "codepoints-to-string"
+                | "string-to-codepoints"
+                | "starts-with"
+                | "ends-with"
+                | "contains"
+                | "substring"
+                | "substring-before"
+                | "substring-after"
+                | "translate"
+                | "normalize-unicode"
+                | "compare"
+                | "codepoint-equal"
+                | "matches"
+                | "replace"
+                | "tokenize"
+                | "analyze-string"
+                | "abs"
+                | "round"
+                | "round-half-to-even"
+                | "ceiling"
+                | "floor"
+                | "format-number"
+                | "format-integer"
+                | "format-date"
+                | "format-time"
+                | "format-dateTime"
+                | "xml-to-json"
+                | "json-to-xml"
+                | "parse-json"
+                | "parse-xml"
+                | "serialize"
+                | "resolve-uri"
+                | "encode-for-uri"
+                | "iri-to-uri"
+                | "escape-html-uri"
+                | "system-property"
+                | "function-available"
+                | "element-available"
+                | "type-available"
+                | "namespace-uri-from-QName"
+                | "local-name-from-QName"
+                | "prefix-from-QName"
+                | "QName"
+                | "error"
+                | "doc"
+                | "doc-available"
+                | "unparsed-text"
+                | "unparsed-text-lines"
+                | "unparsed-text-available"
+                | "xslt:unparsed-entity-uri"
+                | "xslt:unparsed-entity-public-id"
+                | "xslt:system-property"
+                | "xslt:element-available"
+                | "xslt:function-available"
+                | "xslt:type-available"
+                | "xslt:key"
+                | "array:size"
+                | "array:get"
+                | "array:flatten"
+                | "map:size"
+                | "map:get"
+                | "map:contains"
+                | "map:keys"
+                | "map:merge"
+                | "map:remove"
+                | "year-from-date"
+                | "month-from-date"
+                | "day-from-date"
+                | "year-from-dateTime"
+                | "month-from-dateTime"
+                | "day-from-dateTime" => operands(args)?,
+                "map:entry" | "map:put" | "array:append" | "array:put" => {
+                    let (value, prefix) = args.split_last()?;
+                    let value = classify(value)?;
+                    if value.posture != Grounded {
+                        return Some(Usage::FREE);
+                    }
+                    operands(prefix)?.then(value)
+                }
                 _ => return None,
             }
         }
         _ => return None,
     })
+}
+
+fn same_path_depth(a: &Expr, b: &Expr) -> bool {
+    let depth = |expr: &Expr| {
+        let Kind::Path(start, steps) = &expr.kind else {
+            return None;
+        };
+        if matches!(start, Start::Input(_))
+            || !steps
+                .iter()
+                .all(|s| !s.deep && matches!(s.axis, Axis::Child | Axis::SelfNode))
+        {
+            return None;
+        }
+        Some((
+            matches!(start, Start::Root),
+            steps.iter().filter(|s| s.axis == Axis::Child).count(),
+        ))
+    };
+    depth(a).is_some_and(|d| Some(d) == depth(b))
+}
+
+// The string value of a text, comment or PI node is already available
+// at the event. Keep navigation and focus-size tests on the normal path.
+fn leaf_predicate(e: &Expr) -> bool {
+    match &e.kind {
+        Kind::Context | Kind::Literal(_) => true,
+        Kind::Path(Start::Focus, steps) => steps
+            .iter()
+            .all(|s| s.axis == Axis::SelfNode && s.predicates.is_empty()),
+        Kind::Binary(_, a, b) => leaf_predicate(a) && leaf_predicate(b),
+        Kind::Unary(_, e) | Kind::Constructor(_, e) => leaf_predicate(e),
+        Kind::Call(n, args) => {
+            matches!(
+                n.as_str(),
+                "string" | "data" | "number" | "matches" | "normalize-space" | "string-length"
+            ) && args.iter().all(leaf_predicate)
+        }
+        _ => false,
+    }
+}
+
+fn grounded_members<'a>(
+    items: impl Iterator<Item = &'a Expr>,
+    classify: impl Fn(&Expr) -> Option<Usage>,
+) -> Option<Usage> {
+    let mut result = Usage::GROUNDED;
+    for item in items {
+        let member = classify(item)?;
+        if member.posture != Posture::Grounded {
+            return Some(Usage::FREE);
+        }
+        result = result.then(member);
+    }
+    Some(result)
+}
+
+// Mutually exclusive branches can each consume the same input.
+fn alternative(a: Usage, b: Usage) -> Usage {
+    use Posture::*;
+    use Sweep::*;
+    let posture = match (a.posture, b.posture) {
+        (Roaming, _) | (_, Roaming) => Roaming,
+        (Grounded, p) | (p, Grounded) => p,
+        (Climbing, _) | (_, Climbing) => Climbing,
+        (Crawling, _) | (_, Crawling) => Crawling,
+        _ => Striding,
+    };
+    let sweep = match (a.sweep, b.sweep) {
+        (FreeRanging, _) | (_, FreeRanging) => FreeRanging,
+        (Consuming, _) | (_, Consuming) => Consuming,
+        _ => Motionless,
+    };
+    Usage { posture, sweep }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Posture::*, Query, Sweep::*};
+
+    #[test]
+    fn xpath_streamability() {
+        for (source, posture, sweep) in [
+            ("if (@a) then a else b", Striding, Consuming),
+            ("if (a) then b else ()", Roaming, FreeRanging),
+            ("count((a | b))", Grounded, Consuming),
+            ("outermost(//a)", Striding, Consuming),
+            ("//a/text()[. = 'ok']", Striding, Consuming),
+            ("a | b", Striding, Consuming),
+            ("a | b/c", Crawling, Consuming),
+            ("map{'a': string(a), 'b': string(b)}", Grounded, Consuming),
+            (
+                "let $m := map{'x': count(a)} return $m('x')",
+                Grounded,
+                Consuming,
+            ),
+            ("array:size([data(a)])", Grounded, Consuming),
+            ("(a)[@id]", Striding, Consuming),
+            ("(a)[last()]", Roaming, FreeRanging),
+            ("a ! string(.)", Grounded, Consuming),
+            ("//a ! string(.)", Roaming, FreeRanging),
+            ("subsequence(a, 1, 3)", Striding, Consuming),
+            ("reverse(a)", Roaming, FreeRanging),
+            ("reverse((1, 2))", Grounded, Motionless),
+            ("[data(a), @id]", Grounded, Consuming),
+            ("map{'key': a}", Roaming, FreeRanging),
+            ("let $x := count(a) return $x + 1", Grounded, Consuming),
+            ("for $x in a return $x/@id", Grounded, Consuming),
+            ("a instance of node()*", Grounded, Consuming),
+            ("string(../@id)", Grounded, Motionless),
+            ("count(../a)", Roaming, FreeRanging),
+        ] {
+            let u = Query::xpath(source)
+                .unwrap()
+                .stream_usage(&|_, _, _| None)
+                .unwrap_or_else(|| panic!("{source}"));
+            assert_eq!((u.posture, u.sweep), (posture, sweep), "{source}");
+        }
+    }
 }
