@@ -155,7 +155,7 @@ the final `/@id` step. Common values with many matches will cost more.
 
 ## Streaming query execution
 
-Run the four workloads in release mode. Use the second command to exceed
+Run the four query and two XSLT workloads in release mode. Use the second command to exceed
 the one-million-item limit for collecting a stream into a vector.
 
 ```sh
@@ -168,7 +168,22 @@ before timing evaluation, verifies the result and reads peak resident
 memory from Linux `/proc/self/status` (`VmHWM`). Peak RSS includes process
 startup and compilation. Other platforms report memory as unavailable.
 
-All four workloads compute `for $i in 1 to $n return $i + 1`. The first
+The XSLT workloads generate fixed-size XML records incrementally. They
+count the serialized bytes without retaining them in the destination.
+`xslt-tree` keeps the result tree and then exports it. `xslt-writer`
+emits each result batch immediately. Both stream the input. Select one
+workload with `YAX_STREAM_CASE=xslt-writer` or `YAX_STREAM_CASE=xslt-tree`.
+
+A single release-mode Linux run produced these measurements. Each output
+contains one element per record. The writer reduced peak memory at the
+larger size and spent more time serializing batches.
+
+| Records | Writer time | Writer peak RSS | Buffered result time | Buffered peak RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 0.058 s | 10,764 KiB | 0.043 s | 11,664 KiB |
+| 100,000 | 0.593 s | 10,468 KiB | 0.415 s | 21,028 KiB |
+
+The four query workloads compute `for $i in 1 to $n return $i + 1`. The first
 sums the values directly. The next two bind them with `let` and evaluate
 `sum($x)` or `sum($x) + count($x)`. The comparison checks equality with
 the final value, forcing a full traversal. Throughput counts original

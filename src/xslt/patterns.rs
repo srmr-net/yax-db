@@ -239,6 +239,13 @@ impl Pattern {
         Ok((Self { anchored, steps }, priority))
     }
 
+    pub fn record_local(&self) -> bool {
+        self.steps.iter().all(|s| {
+            s.filter.is_none()
+                && s.singleton.is_none()
+                && !matches!(s.test, Test::Key(_) | Test::Alternatives(_))
+        })
+    }
     pub fn document_only(&self) -> bool {
         self.steps.is_empty()
     }

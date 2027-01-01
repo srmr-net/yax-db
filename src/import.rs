@@ -137,24 +137,31 @@ impl Document {
 
     // Only transient XDM document nodes may contain arbitrary fragments.
     pub(crate) fn read_xml(input: impl BufRead, fragment: bool) -> Result<Self, ImportError> {
-        Self::read_parts(input, fragment, None)
+        Self::read_parts(input, fragment, 0)
+            .next()
+            .expect("whole XML input yields a document or an error")
     }
 
-    // Give the consumer a complete document with the original root and
-    // one child element. Returning false stops before the next record.
-    pub(crate) fn read_records(
-        input: impl BufRead,
-        visit: &mut dyn FnMut(Document) -> bool,
-    ) -> Result<(), ImportError> {
-        Self::read_parts(encoding::reader(input, false)?, false, Some(visit)).map(drop)
+    /// Pull one subtree at the requested depth, retaining its ancestors and
+    /// namespace context. Each merge input can advance independently.
+    pub(crate) fn records_from<'r>(
+        input: impl BufRead + 'r,
+        split_depth: usize,
+    ) -> Result<impl Iterator<Item = Result<Self, ImportError>> + 'r, ImportError> {
+        debug_assert!(split_depth >= 2);
+        Ok(Self::read_parts(
+            encoding::reader(input, false)?,
+            false,
+            split_depth,
+        ))
     }
 
     fn read_parts(
         input: impl BufRead,
         fragment: bool,
-        mut visit: Option<&mut dyn FnMut(Document) -> bool>,
-    ) -> Result<Self, ImportError> {
-        let mut root = None;
+        split_depth: usize,
+    ) -> impl Iterator<Item = Result<Self, ImportError>> {
+        let mut ancestors = Vec::new();
         let mut reader = NsReader::from_reader(input);
         reader.config_mut().enable_all_checks(true);
         reader.config_mut().expand_empty_elements = true;
@@ -167,107 +174,133 @@ impl Document {
         let mut text = String::new();
         let mut depth = 0;
         let mut first = true;
-        loop {
-            buf.clear();
-            let event = reader.read_event_into(&mut buf)?;
-            // Text, CDATA and references form one logical XPath text node.
-            if !text.is_empty()
-                && !matches!(
-                    event,
-                    Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)
-                )
-            {
-                valid_chars(&text)?;
-                if visit.is_none() || depth > 1 {
-                    builder.text(&text)?;
-                }
-                text.clear();
+        let mut finished = false;
+        std::iter::from_fn(move || {
+            if finished {
+                return None;
             }
-            match event {
-                Event::Start(tag) => {
-                    if depth >= MAX_DEPTH {
-                        return Err(Invalid("XML nesting limit exceeded"));
-                    }
-                    if depth == 0 && visit.is_some() {
-                        root = Some((reader.resolver().clone(), tag.to_owned()));
-                    }
-                    start(&mut builder, reader.resolver(), &tag)?;
-                    depth += 1;
-                }
-                Event::Empty(_) => return Err(Invalid("unexpected unexpanded empty element")),
-                Event::End(_) => {
-                    builder.end_element()?;
-                    depth -= 1;
-                    if depth == 1
-                        && let Some(consume) = &mut visit
+            let mut next = || -> Result<Option<Self>, ImportError> {
+                loop {
+                    buf.clear();
+                    let event = reader.read_event_into(&mut buf)?;
+                    // Text, CDATA and references form one logical XPath text node.
+                    if !text.is_empty()
+                        && !matches!(
+                            event,
+                            Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)
+                        )
                     {
-                        builder.end_element()?;
-                        let record = std::mem::take(&mut builder).finish()?;
-                        let (resolver, tag) =
-                            root.as_ref().ok_or(Invalid("missing document element"))?;
-                        start(&mut builder, resolver, tag)?;
-                        if !consume(record) {
+                        valid_chars(&text)?;
+                        if depth >= split_depth {
+                            builder.text(&text)?;
+                        }
+                        text.clear();
+                    }
+                    match event {
+                        Event::Start(tag) => {
+                            if depth >= MAX_DEPTH {
+                                return Err(Invalid("XML nesting limit exceeded"));
+                            }
+                            if depth + 1 < split_depth {
+                                ancestors.push((reader.resolver().clone(), tag.to_owned()));
+                            }
+                            start(&mut builder, reader.resolver(), &tag)?;
+                            depth += 1;
+                        }
+                        Event::Empty(_) => {
+                            return Err(Invalid("unexpected unexpanded empty element"));
+                        }
+                        Event::End(_) => {
                             builder.end_element()?;
-                            return Ok(builder.finish()?);
+                            depth -= 1;
+                            if depth + 1 < split_depth {
+                                ancestors.pop();
+                            }
+                            if depth > 0 && depth < split_depth {
+                                // Discard completed ancestors as well as emitted records.
+                                // Otherwise a run of empty containers grows the builder.
+                                let mut completed = std::mem::take(&mut builder);
+                                for (resolver, tag) in &ancestors {
+                                    start(&mut builder, resolver, tag)?;
+                                }
+                                if depth + 1 == split_depth {
+                                    for _ in &ancestors {
+                                        completed.end_element()?;
+                                    }
+                                    return Ok(Some(completed.finish()?));
+                                }
+                            }
+                        }
+                        Event::Text(t) => {
+                            let s = t.xml10_content();
+                            if s.contains("]]>") {
+                                return Err(Invalid("unexpected CDATA terminator"));
+                            }
+                            if depth > 0 || fragment {
+                                text.push_str(&s);
+                            } else if !s.trim_matches(SPACE).is_empty() {
+                                return Err(Invalid("text outside root"));
+                            }
+                        }
+                        Event::CData(t) if depth > 0 || fragment => {
+                            text.push_str(&t.xml10_content())
+                        }
+                        Event::GeneralRef(r) if depth > 0 || fragment => {
+                            if let Some(c) = r.resolve_char_ref()? {
+                                text.push(c);
+                            } else {
+                                text.push_str(
+                                    resolve_predefined_entity(&r)
+                                        .ok_or(Invalid("unknown XML entity"))?,
+                                );
+                            }
+                        }
+                        Event::CData(_) | Event::GeneralRef(_) => {
+                            return Err(Invalid("content outside root"));
+                        }
+                        Event::Comment(c) => {
+                            let s = c.xml10_content();
+                            valid_chars(&s)?;
+                            if depth >= split_depth {
+                                builder.comment(&s)?;
+                            }
+                        }
+                        Event::PI(pi) => {
+                            if !ncname(pi.target()) || pi.target().eq_ignore_ascii_case("xml") {
+                                return Err(Invalid("invalid processing instruction target"));
+                            }
+                            let data = pi.content().trim_start_matches(SPACE);
+                            valid_chars(data)?;
+                            if depth >= split_depth {
+                                builder.processing_instruction(
+                                    pi.target(),
+                                    &data.replace("\r\n", "\n").replace('\r', "\n"),
+                                )?;
+                            }
+                        }
+                        Event::Decl(d) => {
+                            if fragment && (d.encoding().is_none() || d.standalone().is_some()) {
+                                return Err(Invalid("invalid XML text declaration"));
+                            }
+                            if !first || d.version()? != "1.0" {
+                                return Err(Invalid("expected XML 1.0 declaration at start"));
+                            }
+                        }
+                        Event::DocType(_) => return Err(Invalid("DTDs are disabled")),
+                        Event::Eof => {
+                            finished = true;
+                            let doc = std::mem::take(&mut builder).finish()?;
+                            return Ok((split_depth == 0).then_some(doc));
                         }
                     }
+                    first = false;
                 }
-                Event::Text(t) => {
-                    let s = t.xml10_content();
-                    if s.contains("]]>") {
-                        return Err(Invalid("unexpected CDATA terminator"));
-                    }
-                    if depth > 0 || fragment {
-                        text.push_str(&s);
-                    } else if !s.trim_matches(SPACE).is_empty() {
-                        return Err(Invalid("text outside root"));
-                    }
-                }
-                Event::CData(t) if depth > 0 || fragment => text.push_str(&t.xml10_content()),
-                Event::GeneralRef(r) if depth > 0 || fragment => {
-                    if let Some(c) = r.resolve_char_ref()? {
-                        text.push(c);
-                    } else {
-                        text.push_str(
-                            resolve_predefined_entity(&r).ok_or(Invalid("unknown XML entity"))?,
-                        );
-                    }
-                }
-                Event::CData(_) | Event::GeneralRef(_) => {
-                    return Err(Invalid("content outside root"));
-                }
-                Event::Comment(c) => {
-                    let s = c.xml10_content();
-                    valid_chars(&s)?;
-                    if visit.is_none() || depth > 1 {
-                        builder.comment(&s)?;
-                    }
-                }
-                Event::PI(pi) => {
-                    if !ncname(pi.target()) || pi.target().eq_ignore_ascii_case("xml") {
-                        return Err(Invalid("invalid processing instruction target"));
-                    }
-                    let data = pi.content().trim_start_matches(SPACE);
-                    valid_chars(data)?;
-                    if visit.is_none() || depth > 1 {
-                        builder.processing_instruction(
-                            pi.target(),
-                            &data.replace("\r\n", "\n").replace('\r', "\n"),
-                        )?;
-                    }
-                }
-                Event::Decl(d) => {
-                    if fragment && (d.encoding().is_none() || d.standalone().is_some()) {
-                        return Err(Invalid("invalid XML text declaration"));
-                    }
-                    if !first || d.version()? != "1.0" {
-                        return Err(Invalid("expected XML 1.0 declaration at start"));
-                    }
-                }
-                Event::DocType(_) => return Err(Invalid("DTDs are disabled")),
-                Event::Eof => return Ok(builder.finish()?),
+            };
+            let item = next().transpose();
+            if matches!(item, Some(Err(_))) {
+                finished = true;
             }
-            first = false;
-        }
+            item
+        })
     }
 }

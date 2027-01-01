@@ -3405,3 +3405,179 @@ fn package_dependencies_cannot_capture_the_callers_globals() {
         "XPST0008"
     );
 }
+
+fn compare_stream(body: &str, xml: &str) {
+    let exe = Compiler::compile(&sheet(body)).unwrap();
+    let expected = run(&exe, &Document::from_xml(xml).unwrap(), Options::default());
+    for scan in [false, true] {
+        let opts = Options {
+            scan,
+            ..Default::default()
+        };
+        assert!(exe.streams_input(&opts), "{body}");
+        let mut bytes = Vec::new();
+        exe.transform_reader_into(
+            std::io::BufReader::with_capacity(2, xml.as_bytes()),
+            opts.clone(),
+            &mut bytes,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(bytes).unwrap(), expected, "{body}");
+        let doc = exe.transform_reader(xml.as_bytes(), opts).unwrap();
+        let mut tree = Vec::new();
+        doc.write_xml(&mut tree).unwrap();
+        assert_eq!(String::from_utf8(tree).unwrap(), expected);
+    }
+}
+
+#[test]
+fn stream_writer_dispatches_filtered_paths_and_preserves_wrappers() {
+    let body = r#"<x:template match="/"><out xmlns="urn:z"><wrap id="a"><x:apply-templates select="r/a[@keep='y']/b"/></wrap></out></x:template>
+    <x:template match="b"><item n="{position()}"><x:value-of select="."/></item></x:template>"#;
+    for xml in [
+        "<r/>",
+        "<r><a/></r>",
+        "<r><a keep='y'><b>é&amp;</b><b>2</b></a><a><b>3</b></a><a keep='y'><b>4</b></a></r>",
+    ] {
+        compare_stream(body, xml);
+    }
+    for predicate in [
+        "[1]",
+        "[position() = 1]",
+        "[last()]",
+        "[preceding-sibling::a]",
+    ] {
+        let exe = Compiler::compile(&sheet(&body.replace("[@keep='y']", predicate))).unwrap();
+        assert!(!exe.streams_input(&Options::default()), "{predicate}");
+    }
+}
+
+#[test]
+fn stream_writer_retains_atomic_spacing_group_boundaries_and_iteration_state() {
+    let xml = "<r><a k='1'>4</a><a k='1'>5</a><a k='2'>6</a></r>";
+    for body in [
+        r#"<x:for-each select="r/a"><x:variable name="v" select="number(.)"/><x:sequence select="$v"/></x:for-each>"#,
+        r#"<x:for-each-group select="r/a" group-adjacent="@k"><g><x:value-of select="current-group()" separator=","/></g></x:for-each-group>"#,
+        r#"<x:iterate select="r/a"><x:param name="n" select="0"/><x:on-completion><total v="{$n}"/></x:on-completion><v n="{$n}"/><x:next-iteration><x:with-param name="n" select="$n + number(.)"/></x:next-iteration></x:iterate>"#,
+        r#"<x:iterate select="r/a"><x:on-completion><bad/></x:on-completion><x:if test="position() = 2"><x:break select="."/></x:if></x:iterate>"#,
+    ] {
+        compare_stream(
+            &format!(r#"<x:template match="/"><out>{body}</out></x:template>"#),
+            xml,
+        );
+    }
+}
+
+#[test]
+fn stream_accumulators_include_unselected_records_without_replaying_the_root() {
+    compare_stream(
+        r#"<x:mode streamable="yes" use-accumulators="n"/>
+    <x:accumulator name="n" initial-value="0" streamable="yes">
+        <x:accumulator-rule match="r" select="$value + 10"/>
+        <x:accumulator-rule match="a" phase="end" select="$value + 1"/>
+    </x:accumulator>
+    <x:template match="/"><out><x:for-each select="r/a[@keep]"><v start="{accumulator-before('n')}" end="{accumulator-after('n')}"/></x:for-each></out></x:template>"#,
+        "<r><a/><a keep=''/><a/><a keep=''/></r>",
+    );
+}
+
+#[test]
+fn stream_source_document_requires_an_explicit_matching_binding() {
+    let exe=Compiler::compile(&sheet(r#"<x:template name="go"><out><x:source-document streamable="yes" href="a.xml"><x:for-each select="r/a"><b v="{.}"/></x:for-each></x:source-document></out></x:template>"#)).unwrap();
+    let opts = Options {
+        initial_template: Some(QName {
+            uri: String::new(),
+            local: "go".into(),
+        }),
+        ..Default::default()
+    };
+    let mut bytes = vec![];
+    let input = b"<r><a>1</a><a>2</a></r>".as_slice();
+    assert!(
+        exe.transform_source_reader_into("other", input, opts.clone(), &mut bytes)
+            .is_err()
+    );
+    assert!(bytes.is_empty());
+    exe.transform_source_reader_into("a.xml", input, opts, &mut bytes)
+        .unwrap();
+    assert_eq!(bytes, br#"<out><b v="1"/><b v="2"/></out>"#);
+}
+
+#[test]
+fn stream_writer_delivers_before_eof_and_propagates_write_errors() {
+    let exe=Compiler::compile(&sheet(r#"<x:template match="/"><out><x:for-each select="r/a"><b/></x:for-each></out></x:template>"#)).unwrap();
+    let mut bytes = vec![];
+    let input = b"<r><a/><broken></r>".as_slice();
+    assert_eq!(
+        exe.transform_reader_into(input, Options::default(), &mut bytes)
+            .unwrap_err()
+            .code,
+        "FODC0006"
+    );
+    assert_eq!(bytes, b"<out><b/>");
+    assert_eq!(
+        exe.transform_reader_into(input, Options::default(), &mut [0u8; 2][..])
+            .unwrap_err()
+            .code,
+        "SERE0008"
+    );
+}
+
+#[test]
+fn streamed_merge_pulls_sorted_readers_and_preserves_source_ties() {
+    let exe=Compiler::compile(&sheet(r#"<x:template name="go"><out><x:merge>
+        <x:merge-source streamable="yes" for-each-source="'left.xml'" select="r/a" name="a"><x:merge-key select="@k" data-type="number"/></x:merge-source>
+        <x:merge-source streamable="yes" for-each-source="'right.xml'" select="r/a" name="b"><x:merge-key select="@k" data-type="number"/></x:merge-source>
+        <x:merge-action><g key="{current-merge-key()}" right="{count(current-merge-group('b'))}"><x:value-of select="current-merge-group()" separator=","/></g></x:merge-action>
+    </x:merge></out></x:template>"#)).unwrap();
+    let opts = Options {
+        initial_template: Some(QName {
+            uri: String::new(),
+            local: "go".into(),
+        }),
+        ..Default::default()
+    };
+    let merge = |left: &str| {
+        let mut bytes = Vec::new();
+        let readers = std::collections::HashMap::from([
+            ("left.xml".to_owned(), left.as_bytes()),
+            (
+                "right.xml".to_owned(),
+                br#"<r><a k="1">C</a><a k="2">D</a></r>"#.as_slice(),
+            ),
+        ]);
+        exe.transform_merge_readers_into(readers, opts.clone(), &mut bytes)
+            .map(|()| String::from_utf8(bytes).unwrap())
+    };
+    assert_eq!(
+        merge("<r><a k='1'>A</a><a k='1'>B</a><a k='10'>E</a></r>").unwrap(),
+        r#"<out><g key="1" right="1">A,B,C</g><g key="2" right="1">D</g><g key="10" right="0">E</g></out>"#
+    );
+    assert_eq!(
+        merge("<r><a k='2'/><a k='1'/></r>").unwrap_err().code,
+        "XTDE2220"
+    );
+}
+
+#[test]
+fn stream_nested_records_release_ancestors_and_keep_namespace_scope() {
+    let style = r#"<x:template match="/"><out><x:for-each select="r/group/p:a"><v i="{position()}"><x:value-of select="."/></v></x:for-each></out></x:template>"#;
+    compare_stream(
+        style,
+        r#"<r xmlns:p="urn:input"><group/><group><p:a>A</p:a><p:a>B</p:a></group><group xmlns:p="urn:other"><p:a>C</p:a></group><group><p:a>D</p:a></group></r>"#,
+    );
+    let exe = Compiler::compile(&sheet(style)).unwrap();
+    let mut bytes = vec![];
+    let malformed = br#"<r xmlns:p="urn:input"><group><p:a>A</p:a><broken></group></r>"#;
+    assert_eq!(
+        exe.transform_reader_into(malformed.as_slice(), Options::default(), &mut bytes)
+            .unwrap_err()
+            .code,
+        "FODC0006"
+    );
+    assert_eq!(bytes, br#"<out><v i="1">A</v>"#);
+    compare_stream(
+        &style.replace("r/group/p:a", "r/group/p:a[1]"),
+        r#"<r xmlns:p="urn:input"><group><p:a>A</p:a><p:a>B</p:a></group><group><p:a>C</p:a></group></r>"#,
+    );
+}

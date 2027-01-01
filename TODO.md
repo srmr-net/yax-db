@@ -172,7 +172,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Implement [control flow and iteration](docs/xslt-design.md#control-flow-and-iteration) with `xsl:if`, `xsl:choose` and `xsl:for-each`.
 - [x] Add [sorting and grouping](docs/xslt-design.md#sorting-and-grouping) with group-aware XPath expressions.
 - [x] Stream eligible XPath loops and [XML child records](docs/xslt-design.md#streaming-xml-input), including adjacent groups. Compare peak input memory.
-- [ ] Extend streamability analysis, add streaming for `xsl:source-document` and incremental result delivery, and enable the W3C streaming profile when supported.
+- [x] Stream eligible template dispatch, iteration, host-bound `xsl:source-document` and incremental XML result delivery.
+- [ ] Implement W3C posture and sweep analysis, arbitrary-depth event processing and streamability errors before enabling the catalog streaming profile.
 - [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
 - [ ] Optimize tail calls and extend streamability checks for stylesheet functions.
 - [x] Implement [`xsl:key` and `key()`](docs/xslt-design.md#keys-and-document-lookup), including composite keys, subtree selection and pattern matching.
@@ -193,7 +194,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Implement [accumulators](docs/xslt-design.md#accumulators) with typed rules, before and after lookups, source applicability and cycle detection.
 - [x] Link [XSLT packages](docs/xslt-design.md#packages-and-component-visibility) with version selection, component visibility, overrides and catalog fixtures.
 - [ ] Complete package-local output, whitespace and accumulator handling, template signature checks and package-relative resource resolution.
-- [ ] Implement bounded-memory execution for accumulators and merging.
+- [x] Carry scalar accumulators between records and merge presorted URI readers incrementally.
+- [ ] Expand streaming to general accumulator patterns, merge-source accumulators and additional serialization methods.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 
 ### Optimize and verify native execution

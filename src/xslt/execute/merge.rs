@@ -1,4 +1,4 @@
-//! Materialized merge inputs. Merge adjacent runs in pairs so ties preserve
+//! Sorted merge inputs. Merge adjacent runs in pairs so ties preserve
 //! source order, then anchor order, then input order within each anchor.
 use super::iteration::{Order, atomize};
 use super::*;
@@ -168,33 +168,7 @@ impl Executable {
         f: &Focus<'a>,
         g: &Globals<'_, 'a>,
     ) -> Result<Vec<Focus<'a>>> {
-        let mut names = HashMap::new();
-        let mut orders: Vec<Order> = vec![];
-        for (index, s) in m.sources.iter().enumerate() {
-            if let Some(name) = &s.name {
-                names.insert(name.clone(), index);
-            }
-            for (column, key) in s.keys.iter().enumerate() {
-                let order = key.resolve(f, g)?;
-                if index == 0 {
-                    orders.push(order);
-                } else {
-                    let first = &orders[column];
-                    let spec = &m.sources[0].keys[column];
-                    if spec.order.is_some() != key.order.is_some()
-                        || spec.collation.is_some() != key.collation.is_some()
-                        || first.language != order.language
-                        || first.case_order != order.case_order
-                        || first.descending != order.descending
-                        || first.data_type != order.data_type
-                        || first.collation.uri() != order.collation.uri()
-                    {
-                        return Err(error("XTDE2210", "incompatible merge key attributes"));
-                    }
-                }
-            }
-        }
-        let names = Arc::new(names);
+        let (names, orders) = merge_spec(m, f, g)?;
         let mut runs = vec![];
         for (index, s) in m.sources.iter().enumerate() {
             if let Some(expr) = &s.anchors {
@@ -266,5 +240,122 @@ impl Executable {
             row.size = size;
         }
         Ok(rows)
+    }
+}
+
+type Names = Arc<HashMap<String, usize>>;
+fn merge_spec<'a>(m: &Merge, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<(Names, Vec<Order>)> {
+    let mut names = HashMap::new();
+    let mut orders: Vec<Order> = vec![];
+    for (index, s) in m.sources.iter().enumerate() {
+        if let Some(name) = &s.name {
+            names.insert(name.clone(), index);
+        }
+        for (column, key) in s.keys.iter().enumerate() {
+            let order = key.resolve(f, g)?;
+            if index == 0 {
+                orders.push(order);
+            } else {
+                let first = &orders[column];
+                let spec = &m.sources[0].keys[column];
+                if spec.order.is_some() != key.order.is_some()
+                    || spec.collation.is_some() != key.collation.is_some()
+                    || first.language != order.language
+                    || first.case_order != order.case_order
+                    || first.descending != order.descending
+                    || first.data_type != order.data_type
+                    || first.collation.uri() != order.collation.uri()
+                {
+                    return Err(error("XTDE2210", "incompatible merge key attributes"));
+                }
+            }
+        }
+    }
+    let names = Arc::new(names);
+
+    Ok((names, orders))
+}
+
+// Keep one pending record per anchor and pull another only after its rows
+// have contributed to the current group. Input order breaks ties.
+impl Executable {
+    pub(super) fn stream_merge<R: std::io::BufRead>(
+        &self,
+        m: &Merge,
+        mut inputs: HashMap<String, R>,
+        f: &Focus<'static>,
+        g: &Globals<'_, 'static>,
+        mut emit: impl FnMut(Focus<'static>) -> Result<()>,
+    ) -> Result<()> {
+        let (names, orders) = merge_spec(m, f, g)?;
+        let invalid = |e: crate::ImportError| error("FODC0002", e.to_string());
+        let mut sources = Vec::new();
+        for (index, source) in m.sources.iter().enumerate() {
+            for item in f.evaluate(source.anchors.as_ref().unwrap(), g)? {
+                let mut uri = crate::query::optional_string(&[item])
+                    .map_err(|(c, msg)| error(c.to_string(), msg))?;
+                if !uri.starts_with('/') && !uri.contains(':') {
+                    uri.insert_str(0, &source.relative_base);
+                }
+                let input = inputs
+                    .remove(&uri)
+                    .ok_or_else(|| error("FODC0002", format!("missing merge reader for {uri}")))?;
+                sources.push((
+                    index,
+                    Document::records_from(input, source.select.record_depth()).map_err(invalid)?,
+                    std::collections::VecDeque::<Row<'static>>::new(),
+                ));
+            }
+        }
+        let mut pos = 0;
+        let mut group: Option<Row<'static>> = None;
+        let mut members = vec![];
+        let mut flush = |first: Row<'static>, members| {
+            pos += 1;
+            let mut focus = f.at(first.item, pos, pos);
+            focus.passed.merge = Some(Arc::new(MergeGroup {
+                names: names.clone(),
+                members,
+                key: first.original,
+            }));
+            emit(focus)
+        };
+        loop {
+            let mut best: Option<(usize, &Row<'static>)> = None;
+            for (i, (index, docs, rows)) in sources.iter_mut().enumerate() {
+                while rows.is_empty() {
+                    let Some(doc) = docs.next() else { break };
+                    let node = Node::generated(doc.map_err(invalid)?, 0);
+                    let root = self.program.whitespace.prepare(&node)?.root;
+                    let anchor = f.at(Item::Node(root), 1, 1);
+                    rows.extend(self.merge_run(&m.sources[*index], *index, &anchor, g, &orders)?);
+                }
+                if let Some(next) = rows.front()
+                    && match best {
+                        None => true,
+                        Some((_, prior)) => compare(next, prior, &orders)?.is_lt(),
+                    }
+                {
+                    best = Some((i, next));
+                }
+            }
+            let Some((i, _)) = best else { break };
+            let next = sources[i].2.pop_front().unwrap();
+            if let Some(first) = &group {
+                match compare(first, &next, &orders)? {
+                    Ordering::Greater => {
+                        return Err(error("XTDE2220", "merge input is out of order"));
+                    }
+                    Ordering::Less => flush(group.take().unwrap(), std::mem::take(&mut members))?,
+                    Ordering::Equal => (),
+                }
+            }
+            members.push((next.source, next.item.clone()));
+            group.get_or_insert(next);
+        }
+        if let Some(first) = group {
+            flush(first, members)?;
+        }
+        Ok(())
     }
 }

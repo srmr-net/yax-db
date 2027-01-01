@@ -97,7 +97,62 @@ impl<'a> Cache<'a> {
         n
     }
 }
+// A record document has two persistent ancestors, the document and
+// its root element. Seed their start events from the previous record and
+// stop before their end events. Only the boundary values survive.
+#[derive(Default)]
+pub(super) struct Carry<'a>(HashMap<QName, Arc<Sequence<'a>>>);
+
 impl<'a> Globals<'_, 'a> {
+    pub(super) fn start_record(
+        &self,
+        root: &Node<'a>,
+        names: &AccumulatorNames,
+        carry: &Carry<'a>,
+    ) {
+        if self.exe.program.accumulators.is_empty() {
+            return;
+        }
+        let cache = &self.entries.accumulators;
+        cache.copies.lock().unwrap().clear();
+        let mut trees = cache.trees.lock().unwrap();
+        trees.clear();
+        let tree = Cache::tree(&mut trees, root);
+        tree.names = Some(names.clone());
+        for (name, value) in &carry.0 {
+            tree.states.insert(
+                name.clone(),
+                Arc::new(Mutex::new(State {
+                    values: vec![value.clone(); 2],
+                    ..Default::default()
+                })),
+            );
+        }
+    }
+
+    pub(super) fn finish_record(
+        &self,
+        root: &Node<'a>,
+        names: &AccumulatorNames,
+        carry: &mut Carry<'a>,
+    ) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let table = root.document().table();
+        let child = table
+            .first_child(0)
+            .and_then(|p| table.first_child(p))
+            .ok_or_else(|| error("FODC0006", "missing stream record"))?;
+        let mut ordered: Vec<_> = names.iter().collect();
+        ordered.sort_by_key(|n| (&n.uri, &n.local));
+        for name in ordered {
+            let value = self.accumulator(name.clone(), &root.at(child), true)?;
+            carry.0.insert(name.clone(), Arc::new(value));
+        }
+        Ok(())
+    }
+
     pub(super) fn restrict_accumulators(&self, node: &Node<'a>, names: &AccumulatorNames) {
         if self.exe.program.accumulators.is_empty() {
             return;

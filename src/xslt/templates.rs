@@ -76,6 +76,13 @@ impl Rules {
             body,
         });
     }
+    pub fn record_rules(&self, mut check: impl FnMut(usize) -> bool) -> bool {
+        self.exact
+            .values()
+            .flatten()
+            .chain(&self.general)
+            .all(|r| r.pattern.document_only() || r.pattern.record_local() && check(r.body))
+    }
     pub fn sole_document_rule(&self) -> Option<usize> {
         match self.general.as_slice() {
             [rule] if rule.pattern.document_only() => Some(rule.body),

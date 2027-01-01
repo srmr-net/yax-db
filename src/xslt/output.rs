@@ -69,6 +69,17 @@ impl<'a> Output<'a> {
     pub(super) fn raw(&self) -> bool {
         self.inherit.is_empty() && self.items.is_some()
     }
+    pub(super) fn batch_ready(&self) -> bool {
+        self.header.is_none() || !self.pending.is_empty()
+    }
+    pub(super) fn atomic_run(&self) -> bool {
+        self.atomic
+    }
+    pub(super) fn resume_batch(&mut self, atomic: bool) -> Result<()> {
+        self.flush()?;
+        self.atomic = atomic;
+        Ok(())
+    }
     fn flush(&mut self) -> Result<()> {
         if let Some(mut h) = self.header.take() {
             // Namespace nodes take precedence over prefix preferences on names.

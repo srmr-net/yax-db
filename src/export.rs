@@ -197,9 +197,42 @@ impl Document {
     pub(crate) fn write_output(
         &self,
         root: usize,
-        mut out: impl Write,
+        out: impl Write,
         options: &Output,
     ) -> io::Result<()> {
+        self.write_window(root, out, options, 0, false, &mut Vec::new())
+    }
+
+    // Revisit wrapper namespaces for each batch, but emit their start tags
+    // only once and defer their closing tags until the entire input succeeds.
+    pub(crate) fn write_xml_batch(
+        &self,
+        out: &mut dyn Write,
+        depth: usize,
+        closing: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let mut parent = 0;
+        for _ in 0..depth {
+            parent = self.table().first_child(parent).ok_or_else(invalid)?;
+        }
+        if self.table().first_child(parent).is_none() {
+            return Ok(());
+        }
+        let started = !closing.is_empty();
+        closing.clear();
+        self.write_window(0, out, &Output::default(), depth, started, closing)
+    }
+
+    fn write_window(
+        &self,
+        root: usize,
+        mut writer: impl Write,
+        options: &Output,
+        depth: usize,
+        started: bool,
+        closing: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        let mut discard = io::sink();
         let html = options.method == "html";
         let xhtml = options.method == "xhtml";
         let mut first = true;
@@ -214,6 +247,11 @@ impl Document {
         let mut pre = root.max(1);
         loop {
             while let Some((_, n, _, indent, _)) = stack.pop_if(|entry| entry.0 == pre) {
+                let mut out: &mut dyn Write = if stack.len() < depth {
+                    &mut *closing
+                } else {
+                    &mut writer
+                };
                 for (prefix, old) in scopes.pop().unwrap_or_default() {
                     if let Some(uri) = old {
                         prefixes.insert(prefix, uri);
@@ -233,6 +271,11 @@ impl Document {
             }
             let Some(record) = records.get(pre) else {
                 break;
+            };
+            let mut out: &mut dyn Write = if started && stack.len() < depth {
+                &mut discard
+            } else {
+                &mut writer
             };
             match record.kind() {
                 NodeKind::Element(_) => {

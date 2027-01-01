@@ -148,10 +148,12 @@ because its expected output file `schvalid001.out` is unavailable.
 The runner validates strict and lax source documents against catalog
 schemas and evaluates result assertions with the stylesheet's schema registry.
 
-The [XML reader](xslt-design.md#streaming-xml-input) has a bounded input
-path for independent child records and adjacent groups. The catalog's
-general streaming capability remains disabled. Reader tests compare the
-incremental path with tree execution and check early termination.
+The [XML reader](xslt-design.md#streaming-xml-input) handles eligible
+record paths, iteration, adjacent groups, scalar accumulators and presorted
+merges. The catalog’s general streaming capability remains disabled.
+`cargo test --test xslt stream` checks incremental output against tree
+execution, early delivery, input errors and write failures. The native
+catalog baseline measures tree execution.
 
 The largest unsupported groups are template return types (104),
 `snapshot()` (71) and catalog source configurations (60).

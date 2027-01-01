@@ -387,8 +387,10 @@ and absent focus. An empty selection uses the initial values. `xsl:break`
 emits its result and exits the innermost loop without running completion.
 Both transfers must be in tail position, including inside conditional
 branches and `xsl:try` or `xsl:catch`. The loop pulls items lazily when the
-body cannot observe the selection size. XML reader streaming for this
-instruction remains pending.
+body cannot observe the selection size. The XML reader supports
+record selections, literal parameter initializers, local bodies and
+completion expressions. Parameters that collect prior items can still grow
+with the input.
 
 ## Copying and XML construction
 
@@ -515,10 +517,14 @@ first group member as its context item and the group position and count
 through `position()` and `last()`. Nested merges restore the enclosing group.
 Pass group values explicitly across template and function calls.
 
-Execution materializes the runs and groups. A source with `streamable="yes"`
-uses snapshots containing the selected subtree and its ancestor path.
-Snapshots retain the source node’s accumulator values. Bounded-memory
-merge execution remains pending.
+Tree execution materializes the runs and groups. The reader API
+`transform_merge_readers_into(inputs, options, writer)` accepts a
+`HashMap<String, R>` for `R: BufRead`. Select a named initial template
+containing a merge with presorted, streamable `for-each-source` inputs.
+Bind each resolved URI once. Each input retains one record and its selected
+rows. The processor collects one equal-key group, preserving tie order by
+source, anchor and row. An out-of-order input raises `XTDE2220`.
+Sorting, schema validation and merge-source accumulators require tree execution.
 
 ## Accumulators
 
@@ -555,9 +561,11 @@ values, including those of other accumulators. A circular dependency raises
 `use-accumulators` lists. Temporary trees and `doc()` resources allow all
 accumulators. A standalone `xsl:copy-of` result can retain source values
 with `copy-accumulators="yes"`. XPath `copy-of()` retains them automatically.
-Source reads marked `streamable="yes"` evaluate selected accumulators over
-the complete materialized input. Stylesheets declaring accumulators use
-the tree execution path.
+The streaming reader supports literal initial values and scalar updates
+on named element patterns in record loops and template dispatch. It
+advances through unselected records too. Each new record inherits the
+previous end values without replaying the document or root start event.
+Other accumulator plans require tree execution.
 
 ## Streaming XML input
 
@@ -575,25 +583,43 @@ is required. For example, this template qualifies.
 </xsl:template>
 ```
 
-The reader builds a temporary document around each direct child using the
-original root and namespace bindings. An eligible unsorted loop retains
-one child subtree. Adjacent grouping retains the current group plus one
-lookahead record. The result tree stays in memory. A single large group
-can therefore require memory proportional to the entire source.
+To write UTF-8 XML incrementally, pass a writer to
+`transform_reader_into(reader, options, writer)`. This produces the XML
+equivalent of `transform_reader` followed by `Document::write_xml`. It
+does not apply `xsl:output` settings. A late error may leave a partial
+document. Use a temporary file when publication must be atomic.
 
-The planner accepts a document rule with a two-step child selection,
-optional literal wrappers with constant attributes, and record-local
-expressions. Global bindings, sorting, `last()`, sibling or root access
-inside the loop, and other unproven cases use the complete document path.
-`xsl:mode streamable="yes"` is accepted as a request. The processor does
-not claim W3C guaranteed streamability or advertise the catalog streaming
-feature.
+The reader splits an element path at the deepest safe child step. For
+`r/group/item`, it retains one item with its ancestor names, attributes
+and namespace context. For `r/group/item[1]`, it keeps the group so the
+predicate sees all siblings. Running accumulators use direct child records
+to preserve traversal order. The planner supports record-local filters,
+unsorted loops, local bindings, template dispatch,
+stateful iteration and adjacent grouping. Literal wrappers can surround
+the selection. The writer retains one output batch, preserving wrapper
+namespaces and spacing between atomic results across batches.
 
-In a Linux debug-build check, filtering 10,000 and 100,000 rejected
-`<a keep="no">abcdefghij</a>` records followed by one retained record
-produced the same small result. Process peak RSS from `/proc/self/status`
-was 14,136 and 14,332 KiB with the reader, compared with 17,088 and
-40,948 KiB when importing the entire document first.
+For example, reject fallback before consuming a potentially large input.
+
+```rust
+let options = yax_db::xslt::Options::default();
+if !executable.streams_input(&options) {
+    return Err("stylesheet requires a tree".into());
+}
+executable.transform_reader_into(reader, options, writer)?;
+```
+
+Memory depends on the largest record, current group, transformation state
+and output batch. A group containing the entire input, or an iteration
+parameter that accumulates every item, can still exhaust memory.
+`transform_reader` also retains the complete result document.
+
+Global dependencies, sorting, positional record filters, `last()`, and
+cross-record navigation can require the complete tree. Both principal
+reader methods fall back for unproven plans. Check `streams_input` to
+reject such plans before reading. The explicit source and merge reader
+methods reject unsupported plans. The processor does not yet implement
+the W3C guaranteed-streamability analysis or advertise that capability.
 
 ## Variables and parameters
 
@@ -860,8 +886,11 @@ catch. Completed secondary results remain available unless the handler
 replaces them. Incomplete destinations are released.
 
 `xsl:source-document` loads host-supplied XML and accepts
-an XML ID fragment. Bounded-memory streaming and schema validation on this instruction
-remain pending.
+an XML ID fragment. For incremental input, select a named initial template
+and call `transform_source_reader_into(uri, reader, options, writer)`.
+The template must wrap a single streamable source instruction with a
+matching literal URI and an eligible record plan. Fragment selection and
+schema validation are unavailable on this path.
 
 Bind document nodes in `Parameters::documents` and bytes in
 `Parameters::text_resources` for XPath `doc()` and `unparsed-text()`.
@@ -958,8 +987,8 @@ cross-run stylesheet cache.
    and `last()`. Require identical indexed and scan results and diagnostics.
 3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
-4. **Advanced features.** Complete package isolation, bounded-memory accumulators,
-   bounded-memory merging and broader schema coverage.
+4. **Advanced features.** Complete package isolation, general accumulator and merge
+   streaming, and broader schema coverage.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.
 

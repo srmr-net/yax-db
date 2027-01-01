@@ -177,8 +177,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Stateful iteration](xslt-design.md#stateful-iteration) supports typed
   parameters, simultaneous updates, early exits and completion without focus.
   Unsorted loops pull items lazily when possible. The [streaming reader](xslt-design.md#streaming-xml-input)
-  processes independent child records and adjacent groups incrementally.
-  Other stylesheets use a complete source document. Results remain buffered.
+  supports filtered child records, template dispatch, adjacent groups,
+  iteration and explicit source readers. `transform_reader_into` writes
+  incremental XML. Check `streams_input` before reading to avoid tree fallback.
+  General W3C streamability analysis remains pending.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)
   support shallow and deep copies, dynamic names and namespace fixup.
   [Schema-aware construction](xslt-design.md#schema-aware-construction)
@@ -204,10 +206,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   arrays and maps. Filtering materializes the enclosed sequence.
   [Accumulators](xslt-design.md#accumulators) cache typed start and end values
   per transformation and tree. Modes and document reads control applicability.
-  The implementation materializes inputs, including streamable sources.
+  Reader execution carries scalar state across records for named element rules.
   [Merging](xslt-design.md#merging) supports named sources, composite keys,
   optional sorting, URI and item anchors, and nested merge groups. It
-  materializes runs, including snapshots for streamable sources.
+  streams presorted URI inputs through `transform_merge_readers_into`. Other runs materialize.
   [Dynamic evaluation](xslt-design.md#dynamic-xpath-evaluation) isolates the
   target focus and variables, supports public functions and inherited decimal
   formats, and can be disabled per transformation with `Options::disable_evaluation`.
