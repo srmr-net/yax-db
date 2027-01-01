@@ -90,20 +90,22 @@ fn explicit_collation<'a>(
     let uri = expand(parts, f, g)?;
     Collation::resolve(uri.trim()).map_err(|_| error("XTDE1035", uri))
 }
-struct Order {
-    descending: bool,
-    collation: Collation,
-    data_type: Option<String>,
+pub(super) struct Order {
+    pub(super) descending: bool,
+    pub(super) language: Option<String>,
+    pub(super) case_order: Option<String>,
+    pub(super) collation: Collation,
+    pub(super) data_type: Option<String>,
 }
 impl Sort {
-    fn resolve<'a>(&self, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<Order> {
+    pub(super) fn resolve<'a>(&self, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<Order> {
         let attr = |parts: &Option<Vec<Segment>>| {
             parts
                 .as_ref()
                 .map(|v| expand(v, f, g).map(|s| s.trim().to_owned()))
                 .transpose()
         };
-        let descending = match expand(&self.order, f, g)?.trim() {
+        let descending = match attr(&self.order)?.as_deref().unwrap_or("ascending") {
             "ascending" => false,
             "descending" => true,
             _ => return Err(error("XTDE0030", "invalid sort order")),
@@ -119,14 +121,16 @@ impl Sort {
         {
             return Err(error("XTDE0030", "invalid sort data type"));
         }
+        let language = attr(&self.lang)?;
+        let case_order = attr(&self.case_order)?;
         let collation = if let Some(parts) = &self.collation {
             explicit_collation(parts, f, g)?
         } else {
-            let lang = attr(&self.lang)?.unwrap_or_default();
+            let lang = language.as_deref().unwrap_or_default();
             if !lang.is_empty() && lang.parse::<icu_locid::Locale>().is_err() {
                 return Err(error("XTDE0030", "invalid sort language"));
             }
-            let case = attr(&self.case_order)?.unwrap_or_else(|| "#default".into());
+            let case = case_order.as_deref().unwrap_or("#default");
             if lang.is_empty() && case == "#default" {
                 self.default.clone()
             } else {
@@ -134,7 +138,7 @@ impl Sort {
                 if !lang.is_empty() {
                     uri.push_str(&format!("lang={lang};"));
                 }
-                match case.as_str() {
+                match case {
                     "upper-first" => uri.push_str("caseFirst=upper"),
                     "lower-first" => uri.push_str("caseFirst=lower"),
                     "#default" => uri.push_str("caseFirst=off"),
@@ -144,6 +148,8 @@ impl Sort {
             }
         };
         Ok(Order {
+            language,
+            case_order,
             descending,
             collation,
             data_type,

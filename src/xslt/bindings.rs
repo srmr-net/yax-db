@@ -95,7 +95,9 @@ impl Scope {
     fn sorts(&mut self, sorts: &[Sort], exe: &Program) -> Result<()> {
         for sort in sorts {
             self.initializer(&sort.key, exe)?;
-            self.segments(&sort.order);
+            if let Some(order) = &sort.order {
+                self.segments(order);
+            }
             for parts in [
                 &sort.lang,
                 &sort.data_type,
@@ -159,6 +161,16 @@ impl Scope {
                 Instruction::PerformSort(input, sorts) => {
                     self.initializer(input, exe)?;
                     self.sorts(sorts, exe)?;
+                }
+                Instruction::Merge(m) => {
+                    for source in &m.sources {
+                        if let Some(q) = &source.anchors {
+                            self.query(q);
+                        }
+                        self.query(&source.select);
+                        self.sorts(&source.keys, exe)?;
+                    }
+                    self.body(&m.action, exe)?;
                 }
                 Instruction::ForEach(select, sorts, body)
                 | Instruction::Group(select, _, sorts, body) => {

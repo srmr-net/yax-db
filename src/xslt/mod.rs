@@ -11,13 +11,30 @@ pub use serialization::{ResultDocument, Transformation};
 #[derive(Debug)]
 struct Sort {
     key: Initializer,
-    order: Vec<Segment>,
+    order: Option<Vec<Segment>>,
     data_type: Option<Vec<Segment>>,
     collation: Option<Vec<Segment>>,
     default: Collation,
     lang: Option<Vec<Segment>>,
     case_order: Option<Vec<Segment>>,
     stable: Option<Vec<Segment>>,
+}
+#[derive(Debug)]
+struct Merge {
+    sources: Vec<MergeSource>,
+    action: Vec<Instruction>,
+}
+#[derive(Debug)]
+struct MergeSource {
+    name: Option<String>,
+    anchors: Option<Query>,
+    load: Option<Query>,
+    relative_base: String,
+    validation: Validation,
+    snapshot: bool,
+    select: Query,
+    sort: bool,
+    keys: Vec<Sort>,
 }
 #[derive(Debug)]
 enum Grouping {
@@ -210,6 +227,7 @@ enum Instruction {
     Break(Vec<Instruction>),
     ForEach(Query, Vec<Sort>, Vec<Instruction>),
     PerformSort(Initializer, Vec<Sort>),
+    Merge(Box<Merge>),
     Group(Query, Box<Grouping>, Vec<Sort>, Vec<Instruction>),
     Apply(Option<Query>, Option<Mode>, Vec<Binding>, Vec<Sort>), // None retains the current mode
     Call(QName, Vec<Binding>),
@@ -498,6 +516,10 @@ pub(crate) fn element_available(name: &QName) -> bool {
                 | "iterate"
                 | "map"
                 | "map-entry"
+                | "merge"
+                | "merge-source"
+                | "merge-key"
+                | "merge-action"
                 | "message"
                 | "namespace"
                 | "next-iteration"

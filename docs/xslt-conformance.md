@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,636 passed (49.22%)**. Indexed and scan-only runs produced identical
+in scope, **6,706 passed (49.74%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,636 | 5,403 result assertions and expected errors during compilation (414), transformation (798) and serialization (21) |
-| FAIL | 359 | 230 unexpected compiler errors, 23 unexpected dynamic errors and 106 result mismatches |
-| UNSUPPORTED | 1,182 | Missing language features or unsupported catalog setup |
+| PASS | 6,706 | 5,431 result assertions and expected errors during compilation (437), transformation (817) and serialization (21) |
+| FAIL | 354 | 226 unexpected compiler errors, 24 unexpected dynamic errors and 104 result mismatches |
+| UNSUPPORTED | 1,117 | Missing language features or unsupported catalog setup |
 | SKIP | 5,304 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -92,10 +92,16 @@ For [secondary results](xslt-design.md#secondary-results), the runner resolves
 `assert-result-document` against the base output URI and checks the captured
 XDM sequence or its serialization. It writes no stylesheet output files.
 
+The [merge](xslt-design.md#merging) set has 54 passes. The runner skips
+28 streaming cases. Another 23 need catalog collections, schema assertions,
+template visibility or accumulators. The one failure, `merge-097`, calls
+`uri-collection()` with a directory glob that the host has not bound
+(`FODC0002`).
+
 The `result-document` set has 125 passes and no failures. Of the remaining
-cases, 14 require `xsl:merge`, four are
+cases, 14 require `xsl:accumulator`, four are
 feature-gated and 11 target XSLT 2.0 only.
-The separate `current-output-uri` set has ten passes and two failures
+The separate `current-output-uri` set has eleven passes and two failures
 involving foreign top-level data and variable-rooted patterns.
 `error-1500a` still needs read/write conflict detection.
 `mode-1802` needs an external document for its initial selection.
@@ -134,7 +140,7 @@ general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
 The largest unsupported groups are catalog packages (329), `xsl:package`
-(88) and `xsl:merge` (81).
+(88) and template return types (71).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

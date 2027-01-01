@@ -25,6 +25,7 @@ pub struct DynamicContext<'a> {
     pub(crate) xslt: bool,
     pub(crate) disable_evaluation: bool,
     pub(crate) captures: Option<Arc<Vec<String>>>,
+    pub(crate) merge: Option<Arc<MergeGroup<'a>>>,
     pub(crate) group: Option<Arc<Group<'a>>>,
     pub(super) updates: Option<Arc<std::sync::Mutex<update::Sink<'a>>>>,
     pub(super) module: Option<Arc<Module<'a>>>,
@@ -39,11 +40,17 @@ pub struct DynamicContext<'a> {
     pub(super) call_depth: usize,
 }
 #[derive(Debug)]
+pub(crate) struct MergeGroup<'a> {
+    pub names: Arc<HashMap<String, usize>>,
+    pub members: Vec<(usize, Item<'a>)>,
+    pub key: Vec<Atomic>,
+}
+#[derive(Debug)]
 pub(crate) struct Group<'a> {
     pub members: Sequence<'a>,
     pub key: Option<Vec<Atomic>>,
 }
-type DocumentResolver = dyn Fn(&str) -> Result<Document, ErrorCode> + Send + Sync;
+type DocumentResolver = dyn Fn(&str) -> Result<Node<'static>, ErrorCode> + Send + Sync;
 pub(super) type TextResolver = dyn Fn(&str) -> Result<String, ErrorCode> + Send + Sync;
 // Error is lifetime independent, but fn:error can carry borrowed nodes.
 // Keep payloads in the evaluation and let replayed errors identify them.
@@ -211,7 +218,22 @@ impl<'a> DynamicContext<'a> {
         &mut self,
         resolver: impl Fn(&str) -> Result<Document, ErrorCode> + Send + Sync + 'static,
     ) {
-        Arc::make_mut(&mut self.resources).document_resolver = Some(Arc::new(resolver));
+        Arc::make_mut(&mut self.resources).document_resolver =
+            Some(Arc::new(move |uri| resolver(uri).map(|doc| Node::resolved(doc, uri))));
+    }
+
+    // A transformation runs many independent XPath evaluations. Prepare each
+    // host document once and share its filtered node identities across them.
+    pub(crate) fn prepare_documents(
+        &mut self,
+        prepare: impl Fn(&Node<'static>) -> Result<Node<'static>, ErrorCode> + Send + Sync + 'static,
+    ) {
+        let Some(resolve) = self.resources.document_resolver.clone() else { return };
+        let cache = std::sync::Mutex::new(HashMap::new());
+        Arc::make_mut(&mut self.resources).document_resolver = Some(Arc::new(move |uri| {
+            cache.lock().unwrap_or_else(|e| e.into_inner())
+                .entry(uri.to_owned()).or_insert_with(|| prepare(&resolve(uri)?)).clone()
+        }));
     }
     // qual:api
     /// Expose UTF-8 text to unparsed-text() and json-doc(). No implicit I/O occurs.

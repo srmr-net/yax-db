@@ -5,6 +5,7 @@ mod diagnostics;
 mod evaluate;
 mod iteration;
 mod keys;
+mod merge;
 mod number;
 mod population;
 mod reader;
@@ -17,6 +18,7 @@ type Values<'a> = HashMap<QName, Sequence<'a>>;
 #[derive(Default, Clone)]
 struct Passed<'a> {
     captures: Option<Arc<Vec<String>>>,
+    merge: Option<Arc<crate::query::MergeGroup<'a>>>,
     group: Option<Arc<Group<'a>>>,
     ordinary: Arc<Values<'a>>,
     tunnel: Arc<Values<'a>>,
@@ -347,6 +349,7 @@ impl<'a> Focus<'a> {
     fn context(&self, q: &Query, globals: &Globals<'_, 'a>) -> Result<DynamicContext<'a>> {
         let mut ctx = DynamicContext::default();
         ctx.captures = self.passed.captures.clone();
+        ctx.merge = self.passed.merge.clone();
         ctx.group = self.passed.group.clone();
         ctx.current = self.item.clone();
         ctx.output_uri = globals.output_uri.clone();
@@ -588,6 +591,13 @@ impl Executable {
             return Err(error("XTDE0045", "unknown initial mode"));
         }
         let rules = &self.program.whitespace;
+        let filter = rules.clone();
+        resources.prepare_documents(move |node| {
+            filter
+                .prepare(node)
+                .map(|v| v.root)
+                .map_err(|_| crate::query::ErrorCode::FODC0002)
+        });
         let view = source.as_ref().map(|n| rules.prepare(n)).transpose()?;
         let selected = source.and_then(|n| view.as_ref()?.select(n));
         let global = match params.global_context {
@@ -637,6 +647,7 @@ impl Executable {
         globals.destinations = Some(destinations.clone());
         initial.passed = Passed {
             captures: None,
+            merge: None,
             group: None,
             ordinary: Arc::new(params.template),
             tunnel: Arc::new(params.tunnel),
@@ -753,6 +764,7 @@ impl Executable {
             ordinary: Default::default(),
             tunnel: f.passed.tunnel.clone(),
             captures: f.passed.captures.clone(),
+            merge: None,
             group: f.passed.group.clone(),
         };
         for b in args {
@@ -1017,6 +1029,13 @@ impl Executable {
                             let items = self.construct(input, &f, globals)?;
                             let rows = self.sorted(items, sorts, &f, globals)?;
                             output.sequence(rows.into_iter().filter_map(|r| r.item).collect())?;
+                        }
+                        Instruction::Merge(m) => {
+                            let rows = self.merge_rows(m, &f, globals)?;
+                            stack.push(Frame::Iterate(
+                                &m.action,
+                                Box::new(rows.into_iter().map(Ok)),
+                            ));
                         }
                         Instruction::Group(select, group, sorts, body) => {
                             let items = f.evaluate(select, globals)?;

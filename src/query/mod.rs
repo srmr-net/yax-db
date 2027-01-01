@@ -12,7 +12,7 @@ mod icu;
 use crate::atomic::{CastError, construct as schema, integer};
 mod lazy;
 pub(crate) use collation::Collation;
-pub(crate) use dynamic_context::Group;
+pub(crate) use dynamic_context::{Group, MergeGroup};
 pub(crate) use decimal_format::zero as decimal_zero;
 pub(crate) use functions::{compile_regex, integer_picture, numbering_integer, optional_string, resolve_uri};
 pub(crate) use functions::{atomic_equal, compare_keys, group_bucket, stable_order};

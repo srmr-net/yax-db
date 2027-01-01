@@ -3010,3 +3010,52 @@ fn where_populated_preserves_fork_order_and_node_identity() {
         "<out>true true 2</out>",
     );
 }
+
+#[test]
+fn merge_preserves_ties_and_establishes_action_focus() {
+    check(
+        r#"<x:template match="/"><out><x:merge>
+      <x:merge-source name="a" select="r/a"><x:merge-key select="@k"/></x:merge-source>
+      <x:merge-source name="b" select="r/b"><x:merge-key select="@k"/></x:merge-source>
+      <x:merge-action><g n="{position()}/{last()}" key="{current-merge-key()}" first="{.}" b="{count(current-merge-group('b'))}"><x:value-of select="current-merge-group()"/></g></x:merge-action>
+    </x:merge></out></x:template>"#,
+        r#"<r><b k="1">B</b><a k="1">A</a><a k="1">C</a><a k="2">D</a></r>"#,
+        r#"<out><g n="1/2" key="1" first="A" b="1">A C B</g><g n="2/2" key="2" first="D" b="0">D</g></out>"#,
+    );
+}
+
+#[test]
+fn merge_sorts_each_anchor_and_restores_outer_context() {
+    check(
+        r#"<x:template match="/"><out><x:merge>
+      <x:merge-source for-each-item="(1,2)" select="(., .+1)" sort-before-merge="yes">
+        <x:merge-key order="descending"/><x:merge-key select="position() + last()"/>
+      </x:merge-source>
+      <x:merge-action><g k="{current-merge-key()}">
+        <x:merge><x:merge-source select="9"><x:merge-key/></x:merge-source>
+        <x:merge-action><i k="{current-merge-key()}"/></x:merge-action></x:merge>
+        <x:value-of select="current-merge-group()"/>
+      </g></x:merge-action>
+    </x:merge></out></x:template>"#,
+        "<r/>",
+        r#"<out><g k="3 2"><i k="9"/>3</g><g k="2 2"><i k="9"/>2 2</g><g k="1 2"><i k="9"/>1</g></out>"#,
+    );
+}
+
+#[test]
+fn merge_checks_input_order_and_source_names() {
+    for (items, expr, code) in [
+        ("(2,1)", ".", "XTDE2220"),
+        ("1", "current-merge-group('missing')", "XTDE3490"),
+        ("1", "current-merge-group(())", "XPTY0004"),
+        ("1", "current-merge-group#0()", "XTDE3480"),
+    ] {
+        let body = format!(
+            r#"<x:template match="/"><x:merge>
+          <x:merge-source select="{items}"><x:merge-key/></x:merge-source>
+          <x:merge-action><x:sequence select="{expr}"/></x:merge-action>
+        </x:merge></x:template>"#
+        );
+        assert_eq!(serialized(&body).unwrap_err().code, code, "{expr}");
+    }
+}

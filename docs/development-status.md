@@ -200,11 +200,14 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Conditional output](xslt-design.md#conditional-output) supports
   `xsl:on-empty`, `xsl:on-non-empty` and `xsl:where-populated`, including
   arrays and maps. Filtering materializes the enclosed sequence.
+  [Merging](xslt-design.md#merging) supports named sources, composite keys,
+  optional sorting, URI and item anchors, and nested merge groups. It
+  materializes runs, including snapshots for streamable sources.
   [Dynamic evaluation](xslt-design.md#dynamic-xpath-evaluation) isolates the
   target focus and variables, supports public functions and inherited decimal
   formats, and can be disabled per transformation with `Options::disable_evaluation`.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,636 passes
-  and 359 failures. `fn:transform()` integration and version 4.0 remain pending.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,706 passes
+  and 354 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

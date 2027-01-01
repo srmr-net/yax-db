@@ -418,6 +418,42 @@ Nested groups restore the enclosing group on exit. The grouping functions
 are scoped to XSLT. Boundary patterns support the native node patterns and
 item predicates such as `.[. instance of xs:string]`.
 
+## Merging
+
+[`xsl:merge`](https://www.w3.org/TR/xslt-30/#element-merge) takes one or more
+sources followed by an action. Each source selects one input sequence per
+anchor. Use `for-each-item` for XPath items or `for-each-source` for document
+URIs resolved by the host. Without either attribute, selection uses the
+enclosing focus.
+
+```xml
+<xsl:merge xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:merge-source name="orders" select="orders/order">
+    <xsl:merge-key select="@customer"/>
+  </xsl:merge-source>
+  <xsl:merge-source name="credits" select="credits/credit">
+    <xsl:merge-key select="@customer"/>
+  </xsl:merge-source>
+  <xsl:merge-action>
+    <account id="{current-merge-key()}" orders="{count(current-merge-group('orders'))}">
+      <xsl:copy-of select="current-merge-group()"/>
+    </account>
+  </xsl:merge-action>
+</xsl:merge>
+```
+
+Each key sees a singleton focus. Corresponding keys must agree on sort
+options. Inputs must already be ordered (`XTDE2220`) unless the source
+requests `sort-before-merge="yes"`. The executor merges pairs of runs,
+preserving source, anchor and item order for ties. Each action sees the
+first group member as its context item and the group position and count
+through `position()` and `last()`. Nested merges restore the enclosing group.
+Pass group values explicitly across template and function calls.
+
+Execution materializes the runs and groups. A source with `streamable="yes"`
+uses snapshots containing the selected subtree and its ancestor path.
+Accumulator values and bounded-memory merge execution remain pending.
+
 ## Streaming XML input
 
 Use `Executable::transform_reader` with a buffered XML reader. Check
@@ -818,7 +854,7 @@ cross-run stylesheet cache.
 3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
 4. **Advanced features.** Add packages, accumulators,
-   `xsl:merge` and broader schema coverage.
+   bounded-memory merging and broader schema coverage.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.
 

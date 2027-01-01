@@ -99,7 +99,7 @@ pub(super) fn call<'a>(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(u.to_owned())
-            .or_insert_with(|| resolver(u).map(|doc| Node::resolved(doc, u)))
+            .or_insert_with(|| resolver(u))
             .clone()
             .map(Item::Node)
             .map_err(|code| (code, "cannot resolve document"))

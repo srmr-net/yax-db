@@ -32,48 +32,61 @@ impl Element<'_> {
                 return Err(error("XTSE0010", "sort keys must come first"));
             }
             let e = Self { pre, ..self };
-            e.check(&[
-                "select",
-                "order",
-                "data-type",
-                "lang",
-                "case-order",
-                "collation",
-                "stable",
-            ])?;
-            let sc = e.context()?;
-            if !sorts.is_empty() && e.attr("stable").is_some() {
-                return Err(error("XTSE1017", "stable only allowed on first key"));
-            }
-            let key = match (e.attr("select"), e.content().next()) {
-                (Some(_), Some(_)) => return Err(error("XTSE1015", "sort select with content")),
-                (None, Some(_)) => Initializer::Body(e.body(depth + 1)?),
-                (select, None) => Initializer::Select(xpath(&sc, select.unwrap_or("."))?),
-            };
-            for (attr, allowed) in [
-                ("order", &["ascending", "descending"][..]),
-                ("case-order", &["lower-first", "upper-first", "#default"]),
-                ("stable", &["yes", "no", "true", "false", "0", "1"]),
-            ] {
-                if let Some(v) = e.attr(attr)
-                    && !v.contains('{')
-                    && !allowed.contains(&v.trim())
-                {
-                    return Err(error("XTSE0020", attr));
-                }
-            }
-            sorts.push(Sort {
-                key,
-                order: avt(&sc, e.attr("order").unwrap_or("ascending"))?,
-                data_type: e.option_avt("data-type", &sc)?,
-                collation: e.option_avt("collation", &sc)?,
-                lang: e.option_avt("lang", &sc)?,
-                case_order: e.option_avt("case-order", &sc)?,
-                stable: e.option_avt("stable", &sc)?,
-                default: sc.collation,
-            });
+            sorts.push(e.sort_key(depth, sorts.is_empty(), false)?);
         }
         Ok((sorts, skip))
+    }
+
+    pub(super) fn sort_key(self, depth: usize, first: bool, merge: bool) -> Result<Sort> {
+        let e = self;
+        e.check(&[
+            "select",
+            "order",
+            "data-type",
+            "lang",
+            "case-order",
+            "collation",
+            "stable",
+        ])?;
+        let sc = e.context()?;
+        if merge && e.attr("stable").is_some() {
+            return Err(error("XTSE0090", "stable on xsl:merge-key"));
+        }
+        if !first && e.attr("stable").is_some() {
+            return Err(error("XTSE1017", "stable only allowed on first key"));
+        }
+        let key = match (e.attr("select"), e.content().next()) {
+            (Some(_), Some(_)) => {
+                return Err(error(
+                    if merge { "XTSE3200" } else { "XTSE1015" },
+                    "sort select with content",
+                ));
+            }
+            (None, Some(_)) => Initializer::Body(e.body(depth + 1)?),
+            (select, None) => Initializer::Select(xpath(&sc, select.unwrap_or("."))?),
+        };
+        for (attr, allowed) in [
+            ("order", &["ascending", "descending"][..]),
+            ("case-order", &["lower-first", "upper-first", "#default"]),
+            ("stable", &["yes", "no", "true", "false", "0", "1"]),
+        ] {
+            if let Some(v) = e.attr(attr)
+                && !v.contains('{')
+                && !allowed.contains(&v.trim())
+            {
+                return Err(error("XTSE0020", attr));
+            }
+        }
+        Ok(Sort {
+            key,
+            order: e.option_avt("order", &sc)?,
+            data_type: e.option_avt("data-type", &sc)?,
+            collation: e.option_avt("collation", &sc)?,
+            lang: e.option_avt("lang", &sc)?,
+            case_order: e.option_avt("case-order", &sc)?,
+            stable: e.option_avt("stable", &sc)?,
+            default: sc.collation,
+        })
     }
 
     pub(super) fn iteration(self, depth: usize, sc: &StaticContext) -> Result<Instruction> {

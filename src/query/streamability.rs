@@ -52,6 +52,8 @@ fn local(expr: &Expr) -> bool {
                 name.as_str(),
                 "position"
                     | "current"
+                    | "current-merge-key"
+                    | "current-merge-group"
                     | "current-group"
                     | "current-grouping-key"
                     | "name"

@@ -9,7 +9,7 @@ struct Rule {
     strip: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Rules {
     any: Option<Rule>,
     namespace: HashMap<String, Rule>,

@@ -99,6 +99,8 @@ pub(in crate::query) fn invoke<'a>(
             let available = ctx.evaluation.stylesheet.as_ref().is_some_and(|s| s.available(&q, arity))
                 || (matches(1) && namespaces.schemas.constructor(&q))
                 || (q.uri == FN && match q.local.as_str() {
+                    "current-merge-group" => ctx.xslt && (matches(0) || matches(1)),
+                    "current-merge-key" => ctx.xslt && matches(0),
                     "current" | "current-output-uri" | "current-group" | "current-grouping-key" => ctx.xslt && matches(0),
                     "element-available" | "system-property" => matches(1),
                     "regex-group" | "unparsed-entity-uri" | "unparsed-entity-public-id" => ctx.xslt && matches(1),
@@ -169,6 +171,8 @@ pub(in crate::query) fn invoke<'a>(
                 return Ok(vec![]);
             }
             if signatures::available(&q, n) != Some(true)
+                && !(ctx.xslt && q.uri == FN && ((q.local == "current-merge-group" && n <= 1)
+                    || (q.local == "current-merge-key" && n == 0)))
                 && !(ctx.xslt && q.uri == FN && q.local == "regex-group" && n == 1)
                 && !(ctx.xslt && ctx.evaluation.stylesheet.is_some()
                     && q.uri == FN

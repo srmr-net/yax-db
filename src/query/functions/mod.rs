@@ -153,6 +153,9 @@ fn call<'a>(
             },
         ]);
     }
+    if name == "current-merge-group" && args.first().is_some_and(Vec::is_empty) {
+        return Err(TYPE);
+    }
     let mut input = if args.is_empty() {
         vec![]
     } else {
@@ -183,6 +186,21 @@ fn call<'a>(
             .ok_or((crate::query::ErrorCode::XTDE1360, "absent current item")),
         "current-output-uri" => return Ok(ctx.output_uri.iter()
             .map(|uri| Item::Atomic(library::text_type("anyURI", uri.clone()))).collect()),
+        "current-merge-key" => {
+            let group = ctx.merge.as_ref().ok_or((crate::query::ErrorCode::XTDE3510, "no current merge key"))?;
+            return Ok(group.key.iter().cloned().map(Item::Atomic).collect());
+        }
+        "current-merge-group" => {
+            let group = ctx.merge.as_ref().ok_or((crate::query::ErrorCode::XTDE3480, "no current merge group"))?;
+            let source = if input.is_empty() {
+                None
+            } else {
+                let name = strings::string(&input)?;
+                Some(*group.names.get(&name).ok_or((crate::query::ErrorCode::XTDE3490, "unknown merge source"))?)
+            };
+            return Ok(group.members.iter().filter(|(index, _)| source.is_none_or(|id| id == *index))
+                .map(|(_, item)| item.clone()).collect());
+        }
         "current-group" => return ctx.group.as_ref().map(|g| g.members.clone())
             .ok_or((crate::query::ErrorCode::XTDE1061, "absent current group")),
         "current-grouping-key" => return ctx.group.as_ref().and_then(|g| g.key.as_ref())

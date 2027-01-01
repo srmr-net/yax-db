@@ -3,6 +3,7 @@ use patterns::Pattern;
 use templates::Policy;
 mod diagnostics;
 mod evaluate;
+mod merge;
 mod modules;
 mod preprocess;
 pub(super) use modules::resource;
@@ -196,6 +197,10 @@ impl<'a> Element<'a> {
                             self.name().local,
                             "sequence"
                                 | "fork"
+                                | "merge"
+                                | "merge-source"
+                                | "merge-key"
+                                | "merge-action"
                                 | "on-empty"
                                 | "on-non-empty"
                                 | "where-populated"
@@ -700,6 +705,10 @@ impl<'a> Element<'a> {
                     "matching-substring" | "non-matching-substring" => {
                         return Err(error("XTSE0010", "misplaced substring branch"));
                     }
+                    "merge" => e.merge(depth)?,
+                    "merge-key" | "merge-action" | "merge-source" => {
+                        return Err(error("XTSE0010", "misplaced merge child"));
+                    }
                     "iterate" => e.iterate(depth, &sc)?,
                     "next-iteration" | "break" => e.loop_transfer(depth)?,
                     "for-each" | "for-each-group" | "perform-sort" => e.iteration(depth, &sc)?,
@@ -885,7 +894,8 @@ impl Compiler {
             for &(file, pre) in &level.entries {
                 let e = graph.files[file].element(pre, &env);
                 match e.name().local {
-                    "where-populated" | "on-empty" | "on-non-empty" => {
+                    "merge" | "merge-source" | "merge-key" | "merge-action" | "where-populated"
+                    | "on-empty" | "on-non-empty" => {
                         return Err(error("XTSE0010", "expected a sequence constructor"));
                     }
                     "import-schema" | "namespace-alias" | "decimal-format" => (),

@@ -229,6 +229,13 @@ pub(in crate::query) fn available(name: &QName, arity: usize) -> Option<bool> {
 }
 
 pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
+    if name.uri == FN && matches!(name.local.as_str(), "current-merge-group" | "current-merge-key") {
+        return Signature {
+            category: types::Category::Simple,
+            params: if n == 1 { vec![string()] } else { vec![] },
+            result: if name.local == "current-merge-group" { any() } else { atom(Many) },
+        };
+    }
     if name.uri == FN && name.local == "regex-group" {
         return builtin("xslt:regex-group", n);
     }

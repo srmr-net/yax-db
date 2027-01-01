@@ -289,6 +289,20 @@ impl<'a, 'c> Parser<'a, 'c> {
         {
             return Ok(());
         }
+        if self.context.xslt && name.uri == FN
+            && ((name.local == "current-merge-group" && arity <= 1)
+                || (name.local == "current-merge-key" && arity == 0))
+        {
+            if self.context.xslt_pattern {
+                let code = if name.local == "current-merge-group" {
+                    crate::query::ErrorCode::XTSE3470
+                } else {
+                    crate::query::ErrorCode::XTSE3500
+                };
+                return Err(self.coded(code, "merge function in pattern"));
+            }
+            return Ok(());
+        }
         if self.context.xslt && name.uri == FN && name.local == "regex-group" && arity == 1 {
             return Ok(());
         }
