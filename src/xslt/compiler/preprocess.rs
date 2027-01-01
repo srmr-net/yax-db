@@ -6,6 +6,8 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub(super) struct Filter {
     pub base: String,
+    pub scope: Option<std::sync::Arc<PackageScope>>,
+    pub originals: Vec<(std::ops::Range<usize>, std::sync::Arc<PackageScope>)>,
     pub extensions: HashSet<String>,
     pub removed: HashSet<usize>,
     pub shadows: HashMap<usize, String>,

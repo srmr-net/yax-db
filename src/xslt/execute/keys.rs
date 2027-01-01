@@ -33,6 +33,10 @@ impl<'a> Functions<'a> {
         origin: &Node<'a>,
         subtree: bool,
     ) -> Result<Sequence<'a>> {
+        let name = self
+            .scope
+            .as_ref()
+            .map_or_else(|| name.clone(), |s| s.target("key", &name, 0));
         let key = self
             .program
             .keys

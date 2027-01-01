@@ -79,7 +79,11 @@ impl Scope {
         self.free.extend(
             q.external_names()
                 .filter(|n| !self.locals.contains(*n))
-                .cloned(),
+                .map(|n| {
+                    q.package
+                        .as_ref()
+                        .map_or_else(|| n.clone(), |s| s.target("variable", n, 0))
+                }),
         );
     }
     fn segments(&mut self, parts: &[Segment]) {
@@ -125,6 +129,7 @@ impl Scope {
         let saved = self.locals.clone();
         for ins in body {
             match ins {
+                Instruction::Abstract => (),
                 Instruction::Text(parts) => self.segments(parts),
                 Instruction::Sequence(q) => self.query(q),
                 Instruction::Choose(branches, fallback) => {

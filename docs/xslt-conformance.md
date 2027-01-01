@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,775 passed (50.26%)**. Indexed and scan-only runs produced identical
+in scope, **7,107 passed (52.72%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,775 | 5,467 result assertions and expected errors during compilation (444), transformation (843) and serialization (21) |
-| FAIL | 344 | 217 unexpected compiler errors, 23 unexpected dynamic errors and 104 result mismatches |
-| UNSUPPORTED | 1,057 | Missing language features or unsupported catalog setup |
+| PASS | 7,107 | 5,630 result assertions and expected errors during compilation (588), transformation (868) and serialization (21) |
+| FAIL | 367 | 227 unexpected compiler errors, 23 unexpected dynamic errors and 117 result mismatches |
+| UNSUPPORTED | 702 | Missing language features or unsupported catalog setup |
 | SKIP | 5,305 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -47,11 +47,15 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The [accumulator](xslt-design.md#accumulators) set has 21 passes and no
-failures. Another 37 cases require packages, nine request special source
-processing, 36 require streaming and four require the higher-order function
-feature. Separate sets cover copied nodes, merge snapshots, applicability,
-mode conflicts and standard accumulator errors.
+The runner loads principal and secondary [packages](xslt-design.md#packages-and-component-visibility)
+from the test and its environment. It reads each library name and version
+from the package XML. The `package`, `package-version`, `use-package`,
+`accept`, `expose`, `override` and `declared-modes` sets have 246 passes,
+18 failures and 58 unsupported cases. All 14 declared-mode cases pass.
+
+The [accumulator](xslt-design.md#accumulators) set has 49 passes,
+3 failures, 15 unsupported cases and 40 skips. Separate sets cover
+copied nodes, merge snapshots, applicability and mode conflicts.
 
 An explicit catalog entry point takes priority. With a supplied source and
 no explicit entry point, the runner applies templates to that source. This
@@ -136,7 +140,7 @@ skips. Cases `key-021`, `key-044` and `key-045` require external documents. Case
 The `function` set has 77 passes, five failures,
 22 skips and six cases outside the profile. Case `function-0302b` still fails its
 `element-available()` assertion. Two failures use foreign top-level stylesheet elements.
-The `next-match` set has 36 passes, four unsupported cases and no failures.
+The `next-match` set has 39 passes, one unsupported case and no failures.
 The `import-schema` set has 174 passes and seven failures. The `validation`
 set has 43 passes and two failures. The runner skips `validation-0201`
 because its expected output file `schvalid001.out` is unavailable.
@@ -149,8 +153,8 @@ path for independent child records and adjacent groups. The catalog's
 general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
-The largest unsupported groups are catalog packages (329), `xsl:package`
-(88) and template return types (71).
+The largest unsupported groups are template return types (104),
+`snapshot()` (71) and catalog source configurations (60).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

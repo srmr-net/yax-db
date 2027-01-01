@@ -174,10 +174,17 @@ impl<'s, 'a> Globals<'s, 'a> {
         locals: Option<&Values<'a>>,
     ) -> Result<()> {
         self.environment(ctx, false);
+        if let Some(sheet) = ctx.stylesheet.as_mut().and_then(Arc::get_mut) {
+            sheet.scope = q.package.clone();
+        }
         for name in q.external_names() {
             let value = match locals.and_then(|m| m.get(name)) {
                 Some(v) => v,
-                None => self.resolve(name)?,
+                None => self.resolve(
+                    &q.package
+                        .as_ref()
+                        .map_or_else(|| name.clone(), |s| s.target("variable", name, 0)),
+                )?,
             };
             ctx.bind(name.clone(), value.clone());
         }
@@ -193,6 +200,7 @@ impl<'s, 'a> Globals<'s, 'a> {
             || !self.exe.program.keys.is_empty()
         {
             ctx.stylesheet = Some(Arc::new(Functions {
+                scope: None,
                 public_only,
                 disable_evaluation: self.entries.disable_evaluation,
                 program: self.exe.program.clone(),
@@ -207,6 +215,7 @@ impl<'s, 'a> Globals<'s, 'a> {
 // Function items may outlive a transformation. Keep the compiled program and
 // input, but never create a strong cycle through a global function value.
 pub(crate) struct Functions<'a> {
+    scope: Option<Arc<PackageScope>>,
     public_only: bool,
     disable_evaluation: bool,
     program: Arc<Program>,
@@ -241,6 +250,12 @@ impl<'a> Functions<'a> {
         })
     }
     pub(crate) fn available(&self, name: &QName, arity: Option<i64>) -> bool {
+        if let Some(scope) = &self.scope {
+            return scope
+                .functions
+                .iter()
+                .any(|(q, n)| q == name && arity.is_none_or(|a| a == *n as i64));
+        }
         match arity {
             Some(n) => usize::try_from(n).is_ok_and(|n| self.contains(name, n)),
             None => self
@@ -250,7 +265,15 @@ impl<'a> Functions<'a> {
                 .any(|((q, _), f)| q == name && (!self.public_only || f.public)),
         }
     }
+    fn target(&self, name: &QName, arity: usize) -> QName {
+        self.scope
+            .as_ref()
+            .map_or_else(|| name.clone(), |s| s.target("function", name, arity))
+    }
     pub(crate) fn contains(&self, name: &QName, arity: usize) -> bool {
+        if let Some(scope) = &self.scope {
+            return scope.functions.contains(&(name.clone(), arity));
+        }
         self.program
             .functions
             .get(&(name.clone(), arity))
@@ -261,7 +284,10 @@ impl<'a> Functions<'a> {
         name: &QName,
         arity: usize,
     ) -> Option<(Vec<Option<&BindingType>>, Option<&BindingType>)> {
-        let f = self.program.functions.get(&(name.clone(), arity))?;
+        let f = self
+            .program
+            .functions
+            .get(&(self.target(name, arity), arity))?;
         if self.public_only && !f.public {
             return None;
         }
@@ -284,7 +310,11 @@ impl<'a> Functions<'a> {
         }
         DEPTH.set(DEPTH.get() + 1);
         let _call = Call;
+        let name = &self.target(name, args.len());
         let f = &self.program.functions[&(name.clone(), args.len())];
+        if f.is_abstract {
+            return Err(error("XTDE3052", &name.local));
+        }
         let exe = Executable {
             program: self.program.clone(),
         };
@@ -593,6 +623,18 @@ impl Executable {
                 .initial_mode
                 .or_else(|| self.program.default_mode.clone())
         };
+        if let Some(scope) = &self.program.package {
+            if let Some(name) = &options.initial_template {
+                if !scope.entry("template", name) {
+                    return Err(error("XTDE0040", &name.local));
+                }
+            } else if let Some(name) = &mode
+                && mode != self.program.default_mode
+                && !scope.entry("mode", name)
+            {
+                return Err(error("XTDE0045", &name.local));
+            }
+        }
         if !self.program.modes.contains_key(&mode) {
             return Err(error("XTDE0045", "unknown initial mode"));
         }
@@ -941,6 +983,9 @@ impl Executable {
                         stack.push(Frame::Body(rest, f.clone()));
                     }
                     match ins {
+                        Instruction::Abstract => {
+                            return Err(error("XTDE3052", "unresolved abstract component"));
+                        }
                         Instruction::Bind(_)
                         | Instruction::OnEmpty(_)
                         | Instruction::OnNonEmpty(_) => unreachable!(),

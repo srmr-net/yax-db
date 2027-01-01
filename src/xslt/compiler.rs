@@ -6,8 +6,11 @@ mod diagnostics;
 mod evaluate;
 mod merge;
 mod modules;
+mod packages;
 mod preprocess;
 pub(super) use modules::resource;
+pub(crate) use packages::PackageScope;
+pub use packages::PackageSource;
 mod result;
 use result::Declarations;
 const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
@@ -108,7 +111,12 @@ impl<'a> Element<'a> {
         sc.xslt = true;
         sc.xslt_location = self.locations.get(&self.pre).cloned();
         sc.formats = self.declarations.decimals.clone();
-        sc.stylesheet_functions = self.declarations.functions.clone();
+        sc.package = self.package_scope().cloned();
+        sc.stylesheet_functions = sc
+            .package
+            .as_ref()
+            .map(|p| p.functions.clone())
+            .unwrap_or_else(|| self.declarations.functions.clone());
         if let Some(base) = self.option("base") {
             // Relative references require an absolute ancestor or module URI.
             if iri_string::types::IriAbsoluteStr::new(base).is_ok() {
@@ -138,8 +146,8 @@ impl<'a> Element<'a> {
             .map_err(|_| error("XTSE0280", s))
     }
     fn mode(self, s: &str) -> Result<Mode> {
-        match s.trim() {
-            "#unnamed" => Ok(None),
+        let mode = match s.trim() {
+            "#unnamed" => Ok::<Mode, Error>(None),
             "#default" => {
                 if let Some((e, value)) = self.inherited("default-mode") {
                     match value.trim() {
@@ -151,7 +159,8 @@ impl<'a> Element<'a> {
                 }
             }
             name => Ok(Some(self.qname(name)?)),
-        }
+        }?;
+        self.package_mode(mode)
     }
     fn check(self, allowed: &[&str]) -> Result<()> {
         if let Some(version) = self.attr("version") {
@@ -253,7 +262,7 @@ impl<'a> Element<'a> {
     }
     fn key(self, program: &mut Program) -> Result<()> {
         self.check(&["name", "match", "use", "collation", "composite"])?;
-        let name = self.declaration_name()?;
+        let name = self.component("key", self.declaration_name()?, 0);
         let composite = self.flag("composite")?;
         let sc = self.context()?;
         // A key's comparison collation does not change XPath's default
@@ -385,7 +394,7 @@ impl<'a> Element<'a> {
         }
         if self
             .attr("visibility")
-            .is_some_and(|v| !matches!(v.trim(), "public" | "private" | "final"))
+            .is_some_and(|v| !matches!(v.trim(), "public" | "private" | "final" | "abstract"))
         {
             return Err(error("XTSE0020", "invalid function visibility"));
         }
@@ -417,6 +426,7 @@ impl<'a> Element<'a> {
             .attr("new-each-time")
             .is_some_and(|s| matches!(s.trim(), "no" | "false" | "0"));
         Ok(Function {
+            is_abstract: self.attr("visibility") == Some("abstract"),
             public: self
                 .attr("visibility")
                 .is_some_and(|v| matches!(v.trim(), "public" | "final")),
@@ -430,7 +440,18 @@ impl<'a> Element<'a> {
     fn binding(self, global: bool, depth: usize) -> Result<Binding> {
         let kind = self.name().local;
         let param = kind == "param";
-        self.check(&["name", "select", "as", "tunnel", "required", "static"])?;
+        self.check(&[
+            "name",
+            "select",
+            "as",
+            "tunnel",
+            "required",
+            "static",
+            "visibility",
+        ])?;
+        if self.attr("visibility").is_some() && (!global || param) {
+            return Err(error("XTSE0090", "invalid visibility on binding"));
+        }
         if self.attr("static").is_some() && !global
             || self.attr("required").is_some() && !param
             || self.attr("tunnel").is_some() && kind == "variable"
@@ -472,7 +493,7 @@ impl<'a> Element<'a> {
         }
         let init = if let Some(expr) = self.attr("select") {
             Initializer::Select(xpath(&sc, expr)?)
-        } else if content {
+        } else if content || self.attr("visibility") == Some("abstract") {
             Initializer::Body(self.body(depth + 1)?)
         } else {
             Initializer::Empty
@@ -598,6 +619,12 @@ impl<'a> Element<'a> {
     }
 
     fn body(self, depth: usize) -> Result<Vec<Instruction>> {
+        if self.attr("visibility") == Some("abstract")
+            && matches!(self.name().local, "template" | "attribute-set" | "variable")
+            && self.name().uri == XSL
+        {
+            return Ok(vec![Instruction::Abstract]);
+        }
         self.body_after(depth, 0)
     }
     fn body_after(self, depth: usize, skip: usize) -> Result<Vec<Instruction>> {
@@ -822,7 +849,7 @@ impl<'a> Element<'a> {
                     }
                     "call-template" => {
                         e.check(&["name"])?;
-                        let name = e.qname(e.require("name")?)?;
+                        let name = e.component("template", e.qname(e.require("name")?)?, 0);
                         Instruction::Call(name, e.arguments(depth, 0)?)
                     }
                     _ => return Err(unsupported(format!("xsl:{}", n.local))),
@@ -874,11 +901,39 @@ impl Compiler {
         parameters: HashMap<QName, Vec<Atomic>>,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Executable> {
+        Self::compile_with_packages(xml, name, parameters, &[], resolve)
+    }
+    /// Compile against a host-supplied package library. Package names are
+    /// identifiers, never implicit network or filesystem requests.
+    pub fn compile_with_packages(
+        xml: &str,
+        name: &str,
+        parameters: HashMap<QName, Vec<Atomic>>,
+        library: &[PackageSource<'_>],
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Result<Executable> {
         let empty = Declarations::default();
-        let graph = modules::Modules::load(xml, name, &resolve, &empty, &parameters)?;
-        let env = Element::declarations(&graph, &empty, &resolve)?;
-        let root = graph.files[0].root(&env);
+        let mut graph = modules::Modules::load(xml, name, &resolve, &empty, &parameters)?;
+        packages::link(&mut graph, library, &resolve, &parameters, &empty)?;
+        // Includes and imports share declarations within one package only.
+        let package_id = |i: usize| graph.files[i].filter.scope.as_ref().map_or(0, |s| s.id);
+        let mut environments = HashMap::new();
+        for i in 0..graph.files.len() {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                environments.entry(package_id(i))
+            {
+                slot.insert(Element::declarations(
+                    &graph,
+                    &empty,
+                    &resolve,
+                    package_id(i),
+                )?);
+            }
+        }
+        let env = &environments[&0];
+        let root = graph.files[0].root(env);
         let mut exe = Program {
+            package: root.filter.scope.clone(),
             default_mode: root.mode("#default")?,
             schemas: env.schemas.clone(),
             ..Default::default()
@@ -892,7 +947,7 @@ impl Compiler {
         }
         let mut mode_properties = HashMap::new();
         let mut accumulator_ranks = HashMap::new();
-        let mut global_ids = HashMap::new();
+        let mut global_ids: HashMap<QName, usize> = HashMap::new();
         let mut all_modes = vec![];
         let mut pattern_vars = vec![];
         for (rank, level) in graph.levels.iter().enumerate() {
@@ -905,7 +960,7 @@ impl Compiler {
                 first: level.first,
             };
             for &(file, pre) in &level.entries {
-                let e = graph.files[file].element(pre, &env);
+                let e = graph.files[file].element(pre, &environments[&package_id(file)]);
                 match e.name().local {
                     "merge" | "merge-source" | "merge-key" | "merge-action" | "where-populated"
                     | "on-empty" | "on-non-empty" => {
@@ -934,6 +989,15 @@ impl Compiler {
                     "character-map" => e.character_map(&mut outputs)?,
                     "variable" | "param" => {
                         let mut b = e.binding(true, 0)?;
+                        b.name = e.declared("variable", b.name, 0);
+                        if let Some(original) = e.overridden().and_then(|n| global_ids.get(n)) {
+                            let prior = &mut exe.globals[*original];
+                            if !BindingType::equivalent(&prior.ty, &b.ty) {
+                                return Err(error("XTSE3070", &b.name.local));
+                            }
+                            // Only the overriding parameter receives external values.
+                            prior.param = false;
+                        }
                         if !variables.insert(b.name.clone()) {
                             return Err(error("XTSE0630", b.name.local));
                         }
@@ -970,10 +1034,12 @@ impl Compiler {
                             "on-multiple-match",
                             "streamable",
                             "use-accumulators",
+                            "visibility",
                         ])?;
                         e.flag("streamable")?;
                         e.empty()?;
-                        let mode = e.attr("name").map(|s| e.qname(s)).transpose()?;
+                        let mode =
+                            e.package_mode(e.attr("name").map(|s| e.qname(s)).transpose()?)?;
                         let rules = exe.modes.entry(mode.clone()).or_default();
                         // Each explicit mode property has independent precedence.
                         // Compare expanded sets, since aliases and order do not matter.
@@ -982,6 +1048,7 @@ impl Compiler {
                             "on-no-match",
                             "on-multiple-match",
                             "streamable",
+                            "visibility",
                         ] {
                             let Some(raw) = e.attr(property) else {
                                 continue;
@@ -1024,17 +1091,34 @@ impl Compiler {
                         }
                     }
                     "function" => {
-                        let key = e.function_key()?;
+                        let (name, arity) = e.function_key()?;
+                        let key = (e.declared("function", name, arity), arity);
                         if !functions.insert(key.clone()) {
                             return Err(error("XTSE0770", &key.0.local));
                         }
-                        exe.functions.insert(key.clone(), e.function(key.1)?);
+                        let mut function = e.function(key.1)?;
+                        if let Some(prior) = e
+                            .overridden()
+                            .and_then(|n| exe.functions.get(&(n.clone(), arity)))
+                            && (!BindingType::equivalent(&prior.result, &function.result)
+                                || prior
+                                    .params
+                                    .iter()
+                                    .zip(&function.params)
+                                    .any(|(a, b)| !BindingType::equivalent(&a.ty, &b.ty)))
+                        {
+                            return Err(error("XTSE3070", &key.0.local));
+                        }
+                        if let Some(scope) = &exe.package {
+                            function.public = scope.public("function", &key.0, key.1);
+                        }
+                        exe.functions.insert(key, function);
                     }
                     "template" => {
-                        e.check(&["name", "match", "priority", "mode"])?;
+                        e.check(&["name", "match", "priority", "mode", "visibility"])?;
                         let id = exe.bodies.len();
                         if let Some(name) = e.attr("name") {
-                            let q = e.qname(name)?;
+                            let q = e.declared("template", e.qname(name)?, 0);
                             if !names.insert(q.clone()) {
                                 return Err(error("XTSE0660", name));
                             }

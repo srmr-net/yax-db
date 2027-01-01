@@ -28,7 +28,7 @@ impl Module {
 
 #[derive(Default)]
 pub(super) struct Level {
-    precedence: Vec<usize>,
+    pub(super) precedence: Vec<usize>,
     pub first: usize,
     pub entries: Vec<(usize, usize)>,
 }
@@ -168,9 +168,6 @@ impl Modules {
         };
         let included = module.include_element(pre, env, true)?;
         let root = module.root(env);
-        if root.name().uri == XSL && root.name().local == "package" {
-            return Err(unsupported("xsl:package"));
-        }
         if root.name().uri != XSL
             && root
                 .attrs()
@@ -178,14 +175,36 @@ impl Modules {
         {
             return Err(unsupported("simplified stylesheet"));
         }
-        if root.name().uri != XSL || !matches!(root.name().local, "stylesheet" | "transform") {
+        if root.name().uri != XSL
+            || !matches!(root.name().local, "stylesheet" | "transform" | "package")
+        {
             return Err(error(
                 "XTSE0150",
                 "expected xsl:stylesheet or xsl:transform",
             ));
         }
         root.require("version")?;
-        root.check(&["default-validation", "extension-element-prefixes", "id"])?;
+        if root.name().local == "package" {
+            root.check(&[
+                "name",
+                "package-version",
+                "declared-modes",
+                "default-validation",
+                "extension-element-prefixes",
+                "id",
+                "input-type-annotations",
+            ])?;
+            if root.attrs().any(|(n, _)| n.uri == XSL) {
+                return Err(error("XTSE0090", "XSLT attribute on package"));
+            }
+            root.flag("declared-modes")?;
+            packages::version(root.attr("package-version").unwrap_or("1"))?;
+        } else {
+            if root.attr("package-version").is_some() || root.attr("declared-modes").is_some() {
+                return Err(error("XTSE0090", "package attribute on stylesheet"));
+            }
+            root.check(&["default-validation", "extension-element-prefixes", "id"])?;
+        }
         let mut extensions = std::collections::HashSet::new();
         if let Some(prefixes) = root.attr("extension-element-prefixes") {
             for token in prefixes.split_ascii_whitespace() {

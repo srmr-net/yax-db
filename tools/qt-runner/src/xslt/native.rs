@@ -98,6 +98,7 @@ pub(super) fn run(
     let mut documents = vec![];
     let mut texts = vec![];
     let mut sheet = None;
+    let mut packages = vec![];
     let mut input = None;
     let mut entry = None;
     let mut output = None;
@@ -108,7 +109,16 @@ pub(super) fn run(
     {
         match e.name.as_str() {
             "stylesheet" if e.get("role") == "secondary" => (),
-            "stylesheet" if sheet.is_none() => sheet = Some(e),
+            "package" if e.get("role") == "secondary" => {
+                let source = xml(set, e)?;
+                let manifest = catalog::parse(&source).map_err(|e| unsupported(e.to_string()))?;
+                packages.push((
+                    manifest.get("name").to_owned(),
+                    manifest.attr("package-version").unwrap_or("1").to_owned(),
+                    source,
+                ));
+            }
+            "stylesheet" | "package" if sheet.is_none() => sheet = Some(e),
             "source" if e.get("role") == "." && input.is_none() => input = Some(e),
             "source"
                 if e.get("role").is_empty()
@@ -200,7 +210,11 @@ pub(super) fn run(
         let path = fixture(set.root, base_dir, uri).ok()?;
         yax_db::decode_xml(&fs::read(path).ok()?).ok()
     };
-    let executable = match Compiler::compile_named(&code, sheet.get("file"), statics, resolve) {
+    let library: Vec<_> = packages
+        .iter()
+        .map(|(name, version, xml)| yax_db::xslt::PackageSource { name, version, xml })
+        .collect();
+    let executable = match Compiler::compile_with_packages(&code, sheet.get("file"), statics, &library, resolve) {
         Ok(exe) => exe,
         Err(e) => return check_error(e, detail, "compile"),
     };
@@ -367,6 +381,9 @@ pub(super) fn run(
     let dir = base_dir.to_owned();
     resources.set_document_resolver(move |uri| {
         use yax_db::query::ErrorCode::FODC0002;
+        if uri.is_empty() {
+            return Document::from_xml(&code).map_err(|_| FODC0002);
+        }
         if uri.contains(':') || Path::new(uri).is_absolute() || !(uri.ends_with(".xml") || uri.ends_with(".xsl")) {
             return Err(FODC0002);
         }

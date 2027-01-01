@@ -45,6 +45,7 @@ impl<'a> Element<'a> {
         graph: &'a modules::Modules,
         empty: &'a Declarations,
         resolve: &impl Fn(&str) -> Option<String>,
+        package_id: usize,
     ) -> Result<Declarations> {
         let mut env = Declarations {
             schemas: StaticContext::default().schemas,
@@ -61,6 +62,9 @@ impl<'a> Element<'a> {
         for (rank, level) in graph.levels.iter().enumerate() {
             let mut aliases = HashMap::new();
             for &(file, pre) in &level.entries {
+                if graph.files[file].filter.scope.as_ref().map_or(0, |s| s.id) != package_id {
+                    continue;
+                }
                 let e = graph.files[file].element(pre, empty);
                 match e.name().local {
                     "accumulator" => {
@@ -141,13 +145,17 @@ impl<'a> Element<'a> {
                     }
                     "attribute-set" => {
                         let name = e.require("name")?;
-                        env.sets.insert(e.qname(name).map_err(|err| {
-                            if name.contains(':') {
-                                err
-                            } else {
-                                error("XTSE0020", name)
-                            }
-                        })?);
+                        env.sets.insert(e.declared(
+                            "attribute-set",
+                            e.qname(name).map_err(|err| {
+                                if name.contains(':') {
+                                    err
+                                } else {
+                                    error("XTSE0020", name)
+                                }
+                            })?,
+                            0,
+                        ));
                     }
                     "namespace-alias" => {
                         e.check(&["stylesheet-prefix", "result-prefix"])?;
@@ -277,8 +285,14 @@ impl<'a> Element<'a> {
             .unwrap_or("")
             .split_ascii_whitespace()
             .map(|s| {
-                let name = self.qname(s).map_err(|_| error("XTSE0710", s))?;
-                if !self.declarations.sets.contains(&name) {
+                let name = self.component(
+                    "attribute-set",
+                    self.qname(s).map_err(|_| error("XTSE0710", s))?,
+                    0,
+                );
+                if !self.declarations.sets.contains(&name)
+                    && !self.package_scope().is_some_and(|s| s.has_set(&name))
+                {
                     return Err(error("XTSE0710", s));
                 }
                 Ok(name)
@@ -319,7 +333,7 @@ impl<'a> Element<'a> {
         }
     }
     pub(super) fn attribute_set(self, exe: &mut Program) -> Result<()> {
-        self.check(&["name", "use-attribute-sets", "streamable"])?;
+        self.check(&["name", "use-attribute-sets", "streamable", "visibility"])?;
         self.flag("streamable")?;
         if self.content().any(|i| {
             self.doc
@@ -328,7 +342,7 @@ impl<'a> Element<'a> {
         }) {
             return Err(error("XTSE0010", "expected xsl:attribute"));
         }
-        let name = self.qname(self.require("name")?)?;
+        let name = self.declared("attribute-set", self.qname(self.require("name")?)?, 0);
         let uses = self.used_sets()?;
         let body = exe.bodies.len();
         exe.bodies.push(self.body(0)?);

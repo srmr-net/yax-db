@@ -3222,3 +3222,186 @@ fn accumulator_source_documents_have_independent_applicability() {
         r#"<out><n uri="data.xml">2</n>excluded<n>2</n></out>"#
     );
 }
+
+fn compile_package(
+    main: &str,
+    library: &[(&str, &str, &str)],
+) -> Result<Executable, yax_db::xslt::Error> {
+    let sources: Vec<_> = library
+        .iter()
+        .map(|&(name, version, xml)| yax_db::xslt::PackageSource { name, version, xml })
+        .collect();
+    Compiler::compile_with_packages(main, "main.xsl", Default::default(), &sources, |_| None)
+}
+const PRICES: &str = r#"<x:package xmlns:x="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:input" version="3.0" name="urn:prices" package-version="2.1">
+   <x:variable name="rate" select="2"/>
+   <x:function name="p:factor"><x:sequence select="$rate"/></x:function>
+   <x:function name="p:price" visibility="public"><x:param name="n"/><x:sequence select="$n * p:factor()"/></x:function>
+   <x:template name="quote" visibility="final"><x:value-of select="p:price(5)"/></x:template>
+</x:package>"#;
+
+#[test]
+fn packages_isolate_private_components_and_bind_overrides() {
+    let main = sheet(
+        r#"<x:use-package name="urn:prices" package-version="2.*">
+        <x:override><x:function name="p:price"><x:param name="n"/><x:sequence select="x:original($n)+1"/></x:function></x:override>
+    </x:use-package>
+    <x:variable name="rate" select="100"/>
+    <x:function name="p:factor"><x:sequence select="99"/></x:function>
+    <x:template match="/"><out rate="{$rate}" local="{p:factor()}"><x:call-template name="quote"/></out></x:template>"#,
+    );
+    let exe = compile_package(&main, &[("urn:prices", "2.1", PRICES)]).unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options::default()
+        ),
+        r#"<out rate="100" local="99">11</out>"#
+    );
+}
+
+#[test]
+fn package_visibility_controls_external_entry_and_lookup() {
+    let exe = Compiler::compile(
+        r#"<x:package xmlns:x="http://www.w3.org/1999/XSL/Transform" version="3.0">
+      <x:expose component="template" names="main" visibility="public"/>
+      <x:template name="internal"><ok/></x:template>
+      <x:template name="main"><x:call-template name="internal"/></x:template>
+    </x:package>"#,
+    )
+    .unwrap();
+    let opts = |name: &str| Options {
+        initial_template: Some(QName {
+            uri: String::new(),
+            local: name.into(),
+        }),
+        ..Default::default()
+    };
+    let doc = Document::from_xml("<r/>").unwrap();
+    assert_eq!(run(&exe, &doc, opts("main")), "<ok/>");
+    assert_eq!(
+        exe.transform_optional(None, opts("internal"))
+            .unwrap_err()
+            .code,
+        "XTDE0040"
+    );
+    let main = sheet(
+        r#"<x:use-package name="urn:prices"/><x:template match="/"><out private="{function-available('p:factor',0)}" price="{p:price(3)}"/></x:template>"#,
+    );
+    let exe = compile_package(&main, &[("urn:prices", "2.1", PRICES)]).unwrap();
+    assert_eq!(
+        run(&exe, &doc, Options::default()),
+        r#"<out private="false" price="6"/>"#
+    );
+}
+
+#[test]
+fn packages_reject_bad_versions_missing_components_and_final_overrides() {
+    for (body, code) in [
+        (
+            r#"<x:use-package name="urn:prices" package-version="3+"/>"#,
+            "XTSE3000",
+        ),
+        (
+            r#"<x:use-package name="urn:prices"><x:accept component="function" names="p:missing#2" visibility="public"/></x:use-package>"#,
+            "XTSE3030",
+        ),
+        (
+            r#"<x:use-package name="urn:prices"><x:override><x:template name="quote"/></x:override></x:use-package>"#,
+            "XTSE3060",
+        ),
+        (
+            r#"<x:use-package name="urn:prices"/><x:template match="/"><x:sequence select="p:factor()"/></x:template>"#,
+            "XPST0017",
+        ),
+    ] {
+        assert_eq!(
+            compile_package(&sheet(body), &[("urn:prices", "2.1", PRICES)])
+                .err()
+                .unwrap()
+                .code,
+            code,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn packages_select_the_highest_matching_version_and_reexport_by_arity() {
+    let newer = PRICES
+        .replace("2.1", "2.10")
+        .replace("select=\"2\"", "select=\"4\"");
+    let bridge = r#"<x:package xmlns:x="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:input" version="3.0" name="urn:bridge" package-version="1">
+        <x:use-package name="urn:prices" package-version="2.1 to 2.11">
+            <x:accept component="function" names="p:price#1" visibility="public"/>
+        </x:use-package>
+    </x:package>"#;
+    let main = sheet(
+        r#"<x:use-package name="urn:bridge"/><x:template match="/"><out value="{p:price(3)}"/></x:template>"#,
+    );
+    let exe = compile_package(
+        &main,
+        &[
+            ("urn:bridge", "1", bridge),
+            ("urn:prices", "2.10", &newer),
+            ("urn:prices", "2.1", PRICES),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options::default()
+        ),
+        r#"<out value="12"/>"#
+    );
+}
+
+#[test]
+fn packages_check_abstract_references_and_override_signatures() {
+    let lib = r#"<x:package xmlns:x="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:input" version="3.0" name="urn:base" package-version="1">
+        <x:function name="p:get" visibility="abstract" as="element()"/>
+        <x:template name="entry" visibility="public"><x:sequence select="p:get()"/></x:template>
+    </x:package>"#;
+    let library = [("urn:base", "1", lib)];
+    let main = sheet(
+        r#"<x:use-package name="urn:base"/><x:template match="/"><x:call-template name="entry"/></x:template>"#,
+    );
+    let exe = compile_package(&main, &library).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    assert_eq!(
+        exe.transform(Node::stored(&doc, 0).unwrap(), Options::default())
+            .unwrap_err()
+            .code,
+        "XTDE3052"
+    );
+    let concrete = main.replace(r#"name="urn:base"/>"#,r#"name="urn:base"><x:override><x:function name="p:get" as="element()"><ok/></x:function></x:override></x:use-package>"#);
+    assert_eq!(
+        run(
+            &compile_package(&concrete, &library).unwrap(),
+            &doc,
+            Options::default()
+        ),
+        "<ok/>"
+    );
+    assert_eq!(
+        compile_package(&concrete.replace("element()", "item()*"), &library)
+            .unwrap_err()
+            .code,
+        "XTSE3070"
+    );
+}
+
+#[test]
+fn package_dependencies_cannot_capture_the_callers_globals() {
+    let library = PRICES.replace(r#"<x:variable name="rate" select="2"/>"#, "");
+    let main = sheet(r#"<x:use-package name="urn:prices"/><x:variable name="rate" select="5"/>"#);
+    assert_eq!(
+        compile_package(&main, &[("urn:prices", "2.1", &library)])
+            .unwrap_err()
+            .code,
+        "XPST0008"
+    );
+}

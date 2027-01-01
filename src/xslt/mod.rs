@@ -3,6 +3,8 @@ mod bindings;
 use crate::query::{Atomic, BindingType, Sequence};
 use bindings::{Binding, Initializer};
 mod compiler;
+pub(crate) use compiler::PackageScope;
+pub use compiler::PackageSource;
 mod execute;
 use crate::query::{Collation, Group};
 pub(crate) use execute::Functions;
@@ -112,6 +114,7 @@ pub struct Executable {
 }
 #[derive(Debug)]
 struct Function {
+    is_abstract: bool,
     public: bool,
     cache: bool,
     fresh: bool,
@@ -146,6 +149,7 @@ struct Key {
 }
 #[derive(Debug, Default)]
 struct Program {
+    package: Option<std::sync::Arc<PackageScope>>,
     whitespace: whitespace::Rules,
     accumulators: HashMap<QName, Accumulator>,
     keys: HashMap<QName, Key>,
@@ -224,6 +228,7 @@ struct MapEntry {
 }
 #[derive(Debug)]
 enum Instruction {
+    Abstract,
     Text(Vec<Segment>),
     Value(Query, Vec<Segment>),
     Number(Box<Number>),
@@ -493,7 +498,12 @@ pub(crate) fn element_available(name: &QName) -> bool {
     name.uri == "http://www.w3.org/1999/XSL/Transform"
         && matches!(
             name.local.as_str(),
-            "accumulator"
+            "package"
+                | "use-package"
+                | "accept"
+                | "expose"
+                | "override"
+                | "accumulator"
                 | "accumulator-rule"
                 | "analyze-string"
                 | "attribute-set"

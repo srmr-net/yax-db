@@ -191,7 +191,9 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Implement [string analysis](docs/xslt-design.md#analyzing-strings) with `xsl:analyze-string`, both substring branches and `regex-group()`.
 - [x] Implement [merging](docs/xslt-design.md#merging) with `xsl:merge`, `current-merge-group()` and `current-merge-key()`.
 - [x] Implement [accumulators](docs/xslt-design.md#accumulators) with typed rules, before and after lookups, source applicability and cycle detection.
-- [ ] Implement packages and bounded-memory execution for accumulators and merging.
+- [x] Link [XSLT packages](docs/xslt-design.md#packages-and-component-visibility) with version selection, component visibility, overrides and catalog fixtures.
+- [ ] Complete package-local output, whitespace and accumulator handling, template signature checks and package-relative resource resolution.
+- [ ] Implement bounded-memory execution for accumulators and merging.
 - [ ] Introduce XSLT 4.0 features behind version checks and track conformance separately from 3.0.
 
 ### Optimize and verify native execution

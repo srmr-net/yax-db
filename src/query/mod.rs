@@ -75,6 +75,7 @@ use static_context::{Bindings, CopyNamespaces, default_schemas, resolve_eqname};
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    pub(crate) package: Option<Arc<crate::xslt::PackageScope>>,
     pub(crate) xslt_location: Option<Arc<crate::xslt::Location>>,
     schemas: Arc<crate::schema::SchemaRegistry>,
     language: Language,
@@ -167,6 +168,12 @@ impl Document {
 #[derive(Debug)]
 pub(crate) struct BindingType(types::SequenceType, Arc<Bindings>);
 impl BindingType {
+    pub(crate) fn equivalent(a: &Option<Self>, b: &Option<Self>) -> bool {
+        let any = types::SequenceType::any();
+        let a = a.as_ref().map_or(&any, |t| &t.0);
+        let b = b.as_ref().map_or(&any, |t| &t.0);
+        a.subtype_of(b) && b.subtype_of(a)
+    }
     pub(crate) fn compile(sc: &StaticContext, source: &str) -> Result<Self, Error> {
         Ok(Self(
             parser::parse_type(source, sc)?,

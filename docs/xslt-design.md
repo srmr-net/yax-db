@@ -82,6 +82,47 @@ definitions. Output properties merge across levels. Attribute sets run
 from lower to higher precedence. The highest-precedence namespace alias
 wins, and schemas for a namespace are selected at its highest import level.
 
+## Packages and component visibility
+
+Use `Compiler::compile_with_packages` to supply a library alongside the
+principal stylesheet. Package names identify library entries. Only the
+host resolver loads resources for includes and imports.
+
+```rust
+use yax_db::xslt::{Compiler, PackageSource};
+
+let library = [PackageSource {
+    name: "urn:prices",
+    version: "2.1",
+    xml: prices_xml,
+}];
+let executable = Compiler::compile_with_packages(
+    main_xml, "main.xsl", Default::default(), &library, |_| None,
+)?;
+```
+
+An `xsl:use-package` with `package-version="2.*"` selects the highest
+matching version. Exact versions, open and closed ranges and comma-separated
+alternatives are supported. The linker checks the selected XML against
+the library metadata, rejects dependency cycles and limits expansion to
+512 package instances and 64 dependency edges along a path.
+
+Each package has a component table keyed by kind, expanded name and function
+arity. Public and final components become private to the using package by
+default. Use `xsl:accept` to hide or re-export them. Within the defining
+package, `xsl:expose` can publish selected names. Private helpers remain
+available to their own callers even when another package uses the same name.
+
+`xsl:override` redirects calls from the used package. The overriding body
+can access the previous concrete implementation via `xsl:original`.
+The compiler checks variable and function types and rejects overrides of
+final components. Invoking a hidden abstract component raises `XTDE3052`.
+The principal package controls external access to named templates and modes.
+
+Remaining work includes complete template signature checks, isolation of
+output definitions, whitespace rules and accumulators, and package-relative
+resource resolution in the catalog runner.
+
 ## Stylesheet functions
 
 The compiler registers each `xsl:function` by expanded QName and arity before
@@ -108,7 +149,7 @@ The transformation caches converted arguments and results for `cache="yes"`
 and `new-each-time="no"`. Node arguments compare by identity. Cache entries
 last for the transformation and can grow with the number of distinct calls.
 Recursion is limited to 256 active calls. Tail-call optimization, streamable
-functions and package-level visibility enforcement remain pending.
+functions and complete override signature checking remain pending.
 
 ## Numbering
 
@@ -917,7 +958,7 @@ cross-run stylesheet cache.
    and `last()`. Require identical indexed and scan results and diagnostics.
 3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
-4. **Advanced features.** Add packages, bounded-memory accumulators,
+4. **Advanced features.** Complete package isolation, bounded-memory accumulators,
    bounded-memory merging and broader schema coverage.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.
