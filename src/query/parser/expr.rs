@@ -179,11 +179,11 @@ impl<'a, 'c> Parser<'a, 'c> {
                 if let Kind::Reference(name, arity) = &mut kind {
                     *arity = args.len();
                     if !dynamic && self.context.xslt && name.uri == crate::query::FN
-                        && name.local == "regex-group" && *arity == 1
+                        && matches!(name.local.as_str(), "regex-group" | "accumulator-before" | "accumulator-after") && *arity == 1
                     {
                         expr = Expr {
                             offset: op.start,
-                            kind: Kind::Call("xslt:regex-group".into(), args.into_iter().flatten().collect()),
+                            kind: Kind::Call(format!("xslt:{}", name.local), args.into_iter().flatten().collect()),
                         };
                         continue;
                     }

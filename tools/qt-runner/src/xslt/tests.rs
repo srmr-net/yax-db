@@ -127,6 +127,23 @@ fn native_absent_focus_and_named_entry() {
     .unwrap();
 }
 #[test]
+fn native_accumulator_uses_initial_match_selection() {
+    transform(
+        r##"<xsl:mode use-accumulators="#all"/>
+            <xsl:accumulator name="count" initial-value="0">
+              <xsl:accumulator-rule match="*" select="$value + 1"/>
+            </xsl:accumulator>
+            <xsl:template match="/" name="xsl:initial-template">
+              <out><xsl:value-of select="accumulator-after('count')"/></out>
+            </xsl:template>"##,
+        r#"<source role="."><content>&lt;r&gt;&lt;a/&gt;&lt;/r&gt;</content></source>"#,
+        "",
+        "<assert-xml>&lt;out&gt;2&lt;/out&gt;</assert-xml>",
+    )
+    .unwrap();
+}
+
+#[test]
 fn native_only_expected_processor_errors_pass() {
     let expected = r#"<error code="*"/>"#;
     transform(
@@ -145,7 +162,7 @@ fn native_only_expected_processor_errors_pass() {
     .unwrap();
     assert_eq!(
         transform(
-            "<xsl:accumulator name='count' initial-value='0'><xsl:accumulator-rule match='*' select='$value + 1'/></xsl:accumulator>",
+            "<xsl:template match='/' as='item()*'/>",
             "",
             "",
             expected,

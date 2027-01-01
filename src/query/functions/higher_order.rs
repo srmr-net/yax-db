@@ -32,6 +32,22 @@ pub(in crate::query) fn invoke<'a>(
         }
     }
     match name {
+        "xslt:accumulator-before" | "xslt:accumulator-after" => {
+            use crate::query::ErrorCode::{XTDE3340, XTDE3350, XTTE3360};
+            let raw = strings::string(&args[0]).map_err(error)?;
+            let key = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
+                .map_err(|_| error((XTDE3340, "invalid accumulator name")))?;
+            let sheet = ctx.evaluation.stylesheet.as_ref()
+                .ok_or_else(|| error((XTDE3340, "undeclared accumulator")))?;
+            let Some((item, _, _)) = &ctx.focus else {
+                return Err(error((XTDE3350, "absent accumulator context")));
+            };
+            let Item::Node(node) = item else {
+                return Err(error((XTTE3360, "accumulator requires a node")));
+            };
+            return sheet.accumulator(key, node, name == "xslt:accumulator-after")
+                .map_err(|e| Error::stylesheet(source, offset, e));
+        }
         "xslt:key" => {
             use crate::query::ErrorCode::{XTDE1260, XTDE1270};
             let raw = strings::string(&args[0]).map_err(error)?;
@@ -99,6 +115,7 @@ pub(in crate::query) fn invoke<'a>(
             let available = ctx.evaluation.stylesheet.as_ref().is_some_and(|s| s.available(&q, arity))
                 || (matches(1) && namespaces.schemas.constructor(&q))
                 || (q.uri == FN && match q.local.as_str() {
+                    "accumulator-before" | "accumulator-after" => ctx.xslt && matches(1),
                     "current-merge-group" => ctx.xslt && (matches(0) || matches(1)),
                     "current-merge-key" => ctx.xslt && matches(0),
                     "current" | "current-output-uri" | "current-group" | "current-grouping-key" => ctx.xslt && matches(0),
@@ -173,7 +190,7 @@ pub(in crate::query) fn invoke<'a>(
             if signatures::available(&q, n) != Some(true)
                 && !(ctx.xslt && q.uri == FN && ((q.local == "current-merge-group" && n <= 1)
                     || (q.local == "current-merge-key" && n == 0)))
-                && !(ctx.xslt && q.uri == FN && q.local == "regex-group" && n == 1)
+                && !(ctx.xslt && q.uri == FN && matches!(q.local.as_str(), "regex-group" | "accumulator-before" | "accumulator-after") && n == 1)
                 && !(ctx.xslt && ctx.evaluation.stylesheet.is_some()
                     && q.uri == FN
                     && q.local == "key"

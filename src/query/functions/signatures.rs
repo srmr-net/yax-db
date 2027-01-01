@@ -236,6 +236,9 @@ pub(in crate::query) fn named(name: &QName, n: usize) -> Signature {
             result: if name.local == "current-merge-group" { any() } else { atom(Many) },
         };
     }
+    if name.uri == FN && matches!(name.local.as_str(), "accumulator-before" | "accumulator-after") {
+        return builtin("xslt:accumulator-before", n);
+    }
     if name.uri == FN && name.local == "regex-group" {
         return builtin("xslt:regex-group", n);
     }
@@ -341,6 +344,7 @@ const FOUR_ARGS: usize = 4;
 
 pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
     Some(match name {
+        "xslt:accumulator-before" | "xslt:accumulator-after" => (n == 1, |_| (vec![string()], any())),
         "xslt:regex-group" => (n == 1, |_| (vec![int()], string())),
         "xslt:key" => (matches!(n, 2 | 3), |_| {
             (vec![string(), atom(Many), node(One)], node(Many))

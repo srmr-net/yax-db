@@ -1,6 +1,7 @@
 use super::*;
 use patterns::Pattern;
 use templates::Policy;
+mod accumulators;
 mod diagnostics;
 mod evaluate;
 mod merge;
@@ -707,6 +708,7 @@ impl<'a> Element<'a> {
                     "matching-substring" | "non-matching-substring" => {
                         return Err(error("XTSE0010", "misplaced substring branch"));
                     }
+                    "accumulator" | "accumulator-rule" => return Err(error("XTSE0010", "misplaced accumulator declaration")),
                     "decimal-format" => return Err(error("XTSE0010", "xsl:decimal-format must be top-level")),
                     "merge" => e.merge(depth)?,
                     "merge-key" | "merge-action" | "merge-source" => {
@@ -762,15 +764,16 @@ impl<'a> Element<'a> {
                         Instruction::MapEntry(Box::new(MapEntry { key, value }))
                     }
                     "source-document" => {
-                        e.check(&["href", "streamable", "validation"])?;
-                        if e.flag("streamable")?
-                            || !matches!(e.attr("validation"), None | Some("strip" | "preserve"))
+                        e.check(&["href", "streamable", "validation", "use-accumulators"])?;
+                        if !matches!(e.attr("validation"), None | Some("strip" | "preserve"))
                         {
-                            return Err(unsupported("streamed or validated source-document"));
+                            return Err(unsupported("validated source-document"));
                         }
                         Instruction::SourceDocument(
                             avt(&sc, e.require("href")?)?,
                             xpath(&sc, "if (contains(., '#')) then id(substring-after(., '#'), doc(substring-before(., '#'))) else doc(.)")?,
+                            e.accumulator_names()?,
+                            e.flag("streamable")?,
                             e.body(depth + 1)?,
                         )
                     }
@@ -881,11 +884,18 @@ impl Compiler {
             ..Default::default()
         };
         let mut globals = std::collections::HashSet::new();
+        #[derive(PartialEq, Clone)]
+        enum ModeProperty {
+            Names(AccumulatorNames),
+            Streamable(bool),
+            Policy(String),
+        }
+        let mut mode_properties = HashMap::new();
+        let mut accumulator_ranks = HashMap::new();
         let mut global_ids = HashMap::new();
         let mut all_modes = vec![];
         let mut pattern_vars = vec![];
         for (rank, level) in graph.levels.iter().enumerate() {
-            let mut declarations = std::collections::HashSet::new();
             let mut names = std::collections::HashSet::new();
             let mut functions = std::collections::HashSet::new();
             let mut variables = std::collections::HashSet::new();
@@ -939,15 +949,61 @@ impl Compiler {
                             exe.globals.push(b);
                         }
                     }
+                    "accumulator-rule" => {
+                        return Err(error("XTSE0010", "misplaced accumulator rule"));
+                    }
+                    "accumulator" => {
+                        let name = e.declaration_name()?;
+                        let entry = accumulator_ranks
+                            .entry(name.clone())
+                            .or_insert((rank, false));
+                        *entry = (
+                            rank,
+                            entry.0 == rank && exe.accumulators.contains_key(&name),
+                        );
+                        exe.accumulators.insert(name, e.accumulator()?);
+                    }
                     "mode" => {
-                        e.check(&["name", "on-no-match", "on-multiple-match", "streamable"])?;
+                        e.check(&[
+                            "name",
+                            "on-no-match",
+                            "on-multiple-match",
+                            "streamable",
+                            "use-accumulators",
+                        ])?;
                         e.flag("streamable")?;
                         e.empty()?;
                         let mode = e.attr("name").map(|s| e.qname(s)).transpose()?;
-                        if !declarations.insert(mode.clone()) {
-                            return Err(error("XTSE0545", "duplicate mode"));
+                        let rules = exe.modes.entry(mode.clone()).or_default();
+                        // Each explicit mode property has independent precedence.
+                        // Compare expanded sets, since aliases and order do not matter.
+                        for property in [
+                            "use-accumulators",
+                            "on-no-match",
+                            "on-multiple-match",
+                            "streamable",
+                        ] {
+                            let Some(raw) = e.attr(property) else {
+                                continue;
+                            };
+                            let value = match property {
+                                "use-accumulators" => {
+                                    let names = e.accumulator_names()?;
+                                    rules.accumulators = names.clone();
+                                    ModeProperty::Names(names)
+                                }
+                                "streamable" => ModeProperty::Streamable(e.flag(property)?),
+                                _ => ModeProperty::Policy(raw.trim().to_owned()),
+                            };
+                            let entry = mode_properties
+                                .entry((mode.clone(), property))
+                                .or_insert_with(|| (rank, value.clone(), false));
+                            if entry.0 == rank {
+                                entry.2 |= entry.1 != value;
+                            } else {
+                                *entry = (rank, value, false);
+                            }
                         }
-                        let rules = exe.modes.entry(mode).or_default();
                         if let Some(policy) = e.attr("on-multiple-match") {
                             rules.fail_ties = match policy {
                                 "use-last" => false,
@@ -1063,6 +1119,15 @@ impl Compiler {
             if !globals.contains(&name) {
                 return Err(error("XPST0008", name.local));
             }
+        }
+        if mode_properties.values().any(|(_, _, conflict)| *conflict) {
+            return Err(error("XTSE0545", "conflicting mode declarations"));
+        }
+        if let Some((name, _)) = accumulator_ranks
+            .iter()
+            .find(|(_, (_, duplicate))| *duplicate)
+        {
+            return Err(error("XTSE3350", &name.local));
         }
         exe.check_sets()?;
         exe.outputs.link()?;

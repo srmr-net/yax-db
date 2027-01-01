@@ -476,7 +476,47 @@ Pass group values explicitly across template and function calls.
 
 Execution materializes the runs and groups. A source with `streamable="yes"`
 uses snapshots containing the selected subtree and its ancestor path.
-Accumulator values and bounded-memory merge execution remain pending.
+Snapshots retain the source node’s accumulator values. Bounded-memory
+merge execution remains pending.
+
+## Accumulators
+
+Declare an [accumulator](https://www.w3.org/TR/xslt-30/#accumulators)
+at the top level and list it in `use-accumulators` on the initial mode.
+Use `#all` to enable all declarations. The default list is empty.
+
+```xml
+<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+                xmlns:xs="http://www.w3.org/2001/XMLSchema" exclude-result-prefixes="xs">
+  <xsl:mode use-accumulators="items"/>
+  <xsl:accumulator name="items" as="xs:integer" initial-value="0">
+    <xsl:accumulator-rule match="item" select="$value + 1"/>
+  </xsl:accumulator>
+  <xsl:template match="section">
+    <count><xsl:value-of select="accumulator-after('items') - accumulator-before('items')"/></count>
+  </xsl:template>
+</xsl:stylesheet>
+```
+
+The example counts descendant items in each section. The initial expression
+runs with the tree root as its context. Each rule sees the visited node and
+the previous `$value`. The last matching rule for each phase wins.
+`accumulator-before()` returns the value after the start rule and
+`accumulator-after()` returns the value after descendants and the end rule.
+Attributes and namespace nodes have no traversal events.
+
+The transformation caches values per tree and expanded name. Ordinary
+lookups advance only as far as requested. Rules can read previously computed
+values, including those of other accumulators. A circular dependency raises
+`XTDE3400`. The cache is discarded after the transformation.
+
+`xsl:source-document` and URI-based merge sources have their own
+`use-accumulators` lists. Temporary trees and `doc()` resources allow all
+accumulators. A standalone `xsl:copy-of` result can retain source values
+with `copy-accumulators="yes"`. XPath `copy-of()` retains them automatically.
+Source reads marked `streamable="yes"` evaluate selected accumulators over
+the complete materialized input. Stylesheets declaring accumulators use
+the tree execution path.
 
 ## Streaming XML input
 
@@ -778,8 +818,8 @@ After output starts the attempt raises `XTDE3530`, which an outer try can
 catch. Completed secondary results remain available unless the handler
 replaces them. Incomplete destinations are released.
 
-Non-streaming `xsl:source-document` loads host-supplied XML and accepts
-an XML ID fragment. Streaming and schema validation on this instruction
+`xsl:source-document` loads host-supplied XML and accepts
+an XML ID fragment. Bounded-memory streaming and schema validation on this instruction
 remain pending.
 
 Bind document nodes in `Parameters::documents` and bytes in
@@ -877,7 +917,7 @@ cross-run stylesheet cache.
    and `last()`. Require identical indexed and scan results and diagnostics.
 3. **Core language.** Extend pattern and function coverage. Test static and dynamic
    errors by QName and phase. Record implementation gaps separately.
-4. **Advanced features.** Add packages, accumulators,
+4. **Advanced features.** Add packages, bounded-memory accumulators,
    bounded-memory merging and broader schema coverage.
    Extend streamability analysis beyond independent child records and
    test peak memory with large adjacent groups and result sequences.

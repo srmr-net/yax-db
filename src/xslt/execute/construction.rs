@@ -139,6 +139,19 @@ impl Executable {
     ) -> Result<()> {
         self.begin_result(&c.options, out, stack);
         match c.kind {
+            CopyOf if c.copy_accumulators && out.raw() => {
+                let mut items = f.evaluate(c.select.as_ref().unwrap(), g)?;
+                for item in &mut items {
+                    if let Item::Node(n) = item {
+                        let copy = n
+                            .copied(c.preserve)
+                            .map_err(|code| error(code.to_string(), "cannot copy node"))?;
+                        g.copy_accumulators(n, &copy);
+                        *n = copy;
+                    }
+                }
+                out.sequence(items)?;
+            }
             CopyOf => out.append(f.evaluate(c.select.as_ref().unwrap(), g)?, true, c.preserve)?,
             Copy => {
                 if let Some(q) = &c.select {

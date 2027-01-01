@@ -5,6 +5,7 @@ use patterns::Pattern;
 pub(super) struct Rules {
     exact: HashMap<(bool, QName), Vec<Rule>>,
     general: Vec<Rule>,
+    pub accumulators: AccumulatorNames,
     pub fail_ties: bool,
     pub policy: Policy,
 }

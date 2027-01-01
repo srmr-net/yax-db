@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,707 passed (49.75%)**. Indexed and scan-only runs produced identical
+in scope, **6,775 passed (50.26%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,707 | 5,431 result assertions and expected errors during compilation (438), transformation (817) and serialization (21) |
-| FAIL | 354 | 226 unexpected compiler errors, 24 unexpected dynamic errors and 104 result mismatches |
-| UNSUPPORTED | 1,116 | Missing language features or unsupported catalog setup |
-| SKIP | 5,304 | Dependency or resource gates |
+| PASS | 6,775 | 5,467 result assertions and expected errors during compilation (444), transformation (843) and serialization (21) |
+| FAIL | 344 | 217 unexpected compiler errors, 23 unexpected dynamic errors and 104 result mismatches |
+| UNSUPPORTED | 1,057 | Missing language features or unsupported catalog setup |
+| SKIP | 5,305 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `dynamic_evaluation`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -47,20 +47,25 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The latest run retained all 6,462 previous passes and added 174.
-Of these, 170 were unsupported and four failed. Three previously unsupported
-cases now fail. One additional case reaches an unsupported XPath assertion.
+The [accumulator](xslt-design.md#accumulators) set has 21 passes and no
+failures. Another 37 cases require packages, nine request special source
+processing, 36 require streaming and four require the higher-order function
+feature. Separate sets cover copied nodes, merge snapshots, applicability,
+mode conflicts and standard accumulator errors.
+
+An explicit catalog entry point takes priority. With a supplied source and
+no explicit entry point, the runner applies templates to that source. This
+establishes a current template rule for `xsl:next-match`. Without a source,
+the runner can invoke the named `xsl:initial-template`. The host resolver
+allows local XML and XSL fixtures within the catalog root.
 
 The [conditional output](xslt-design.md#conditional-output) sets pass
-72 of 72 `on-empty`, 12 of 14 `on-non-empty` and 25 of 27 `where-populated`
-cases. The four remaining failures stay in the raw baseline.
+72 of 72 `on-empty`, 12 of 14 `on-non-empty` and 26 of 27 `where-populated`
+cases. The three remaining failures stay in the raw baseline.
 
 - `on-non-empty-004` and `-005` copy an indented source element. The copied
   tabs and newlines are absent from the expected XML.
 - `coco-100` depends on the XSLT `document()` function to load its stylesheet.
-- `coco-102` calls `xsl:next-match` from the named initial template, which
-  has no current template rule. Starting with a match on the source document
-  instead reaches the expected function result type error `XTTE0780`.
 
 All eight [shadow attribute](xslt-design.md#conditional-inclusion-and-shadow-attributes)
 cases and all 98 runnable `use-when` cases pass. Three cases target XSLT 2.0
@@ -97,15 +102,15 @@ For [secondary results](xslt-design.md#secondary-results), the runner resolves
 `assert-result-document` against the base output URI and checks the captured
 XDM sequence or its serialization. It writes no stylesheet output files.
 
-The [merge](xslt-design.md#merging) set has 54 passes. The runner skips
-28 streaming cases. Another 23 need catalog collections, schema assertions,
-template visibility or accumulators. The one failure, `merge-097`, calls
+The [merge](xslt-design.md#merging) set has 57 passes. The runner skips
+28 streaming cases. Another 20 need catalog collections, schema assertions
+or template visibility. The one failure, `merge-097`, calls
 `uri-collection()` with a directory glob that the host has not bound
 (`FODC0002`).
 
-The `result-document` set has 125 passes and no failures. Of the remaining
-cases, 14 require `xsl:accumulator`, four are
-feature-gated and 11 target XSLT 2.0 only.
+The `result-document` set has 138 passes and no failures. Four cases are
+feature-gated, 11 target XSLT 2.0 only and `result-document-1136` needs
+the XPath namespace axis in its assertion.
 The separate `current-output-uri` set has eleven passes and two failures
 involving foreign top-level data and variable-rooted patterns.
 `error-1500a` still needs read/write conflict detection.

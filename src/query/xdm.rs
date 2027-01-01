@@ -95,6 +95,20 @@ impl<'a> Node<'a> {
             stored: false,
         }
     }
+    // A separate source-document read keeps its own identity and the
+    // resource URI that was previously supplied by the host binding.
+    pub(crate) fn source_copy(&self, resources: &super::DynamicContext<'_>) -> Result<Node<'static>, super::ErrorCode> {
+        let mut copy = self.at(self.root_pre()).copied(true)?;
+        let uri = self.resolved_uri().or_else(|| {
+            resources.resources.documents.iter()
+                .filter(|(_, n)| std::ptr::eq(n.document(), self.document()))
+                .map(|(uri, _)| uri.as_str()).min()
+        });
+        if let (Some(uri), Tree::Generated(doc, _)) = (uri, &copy.tree) {
+            copy.tree = Tree::Resolved(doc.clone(), uri.into());
+        }
+        Ok(copy)
+    }
     pub(super) fn resolved_uri(&self) -> Option<&str> {
         match &self.tree {
             Tree::Resolved(_, uri) => Some(uri),

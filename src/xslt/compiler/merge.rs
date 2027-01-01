@@ -81,13 +81,8 @@ impl Element<'_> {
         if keys.is_empty() {
             return Err(error("XTSE0010", "missing xsl:merge-key"));
         }
-        if self
-            .attr("use-accumulators")
-            .is_some_and(|v| !v.trim().is_empty())
-        {
-            return Err(unsupported("merge accumulators"));
-        }
         Ok(MergeSource {
+            accumulators: self.accumulator_names()?,
             name: name.map(str::to_owned),
             select,
             keys,

@@ -7,6 +7,7 @@ pub(super) struct Declarations {
     pub(super) bindings: std::cell::RefCell<HashMap<QName, preprocess::StaticBinding>>,
     pub(super) statics: std::cell::RefCell<DynamicContext<'static>>,
     pub(super) schemas: Arc<crate::schema::SchemaRegistry>,
+    pub(super) accumulators: AccumulatorNames,
     pub(super) decimals: Arc<crate::query::DecimalFormats>,
     pub(super) functions: Arc<HashSet<(QName, usize)>>,
     aliases: HashMap<String, (String, String)>,
@@ -62,6 +63,9 @@ impl<'a> Element<'a> {
             for &(file, pre) in &level.entries {
                 let e = graph.files[file].element(pre, empty);
                 match e.name().local {
+                    "accumulator" => {
+                        env.accumulators.insert(e.declaration_name()?);
+                    }
                     "decimal-format" => {
                         const ATTRIBUTES: &[&str] = &[
                             "name",

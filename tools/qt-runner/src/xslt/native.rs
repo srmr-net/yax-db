@@ -343,7 +343,7 @@ pub(super) fn run(
                 node = Some(select(&sc, expr, node, set.scan)?);
             }
         }
-    } else if executable.has_template(&initial) {
+    } else if node.is_none() && executable.has_template(&initial) {
         options.initial_template = Some(initial);
     }
     let serialize = output.is_some_and(|o| matches!(o.get("serialize"), "yes" | "true" | "1"));
@@ -367,7 +367,7 @@ pub(super) fn run(
     let dir = base_dir.to_owned();
     resources.set_document_resolver(move |uri| {
         use yax_db::query::ErrorCode::FODC0002;
-        if uri.contains(':') || Path::new(uri).is_absolute() || !uri.ends_with(".xml") {
+        if uri.contains(':') || Path::new(uri).is_absolute() || !(uri.ends_with(".xml") || uri.ends_with(".xsl")) {
             return Err(FODC0002);
         }
         let path = fixture(&root, &dir, uri).map_err(|_| FODC0002)?;

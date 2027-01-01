@@ -109,7 +109,15 @@ impl Executable {
     ) -> Result<Vec<Row<'a>>> {
         let mut run = vec![];
         for item in anchor.evaluate(&s.select, g)? {
-            let item = if s.snapshot { snapshot(item)? } else { item };
+            let item = if s.snapshot {
+                let copy = snapshot(item.clone())?;
+                if let (Item::Node(source), Item::Node(target)) = (&item, &copy) {
+                    g.copy_accumulators(source, target);
+                }
+                copy
+            } else {
+                item
+            };
             let focus = anchor.at(item.clone(), 1, 1);
             let mut key = vec![];
             let mut original = vec![];
@@ -209,7 +217,12 @@ impl Executable {
                             .pop()
                             .ok_or_else(|| error("FODC0002", "no merge document"))?;
                         if let Item::Node(n) = item {
-                            item = Item::Node(self.program.whitespace.prepare(&n)?.root);
+                            let root = self.program.whitespace.prepare(&n)?.root;
+                            item = Item::Node(g.accumulator_source(
+                                &root,
+                                &s.accumulators,
+                                s.snapshot,
+                            )?);
                         }
                     }
                     runs.push(self.merge_run(s, index, &f.at(item, i + 1, size), g, &orders)?);

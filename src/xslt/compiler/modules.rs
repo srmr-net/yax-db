@@ -222,6 +222,9 @@ impl Modules {
                 continue;
             }
             let e = self.files[index].element(pre, env);
+            if e.name().uri.is_empty() {
+                return Err(error("XTSE0130", "top-level element in no namespace"));
+            }
             if e.doc.name(pre).is_none_or(|n| n.uri != XSL) {
                 return Err(error("XTSE0010", "invalid top-level content"));
             }

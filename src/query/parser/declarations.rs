@@ -303,7 +303,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             }
             return Ok(());
         }
-        if self.context.xslt && name.uri == FN && name.local == "regex-group" && arity == 1 {
+        if self.context.xslt && name.uri == FN && matches!(name.local.as_str(), "regex-group" | "accumulator-before" | "accumulator-after") && arity == 1 {
             return Ok(());
         }
         if self.context.xslt && name.uri == FN && name.local == "key" && matches!(arity, 2 | 3) {

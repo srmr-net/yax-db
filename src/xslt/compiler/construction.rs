@@ -76,7 +76,16 @@ impl Element<'_> {
                     "validation",
                 ],
             ),
-            "copy-of" => (CopyOf, &["type", "select", "copy-namespaces", "validation"]),
+            "copy-of" => (
+                CopyOf,
+                &[
+                    "type",
+                    "select",
+                    "copy-namespaces",
+                    "validation",
+                    "copy-accumulators",
+                ],
+            ),
             "element" => (
                 Element,
                 &[
@@ -146,6 +155,7 @@ impl Element<'_> {
             },
         };
         Ok(Instruction::Build(Box::new(Construction {
+            copy_accumulators: self.flag("copy-accumulators")?,
             temporary_content: self
                 .option("version")
                 .and_then(|v| Decimal::from_str_exact(v.trim()).ok())

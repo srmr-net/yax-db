@@ -1,4 +1,5 @@
 use super::*;
+mod accumulators;
 mod construction;
 mod destinations;
 mod diagnostics;
@@ -42,6 +43,7 @@ struct Entries<'a> {
     messages: std::sync::Mutex<Vec<Message>>,
     assertions: bool,
     disable_evaluation: bool,
+    accumulators: accumulators::Cache<'a>,
     keys: keys::Cache<'a>,
     variables: HashMap<QName, Global<'a>>,
     memo: std::sync::Mutex<HashMap<QName, Vec<Memo<'a>>>>,
@@ -114,6 +116,7 @@ impl<'s, 'a> Globals<'s, 'a> {
                 messages: Default::default(),
                 assertions,
                 disable_evaluation,
+                accumulators: Default::default(),
                 keys: Default::default(),
                 variables: entries,
                 memo: Default::default(),
@@ -185,7 +188,10 @@ impl<'s, 'a> Globals<'s, 'a> {
         ctx.disable_evaluation = self.entries.disable_evaluation;
         ctx.xslt_errors = Arc::downgrade(&self.entries.errors);
         ctx.inherit_resources(&self.entries.resources);
-        if !self.exe.program.functions.is_empty() || !self.exe.program.keys.is_empty() {
+        if !self.exe.program.accumulators.is_empty()
+            || !self.exe.program.functions.is_empty()
+            || !self.exe.program.keys.is_empty()
+        {
             ctx.stylesheet = Some(Arc::new(Functions {
                 public_only,
                 disable_evaluation: self.entries.disable_evaluation,
@@ -641,6 +647,12 @@ impl Executable {
             options.disable_evaluation,
             resources,
         )?;
+        // A named template receives a global context, not an initial match selection.
+        if options.initial_template.is_none()
+            && let Some(Item::Node(node)) = &initial.item
+        {
+            globals.restrict_accumulators(node, &self.program.modes[&initial.mode].accumulators);
+        }
         globals.parameters = resolve;
         let destinations = std::rc::Rc::new(Destinations::new(base, build_tree)?);
         globals.output_uri = base.map(|_| destinations.base.clone());
@@ -1072,13 +1084,16 @@ impl Executable {
                             output.sequence(vec![Item::Function(map)])?;
                         }
                         Instruction::Diagnostic(d) => self.diagnostic(d, f, globals)?,
-                        Instruction::SourceDocument(href, load, body) => {
+                        Instruction::SourceDocument(href, load, names, streamable, body) => {
                             let uri = expand(href, &f, globals)?;
                             let focus = f.at(Item::Atomic(Atomic::String(uri)), 1, 1);
-                            let doc = focus
+                            let mut doc = focus
                                 .evaluate(load, globals)?
                                 .pop()
                                 .ok_or_else(|| error("FODC0002", "missing document"))?;
+                            if let Item::Node(node) = &mut doc {
+                                *node = globals.accumulator_source(node, names, *streamable)?;
+                            }
                             stack.push(Frame::Body(body, f.at(doc, 1, 1)));
                         }
                         Instruction::Evaluate(d) => {

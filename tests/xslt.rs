@@ -3122,3 +3122,103 @@ fn decimal_format_declarations_report_static_errors() {
         );
     }
 }
+
+#[test]
+fn accumulator_tracks_both_visits_and_reuses_prior_values() {
+    check(
+        r##"<x:mode use-accumulators="#all"/>
+      <x:accumulator name="p:depth" initial-value="0" as="xs:integer">
+        <x:accumulator-rule match="*" select="$value + 1"/>
+        <x:accumulator-rule match="skip" select="$value"/>
+        <x:accumulator-rule match="*" phase="end">
+          <x:sequence select="$value - (if (self::skip) then 0 else 1)"/>
+        </x:accumulator-rule>
+      </x:accumulator>
+      <x:template match="/"><out final="{accumulator-after('p:depth')}">
+        <x:for-each select="reverse(//*)">
+          <n name="{name()}" before="{accumulator-before('Q{urn:input}depth')}" after="{accumulator-after('p:depth')}"/>
+        </x:for-each>
+      </out></x:template>"##,
+        "<r><skip><a/></skip></r>",
+        r#"<out final="0"><n name="a" before="2" after="1"/><n name="skip" before="1" after="1"/><n name="r" before="1" after="0"/></out>"#,
+    );
+}
+
+#[test]
+fn accumulator_dependencies_and_copy_provenance() {
+    check(
+        r#"<x:mode use-accumulators="count total"/>
+      <x:accumulator name="count" initial-value="0">
+        <x:accumulator-rule match="i" select="$value+1"/>
+      </x:accumulator>
+      <x:accumulator name="total" initial-value="0">
+        <x:accumulator-rule match="i" phase="end" select="$value + accumulator-before('count')"/>
+      </x:accumulator>
+      <x:template match="/">
+        <x:variable name="saved" as="element()"><x:copy-of select="r/i[3]" copy-accumulators="yes"/></x:variable>
+        <out total="{accumulator-after('total')}" saved="{$saved/accumulator-before('count')}" fresh="{copy-of(r/i[2])/accumulator-after('total')}"/>
+      </x:template>"#,
+        "<r><i/><i/><i/></r>",
+        r#"<out total="6" saved="3" fresh="3"/>"#,
+    );
+}
+
+#[test]
+fn accumulator_errors_and_lazy_evaluation() {
+    let decl = r#"<x:accumulator name="a" initial-value="0">
+        <x:accumulator-rule match="r" phase="end" select="accumulator-after('a')"/>
+    </x:accumulator>"#;
+    check(
+        &format!(
+            r#"{decl}<x:mode use-accumulators="a"/><x:template match="/"><out n="{{r/accumulator-before('a')}}"/></x:template>"#
+        ),
+        "<r/>",
+        r#"<out n="0"/>"#,
+    );
+    for (names, expr, code) in [
+        ("a", "accumulator-after('a')", "XTDE3400"),
+        ("", "accumulator-before('a')", "XTDE3362"),
+        ("a", "accumulator-after('missing')", "XTDE3340"),
+        ("a", "(1) ! accumulator-before('a')", "XTTE3360"),
+        ("a a", "1", "XTSE3300"),
+        ("unknown", "1", "XTSE3300"),
+    ] {
+        let body = format!(
+            r#"{decl}<x:mode use-accumulators="{names}"/><x:template match="/"><x:sequence select="{expr}"/></x:template>"#
+        );
+        assert_eq!(serialized(&body).unwrap_err().code, code, "{expr}");
+    }
+}
+
+#[test]
+fn accumulator_source_documents_have_independent_applicability() {
+    let exe=Compiler::compile(&sheet(r#"<x:accumulator name="n" initial-value="0">
+      <x:accumulator-rule match="i" select="$value+1"/>
+    </x:accumulator>
+    <x:template match="/"><out>
+      <x:source-document href="data.xml" use-accumulators="n" streamable="yes">
+        <x:variable name="read" select="accumulator-after#1"/>
+        <n uri="{base-uri(/)}"><x:value-of select="$read('n')"/></n>
+      </x:source-document>
+      <x:source-document href="data.xml">
+        <x:try><x:value-of select="accumulator-after('n')"/>
+        <x:catch xmlns:err="http://www.w3.org/2005/xqt-errors" errors="err:XTDE3362">excluded</x:catch></x:try>
+      </x:source-document>
+      <n><x:value-of select="doc('data.xml')/accumulator-after('n')"/></n>
+    </out></x:template>"#)).unwrap();
+    let doc = Document::from_xml("<r><i/><i/></r>").unwrap();
+    let source = Document::from_xml("<r/>").unwrap();
+    let mut params = yax_db::xslt::Parameters::default();
+    params
+        .documents
+        .insert("data.xml".into(), Node::stored(&doc, 0).unwrap());
+    let result = exe
+        .transform_with_parameters(Node::stored(&source, 0), Options::default(), params)
+        .unwrap();
+    let mut xml = vec![];
+    result.write_xml(&mut xml).unwrap();
+    assert_eq!(
+        String::from_utf8(xml).unwrap(),
+        r#"<out><n uri="data.xml">2</n>excluded<n>2</n></out>"#
+    );
+}

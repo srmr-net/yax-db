@@ -158,6 +158,7 @@ impl<'a> FunctionItem<'a> {
                 || matches!(
                     name.local.as_str(),
                     "function-lookup" | "lang" | "id" | "idref" | "element-with-id"
+                    | "accumulator-before" | "accumulator-after"
                 ) {
                 ctx.focus.clone()
             } else {
@@ -677,6 +678,10 @@ impl<'a> FunctionItem<'a> {
                 let key = functions::signatures::key(name);
                 let dispatch = if name.uri == FN && name.local == "key" {
                     "xslt:key"
+                } else if name.uri == FN && name.local == "accumulator-before" {
+                    "xslt:accumulator-before"
+                } else if name.uri == FN && name.local == "accumulator-after" {
+                    "xslt:accumulator-after"
                 } else if name.uri == FN && name.local == "regex-group" {
                     // Dynamic calls have no current captured substrings.
                     "xslt:regex-group"

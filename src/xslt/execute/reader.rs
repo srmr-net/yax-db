@@ -44,7 +44,10 @@ fn local(body: &[Instruction]) -> bool {
 impl Executable {
     fn record_plan(&self, options: &Options) -> Option<Plan<'_>> {
         // Keys span the document and set bodies can access ancestors.
-        if !self.program.sets.is_empty() || !self.program.keys.is_empty() {
+        if !self.program.accumulators.is_empty()
+            || !self.program.sets.is_empty()
+            || !self.program.keys.is_empty()
+        {
             return None;
         }
         if options.initial_template.is_some()

@@ -224,7 +224,7 @@ impl Scope {
                     }
                     self.body(&d.body, exe)?;
                 }
-                Instruction::SourceDocument(href, _, body) => {
+                Instruction::SourceDocument(href, _, _, _, body) => {
                     self.segments(href);
                     self.body(body, exe)?;
                 }
@@ -380,6 +380,20 @@ impl Program {
             }
             Ok(())
         };
+        for acc in self.accumulators.values() {
+            let mut scope = Scope::default();
+            scope.query(&acc.initial);
+            check(scope)?;
+            for rule in &acc.rules {
+                let mut scope = Scope::default();
+                scope.locals.insert(value_name());
+                scope
+                    .free
+                    .extend(rule.patterns.iter().flat_map(|p| p.variables().cloned()));
+                scope.initializer(&rule.action, self)?;
+                check(scope)?;
+            }
+        }
         for key in self.keys.values() {
             for (patterns, init) in &key.declarations {
                 let mut scope = Scope::default();

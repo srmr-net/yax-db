@@ -29,6 +29,7 @@ struct MergeSource {
     name: Option<String>,
     anchors: Option<Query>,
     load: Option<Query>,
+    accumulators: AccumulatorNames,
     relative_base: String,
     validation: Validation,
     snapshot: bool,
@@ -119,6 +120,25 @@ struct Function {
     body: Vec<Instruction>,
 }
 #[derive(Debug)]
+struct Accumulator {
+    initial: Query,
+    result: Option<BindingType>,
+    rules: Vec<AccumulatorRule>,
+}
+#[derive(Debug)]
+struct AccumulatorRule {
+    end: bool,
+    patterns: Vec<patterns::Pattern>,
+    action: Initializer,
+}
+type AccumulatorNames = std::collections::HashSet<QName>;
+fn value_name() -> QName {
+    QName {
+        uri: String::new(),
+        local: "value".into(),
+    }
+}
+#[derive(Debug)]
 struct Key {
     composite: bool,
     collation: Collation,
@@ -127,6 +147,7 @@ struct Key {
 #[derive(Debug, Default)]
 struct Program {
     whitespace: whitespace::Rules,
+    accumulators: HashMap<QName, Accumulator>,
     keys: HashMap<QName, Key>,
     functions: HashMap<(QName, usize), Function>,
     all_modes: templates::Rules,
@@ -212,7 +233,13 @@ enum Instruction {
     Diagnostic(Box<Diagnostic>),
     Evaluate(Box<DynamicXPath>),
     Try(Box<Attempt>),
-    SourceDocument(Vec<Segment>, Query, Vec<Instruction>),
+    SourceDocument(
+        Vec<Segment>,
+        Query,
+        AccumulatorNames,
+        bool,
+        Vec<Instruction>,
+    ),
     Bind(Box<Binding>),
     Sequence(Query),
     Block(Vec<Instruction>),
@@ -370,6 +397,7 @@ enum Constructor {
 }
 #[derive(Debug)]
 struct Construction {
+    copy_accumulators: bool,
     temporary_content: bool,
     kind: Constructor,
     select: Option<Query>,
@@ -465,7 +493,9 @@ pub(crate) fn element_available(name: &QName) -> bool {
     name.uri == "http://www.w3.org/1999/XSL/Transform"
         && matches!(
             name.local.as_str(),
-            "analyze-string"
+            "accumulator"
+                | "accumulator-rule"
+                | "analyze-string"
                 | "attribute-set"
                 | "character-map"
                 | "decimal-format"

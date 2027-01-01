@@ -66,7 +66,7 @@ impl<'a> Output<'a> {
             ..Self::new(raw)
         }
     }
-    fn raw(&self) -> bool {
+    pub(super) fn raw(&self) -> bool {
         self.inherit.is_empty() && self.items.is_some()
     }
     fn flush(&mut self) -> Result<()> {

@@ -166,7 +166,13 @@ fn call<'a>(
         "true" | "false" => Boolean(name == "true"),
         "default-collation" => String(default.uri().into()),
         "copy-of" => return input.into_iter().map(|item| match item {
-            Item::Node(n) => n.copied(true).map(Item::Node).map_err(|code| (code, "cannot copy node")),
+            Item::Node(n) => {
+                let copy = n.copied(true).map_err(|code| (code, "cannot copy node"))?;
+                if let Some(sheet) = &ctx.evaluation.stylesheet {
+                    sheet.register_copy(&n, &copy);
+                }
+                Ok(Item::Node(copy))
+            }
             other => Ok(other),
         }).collect(),
         "xslt:unparsed-entity-uri" | "xslt:unparsed-entity-public-id" => {

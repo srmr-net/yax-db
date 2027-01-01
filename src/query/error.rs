@@ -4,6 +4,9 @@ use super::{Arc, CastError, QName};
 /// reserved for implementation gaps and is never a standard error match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
+    XTDE3340,
+    XTDE3350,
+    XTTE3360,
     XTSE3470,
     XTSE3500,
     XTDE3480,
