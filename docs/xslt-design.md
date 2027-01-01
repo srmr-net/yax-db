@@ -206,6 +206,42 @@ Unsorted loops pull from the native XPath iterator when the body cannot
 observe the total size. The executor buffers selections for sorting and
 when focus size may be needed, including indirect template calls.
 
+### Conditional output
+
+Use [conditional content construction](https://www.w3.org/TR/xslt-30/#element-where-populated)
+to surround a result with a header or footer, or to supply a replacement
+when the ordinary instructions produce no significant items.
+
+```xml
+<xsl:template match="books">
+  <list>
+    <xsl:on-non-empty><heading>Titles</heading></xsl:on-non-empty>
+    <xsl:where-populated>
+      <xsl:for-each select="book">
+        <title><xsl:value-of select="title"/></title>
+      </xsl:for-each>
+    </xsl:where-populated>
+    <xsl:on-empty><missing/></xsl:on-empty>
+  </list>
+</xsl:template>
+```
+
+- `xsl:where-populated` filters individual items. A childless element is
+  removed even if it has attributes. A parent with an empty child survives.
+  Empty maps and zero-length strings are removed. Whitespace is significant.
+- `xsl:on-non-empty` runs at its original position if any ordinary sibling
+  produces a non-vacuous item. An empty element or empty map qualifies.
+  Conditional branches cannot trigger one another.
+- `xsl:on-empty` must come last. It replaces the entire vacuous result,
+  including empty strings, empty documents and zero-length text nodes.
+  Both conditional instructions accept either `select` or a body.
+
+Both tests inspect nested array members and retain the original array when
+it qualifies. Evaluation preserves node identity and lexical bindings.
+The runtime buffers ordinary instruction results until the first qualifying
+result. Filtering materializes the enclosed sequence. Non-streaming
+`xsl:fork` evaluates its branches in source order.
+
 ### Dynamic XPath evaluation
 
 [`xsl:evaluate`](https://www.w3.org/TR/xslt-30/#element-evaluate) evaluates

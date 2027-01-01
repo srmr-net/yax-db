@@ -185,6 +185,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Implement [dynamic XPath evaluation](docs/xslt-design.md#dynamic-xpath-evaluation) with isolated parameters, public functions and a per-run fallback policy.
 - [x] Implement [`xsl:try` and `xsl:catch`](docs/xslt-design.md#error-handling) with source locations, error values, global error propagation and both rollback settings.
 - [ ] Track external document reads and reject conflicting result destinations with `XTDE1500`.
+- [x] Implement [conditional output](docs/xslt-design.md#conditional-output) with `xsl:on-empty`, `xsl:on-non-empty` and `xsl:where-populated`.
 - [x] Implement [stateful iteration](docs/xslt-design.md#stateful-iteration) with `xsl:iterate`, `xsl:next-iteration`, `xsl:break` and `xsl:on-completion`.
 - [x] Implement [string analysis](docs/xslt-design.md#analyzing-strings) with `xsl:analyze-string`, both substring branches and `regex-group()`.
 - [ ] Implement packages, accumulators and `xsl:merge`.

@@ -194,7 +194,12 @@ impl<'a> Element<'a> {
                     !(self.name().uri == XSL
                         && matches!(
                             self.name().local,
-                            "value-of"
+                            "sequence"
+                                | "fork"
+                                | "on-empty"
+                                | "on-non-empty"
+                                | "where-populated"
+                                | "value-of"
                                 | "map"
                                 | "map-entry"
                                 | "iterate"
@@ -540,6 +545,50 @@ impl<'a> Element<'a> {
         Ok(Instruction::Choose(branches, fallback.unwrap_or_default()))
     }
 
+    fn sequence_instruction(self, depth: usize, sc: &StaticContext) -> Result<Instruction> {
+        if self.attr("as").is_some() {
+            return Err(error("XTSE0090", "unexpected as attribute"));
+        }
+        self.check(&["select"])?;
+        let kind = self.name().local;
+        let body = if let Some(source) = self.attr("select") {
+            if self.content().next().is_some() {
+                return Err(error(
+                    "XTSE3185",
+                    "select and content are mutually exclusive",
+                ));
+            }
+            let select = Instruction::Sequence(xpath(sc, source)?);
+            if kind == "sequence" {
+                return Ok(select);
+            }
+            vec![select]
+        } else {
+            self.body(depth + 1)?
+        };
+        Ok(match kind {
+            "on-empty" => Instruction::OnEmpty(body),
+            "on-non-empty" => Instruction::OnNonEmpty(body),
+            _ => Instruction::Block(body),
+        })
+    }
+
+    // Without streaming, forks concatenate independent prong results in order.
+    fn fork(self, depth: usize) -> Result<Instruction> {
+        self.check(&[])?;
+        let mut prongs = self.content().peekable();
+        let mut first = true;
+        while let Some(pre) = prongs.next() {
+            match self.doc.name(pre).filter(|n| n.uri == XSL).map(|n| n.local) {
+                Some("sequence") => (),
+                Some("for-each-group") if first && prongs.peek().is_none() => (),
+                _ => return Err(error("XTSE0010", "invalid xsl:fork content")),
+            }
+            first = false;
+        }
+        Ok(Instruction::Block(self.body(depth + 1)?))
+    }
+
     fn body(self, depth: usize) -> Result<Vec<Instruction>> {
         self.body_after(depth, 0)
     }
@@ -561,7 +610,18 @@ impl<'a> Element<'a> {
         }) {
             return Err(error("XTSE0010", "misplaced xsl:on-completion"));
         }
+        let mut conditional = false;
         for pre in self.content().skip(skip).take(limit) {
+            if matches!(out.last(), Some(Instruction::OnEmpty(_))) {
+                if self
+                    .doc
+                    .name(pre)
+                    .is_some_and(|n| n.uri == XSL && n.local == "fallback")
+                {
+                    continue;
+                }
+                return Err(error("XTSE0010", "xsl:on-empty must be last"));
+            }
             let e = Self { pre, ..self };
             let Some(n) = self.doc.name(pre) else {
                 out.push(self.text(self.doc.value(pre).unwrap())?);
@@ -644,13 +704,18 @@ impl<'a> Element<'a> {
                     "next-iteration" | "break" => e.loop_transfer(depth)?,
                     "for-each" | "for-each-group" | "perform-sort" => e.iteration(depth, &sc)?,
                     "sort" => return Err(error("XTSE0010", "misplaced xsl:sort")),
-                    "sequence" => {
-                        if e.attr("as").is_some() {
-                            return Err(error("XTSE0090", "as on xsl:sequence"));
+                    "fallback" => continue,
+                    "fork" => e.fork(depth)?,
+                    "where-populated" => {
+                        if e.attr("select").is_some() {
+                            return Err(error("XTSE0090", "select on xsl:where-populated"));
                         }
-                        e.check(&["select"])?;
-                        e.empty()?;
-                        Instruction::Sequence(xpath(&sc, e.require("select")?)?)
+                        e.check(&[])?;
+                        Instruction::WherePopulated(e.body(depth + 1)?)
+                    }
+                    "sequence" | "on-empty" | "on-non-empty" => {
+                        conditional |= n.local != "sequence";
+                        e.sequence_instruction(depth, &sc)?
                     }
                     "apply-templates" => {
                         e.check(&["select", "mode"])?;
@@ -749,6 +814,11 @@ impl<'a> Element<'a> {
                 }
             });
         }
+        if conditional {
+            // Keep the template signature visible to the named-call linker.
+            let body = out.split_off(params.len());
+            out.push(Instruction::Conditional(body));
+        }
         Ok(out)
     }
 }
@@ -815,6 +885,9 @@ impl Compiler {
             for &(file, pre) in &level.entries {
                 let e = graph.files[file].element(pre, &env);
                 match e.name().local {
+                    "where-populated" | "on-empty" | "on-non-empty" => {
+                        return Err(error("XTSE0010", "expected a sequence constructor"));
+                    }
                     "import-schema" | "namespace-alias" | "decimal-format" => (),
                     "strip-space" | "preserve-space" => {
                         let elements = e.require("elements")?;

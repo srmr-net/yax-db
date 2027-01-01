@@ -6,6 +6,7 @@ mod evaluate;
 mod iteration;
 mod keys;
 mod number;
+mod population;
 mod reader;
 use destinations::Destinations;
 use output::Output;
@@ -404,7 +405,9 @@ fn expand<'a>(parts: &[Segment], f: &Focus<'a>, globals: &Globals<'_, 'a>) -> Re
     for part in parts {
         match part {
             Segment::Text(t) => value.push_str(t),
-            Segment::Expression(q) => value.push_str(&string(f.evaluate(q, globals)?, " ")?),
+            Segment::Expression(q) => {
+                value.push_str(&Executable::simple_content(f.evaluate(q, globals)?, " ")?)
+            }
         }
     }
     Ok(value)
@@ -693,6 +696,23 @@ impl Executable {
         self.render_into(frame, globals, &mut output)?;
         Ok(output)
     }
+    fn bind_local<'a>(
+        &self,
+        b: &Binding,
+        f: &mut Focus<'a>,
+        globals: &Globals<'_, 'a>,
+    ) -> Result<()> {
+        let supplied = if !b.param {
+            None
+        } else if b.tunnel {
+            f.passed.tunnel.get(&b.name)
+        } else {
+            f.passed.ordinary.get(&b.name)
+        };
+        let value = self.binding_value(b, f, globals, supplied)?;
+        Arc::make_mut(&mut f.locals).insert(b.name.clone(), value);
+        Ok(())
+    }
     fn binding_value<'a>(
         &self,
         b: &Binding,
@@ -889,15 +909,7 @@ impl Executable {
                         continue;
                     };
                     if let Instruction::Bind(b) = ins {
-                        let supplied = if !b.param {
-                            None
-                        } else if b.tunnel {
-                            f.passed.tunnel.get(&b.name)
-                        } else {
-                            f.passed.ordinary.get(&b.name)
-                        };
-                        let value = self.binding_value(b, &f, globals, supplied)?;
-                        Arc::make_mut(&mut f.locals).insert(b.name.clone(), value);
+                        self.bind_local(b, &mut f, globals)?;
                         stack.push(Frame::Body(rest, f));
                         continue;
                     }
@@ -905,7 +917,24 @@ impl Executable {
                         stack.push(Frame::Body(rest, f.clone()));
                     }
                     match ins {
-                        Instruction::Bind(_) => unreachable!(),
+                        Instruction::Bind(_)
+                        | Instruction::OnEmpty(_)
+                        | Instruction::OnNonEmpty(_) => unreachable!(),
+                        Instruction::Block(body) => stack.push(Frame::Body(body, f)),
+                        Instruction::WherePopulated(body) => {
+                            let mut values = self.content_sequence(body, f, globals, true)?;
+                            values.retain(population::populated);
+                            output.sequence(values)?;
+                        }
+                        Instruction::Conditional(body) => {
+                            let transfer =
+                                stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
+                                    self.conditional(body, f, globals, output, params)
+                                })?;
+                            if !matches!(transfer, Transfer::Done) {
+                                return Ok(transfer);
+                            }
+                        }
                         Instruction::Choose(branches, fallback) => {
                             let mut selected = fallback;
                             for (test, branch) in branches {

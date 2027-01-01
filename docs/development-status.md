@@ -197,11 +197,14 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   values, dynamic formatting and Unicode numbering series.
   [Map constructors](xslt-design.md#map-constructors) preserve sequence values
   and node identity and reject duplicate keys using XPath map semantics.
+  [Conditional output](xslt-design.md#conditional-output) supports
+  `xsl:on-empty`, `xsl:on-non-empty` and `xsl:where-populated`, including
+  arrays and maps. Filtering materializes the enclosed sequence.
   [Dynamic evaluation](xslt-design.md#dynamic-xpath-evaluation) isolates the
   target focus and variables, supports public functions and inherited decimal
   formats, and can be disabled per transformation with `Options::disable_evaluation`.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,462 passes
-  and 360 failures. `fn:transform()` integration and version 4.0 remain pending.
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 6,636 passes
+  and 359 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and
   replacement. Physical power-loss testing remains deferred.

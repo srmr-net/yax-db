@@ -291,6 +291,11 @@ impl<'a> Output<'a> {
                 }
                 Item::Node(n) => match n.kind() {
                     NodeKind::Document => {
+                        // A document separates atomic runs in the raw result, even
+                        // if it contributes no children during normalization.
+                        if self.normalizing && self.inherit.is_empty() {
+                            self.atomic = false;
+                        }
                         for i in children(n.document(), n.pre()) {
                             self.append(vec![Item::Node(n.at(i))], copy, preserve)?;
                         }

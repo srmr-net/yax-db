@@ -13,15 +13,15 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,462 passed (47.93%)**. Indexed and scan-only runs produced identical
+in scope, **6,636 passed (49.22%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,462 | 5,238 result assertions and expected errors during compilation (408), transformation (795) and serialization (21) |
-| FAIL | 360 | 231 unexpected compiler errors, 24 unexpected dynamic errors and 105 result mismatches |
-| UNSUPPORTED | 1,356 | Missing language features or unsupported catalog setup |
-| SKIP | 5,303 | Dependency or resource gates |
+| PASS | 6,636 | 5,403 result assertions and expected errors during compilation (414), transformation (798) and serialization (21) |
+| FAIL | 359 | 230 unexpected compiler errors, 23 unexpected dynamic errors and 106 result mismatches |
+| UNSUPPORTED | 1,182 | Missing language features or unsupported catalog setup |
+| SKIP | 5,304 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
 The native profile declares `XPath_3.1`, `dynamic_evaluation`, `schema_aware` and `serialization`. It loads file or inline XML, resolves
@@ -42,10 +42,20 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The latest run retained all 6,238 previous passes and added 224.
-Of these, 216 were unsupported and eight failed. Nine previously unsupported
-cases now fail. Thirteen previous failures are classified as unsupported
-because they require the XSLT `snapshot()` function.
+The latest run retained all 6,462 previous passes and added 174.
+Of these, 170 were unsupported and four failed. Three previously unsupported
+cases now fail. One additional case reaches an unsupported XPath assertion.
+
+The [conditional output](xslt-design.md#conditional-output) sets pass
+72 of 72 `on-empty`, 12 of 14 `on-non-empty` and 25 of 27 `where-populated`
+cases. The four remaining failures stay in the raw baseline.
+
+- `on-non-empty-004` and `-005` copy an indented source element. The copied
+  tabs and newlines are absent from the expected XML.
+- `coco-100` depends on the XSLT `document()` function to load its stylesheet.
+- `coco-102` calls `xsl:next-match` from the named initial template, which
+  has no current template rule. Starting with a match on the source document
+  instead reaches the expected function result type error `XTTE0780`.
 
 All eight [shadow attribute](xslt-design.md#conditional-inclusion-and-shadow-attributes)
 cases and all 98 runnable `use-when` cases pass. Three cases target XSLT 2.0
@@ -124,7 +134,7 @@ general streaming capability remains disabled. Reader tests compare the
 incremental path with tree execution and check early termination.
 
 The largest unsupported groups are catalog packages (329), `xsl:package`
-(88), `xsl:on-empty` (81) and `xsl:merge` (81).
+(88) and `xsl:merge` (81).
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

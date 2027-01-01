@@ -198,6 +198,11 @@ enum Instruction {
     SourceDocument(Vec<Segment>, Query, Vec<Instruction>),
     Bind(Box<Binding>),
     Sequence(Query),
+    Block(Vec<Instruction>),
+    Conditional(Vec<Instruction>),
+    OnEmpty(Vec<Instruction>),
+    OnNonEmpty(Vec<Instruction>),
+    WherePopulated(Vec<Instruction>),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
     AnalyzeString(Box<AnalyzeString>),
     Iterate(Box<Iteration>),
@@ -456,6 +461,9 @@ pub(crate) fn element_available(name: &QName) -> bool {
                 | "namespace-alias"
                 | "non-matching-substring"
                 | "on-completion"
+                | "on-empty"
+                | "on-non-empty"
+                | "where-populated"
                 | "otherwise"
                 | "output"
                 | "output-character"
@@ -485,6 +493,7 @@ pub(crate) fn element_available(name: &QName) -> bool {
                 | "fallback"
                 | "for-each"
                 | "for-each-group"
+                | "fork"
                 | "if"
                 | "iterate"
                 | "map"

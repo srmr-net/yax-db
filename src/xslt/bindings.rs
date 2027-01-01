@@ -192,7 +192,12 @@ impl Scope {
                     self.query(select);
                     self.body(body, exe)?;
                 }
-                Instruction::Map(body) => self.body(body, exe)?,
+                Instruction::Block(body)
+                | Instruction::Conditional(body)
+                | Instruction::OnEmpty(body)
+                | Instruction::OnNonEmpty(body)
+                | Instruction::WherePopulated(body)
+                | Instruction::Map(body) => self.body(body, exe)?,
                 Instruction::MapEntry(entry) => {
                     self.query(&entry.key);
                     self.initializer(&entry.value, exe)?;

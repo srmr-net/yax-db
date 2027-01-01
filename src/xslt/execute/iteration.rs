@@ -36,7 +36,13 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
                 || needs_size(other)
         }
         Instruction::Bind(b) => initializer(&b.init),
-        Instruction::Map(body) | Instruction::Break(body) => needs_size(body),
+        Instruction::Block(body)
+        | Instruction::Conditional(body)
+        | Instruction::OnEmpty(body)
+        | Instruction::OnNonEmpty(body)
+        | Instruction::WherePopulated(body)
+        | Instruction::Map(body)
+        | Instruction::Break(body) => needs_size(body),
         Instruction::NextIteration(args) => args.iter().any(|b| initializer(&b.init)),
         Instruction::AnalyzeString(a) => {
             a.select.needs_focus_size() || parts(&a.regex) || parts(&a.flags)

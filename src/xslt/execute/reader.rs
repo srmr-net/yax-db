@@ -27,6 +27,11 @@ fn local(body: &[Instruction]) -> bool {
         }
         Instruction::Text(v) => parts(v),
         Instruction::Value(q, v) => q.record_local() && parts(v),
+        Instruction::Block(b)
+        | Instruction::Conditional(b)
+        | Instruction::OnEmpty(b)
+        | Instruction::OnNonEmpty(b)
+        | Instruction::WherePopulated(b) => local(b),
         Instruction::Sequence(q) => q.record_local(),
         Instruction::Choose(branches, other) => {
             branches.iter().all(|(q, b)| q.record_local() && local(b)) && local(other)

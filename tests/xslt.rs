@@ -2877,3 +2877,136 @@ fn use_when_retains_root_attributes_and_checks_import_precedence() {
         "visible"
     );
 }
+
+#[test]
+fn conditional_output_defers_headers_with_their_original_bindings() {
+    check(
+        r#"<x:template match="/">
+      <out><x:for-each select="r/group">
+        <group>
+          <x:variable name="label" select="@id"/>
+          <x:on-non-empty><header id="{$label}"/></x:on-non-empty>
+          <x:variable name="label" select="'end'"/>
+          <x:sequence select="item"/>
+          <x:on-non-empty><footer id="{$label}"/></x:on-non-empty>
+          <x:on-empty><missing/></x:on-empty>
+        </group>
+      </x:for-each></out>
+    </x:template>"#,
+        r#"<r><group id="a"/><group id="b"><item/></group></r>"#,
+        r#"<out><group><missing/></group><group><header id="b"/><item/><footer id="end"/></group></out>"#,
+    );
+}
+
+#[test]
+fn conditional_output_preserves_vacuous_items_only_when_required() {
+    check(
+        r#"<x:template match="/">
+      <out>
+        <x:variable name="a" as="item()*">
+          <x:on-non-empty select="error()"/>
+          <x:sequence select="('', [(), ['']])"/>
+          <x:on-empty select="42"/>
+        </x:variable>
+        <x:variable name="b" as="item()*">
+          <x:sequence select="''"/>
+          <x:on-non-empty select="'header'"/>
+          <x:sequence select="('', 0)"/>
+          <x:on-empty select="error()"/>
+        </x:variable>
+        <x:value-of select="($a,$b)" separator="|"/>
+      </out>
+    </x:template>"#,
+        "<r/>",
+        "<out>42||header||0</out>",
+    );
+}
+
+#[test]
+fn where_populated_filters_each_item_without_flattening_arrays() {
+    check(
+        r#"<x:template match="/">
+        <out>
+          <x:where-populated>
+            <x:attribute name="a" select="''"/>
+            <empty att="1"/>
+            <parent><empty/></parent>
+            <x:comment/>
+            <x:processing-instruction name="p"/>
+            <space><x:text> </x:text></space>
+          </x:where-populated>
+          <x:variable name="v" as="item()*"><x:where-populated>
+            <x:sequence select="(map{}, [], [(), ['']], [1, ''], map{'a':()}, false())"/>
+          </x:where-populated></x:variable>
+          <x:value-of select="(count($v),array:size($v[1]),map:size($v[2]),$v[3])" separator="|"
+            xmlns:array="http://www.w3.org/2005/xpath-functions/array" xmlns:map="http://www.w3.org/2005/xpath-functions/map"/>
+        </out>
+    </x:template>"#,
+        "<r/>",
+        "<out><parent><empty/></parent><space> </space>3|2|1|false</out>",
+    );
+}
+
+#[test]
+fn conditional_output_checks_placement_and_competing_content() {
+    for (instructions, code) in [
+        ("<x:on-empty/><x:on-empty/>", "XTSE0010"),
+        ("<x:on-empty/>later", "XTSE0010"),
+        ("<x:on-empty select='1'>text</x:on-empty>", "XTSE3185"),
+        (
+            "<x:on-non-empty select='1'><v/></x:on-non-empty>",
+            "XTSE3185",
+        ),
+    ] {
+        let style = sheet(&format!(
+            r#"<x:template match="/">{instructions}</x:template>"#
+        ));
+        assert_eq!(Compiler::compile(&style).unwrap_err().code, code);
+    }
+}
+
+#[test]
+fn conditional_output_keeps_copied_whitespace_and_ignores_fallback() {
+    let doc = "<doc>\n\t<item>a</item>\n\t<item>b</item>\n\t<item>c</item>\n</doc>";
+    check(
+        r#"<x:template match="/"><out>
+        <x:on-non-empty select="23"/>
+        <x:copy-of select="/*"/>
+        <x:on-non-empty><x:sequence select="23"/><x:fallback>bad</x:fallback></x:on-non-empty>
+        <x:fallback>bad</x:fallback>
+    </out></x:template>"#,
+        doc,
+        &format!("<out>23{doc}23</out>"),
+    );
+}
+
+#[test]
+fn where_populated_recurses_and_checks_only_direct_children() {
+    check(
+        r#"<x:strip-space elements="*"/>
+      <x:template match="*">
+        <x:where-populated>
+          <x:copy><x:copy-of select="@*"/><x:apply-templates/></x:copy>
+        </x:where-populated>
+      </x:template>"#,
+        r#"<r><a id="1"><empty/></a><b>text</b></r>"#,
+        "<r><b>text</b></r>",
+    );
+}
+
+#[test]
+fn where_populated_preserves_fork_order_and_node_identity() {
+    check(
+        r#"<x:template match="/">
+        <x:variable name="v" as="item()*">
+          <x:where-populated><x:fork>
+            <x:sequence select="r/b"/>
+            <x:sequence select="r/a"/>
+          </x:fork></x:where-populated>
+        </x:variable>
+        <out><x:value-of select="($v[1] is r/b, $v[2] is r/a, count($v))"/></out>
+    </x:template>"#,
+        "<r><a>A</a><b>B</b></r>",
+        "<out>true true 2</out>",
+    );
+}
