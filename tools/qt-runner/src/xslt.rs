@@ -203,11 +203,26 @@ pub fn run(
         }
     }
     if opt.native {
-        let streaming = opt.features.contains("streaming") && dependencies(set.set, case).any(|d| {
-            d.name == "feature" && d.get("value") == "streaming"
-                && !matches!(d.get("satisfied"), "false" | "0")
-        });
-        return native::run(set, case, env, test, result, streaming, details.get_mut(&key));
+        let streaming = opt.features.contains("streaming")
+            && dependencies(set.set, case).any(|d| {
+                d.name == "feature"
+                    && d.get("value") == "streaming"
+                    && !matches!(d.get("satisfied"), "false" | "0")
+            });
+        // Retain execution evidence even on a comparison without --report.
+        if streaming {
+            details.entry(key.clone()).or_insert_with(|| json!({}))["streaming_required"] =
+                json!(true);
+        }
+        return native::run(
+            set,
+            case,
+            env,
+            test,
+            result,
+            streaming,
+            details.get_mut(&key),
+        );
     }
     let Some(program) = opt.processor.as_deref() else {
         return Err((

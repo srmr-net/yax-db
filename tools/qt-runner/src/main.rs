@@ -80,7 +80,8 @@ impl Options {
             || (opt.suite == "xslt30") != (opt.profile == "xslt30")
             || (opt.native && (opt.suite != "xslt30" || opt.processor.is_some()))
             || (opt.processor.is_some() && opt.suite != "xslt30")
-            || (!opt.features.is_empty() && opt.processor.is_none()
+            || (!opt.features.is_empty()
+                && opt.processor.is_none()
                 && !(opt.native && opt.features.iter().all(|f| f == "streaming")))
             || (opt.write.is_some() && opt.compare.is_some())
             || (opt.report.is_some() && (opt.report == opt.compare || opt.report == opt.write))
@@ -117,6 +118,17 @@ fn save(path: &str, doc: &Value) -> Result<()> {
     Ok(())
 }
 
+// Passing the assertion on a materialized tree is not a streaming pass.
+fn streaming_pass(row: &Value) -> Result<&'static str> {
+    match (row["streamed"] == true, row["phase"].as_str()) {
+        (true, Some("assert")) => Ok("reader"),
+        (true, Some("transform")) => Ok("reader_error"),
+        (true, Some("serialize")) => Ok("serialization_error"),
+        (false, Some("compile")) if row["diagnostic"]["code"].is_string() => Ok("static_error"),
+        _ => Err("missing streaming execution evidence".into()),
+    }
+}
+
 fn main() -> Result<()> {
     let opt = Options::parse()?;
     let xslt = opt.suite == "xslt30";
@@ -147,6 +159,9 @@ fn main() -> Result<()> {
         }
     };
     let catalog = load(&root.join("catalog.xml"), "catalog")?;
+    let streaming = xslt && opt.native && opt.features.contains("streaming");
+    let mut stream_passes = BTreeMap::new();
+    let mut stream_counts = BTreeMap::new();
     let mut inventory_details = BTreeMap::new();
     let mut totals = BTreeMap::<&str, usize>::new();
     let mut rows = BTreeMap::new();
@@ -247,6 +262,15 @@ fn main() -> Result<()> {
             }
             *totals.entry(status).or_default() += 1;
             codes.push(status.chars().next().unwrap());
+            if streaming
+                && status == "PASS"
+                && let Some(row) = inventory_details.get(&key)
+                && row["streaming_required"] == true
+            {
+                let phase = streaming_pass(row).map_err(|e| format!("{key}: {e}"))?;
+                *stream_counts.entry(phase).or_insert(0usize) += 1;
+                stream_passes.insert(key.clone(), phase);
+            }
             hash.update(key.as_bytes());
             hash.update([0]);
             if opt.report.is_some() {
@@ -300,6 +324,10 @@ fn main() -> Result<()> {
         meta["features"] = json!(opt.features);
         meta["inventory"] = json!(inventory);
     }
+    if streaming {
+        meta["format"] = json!(2);
+        println!("Streaming passes {stream_counts:?}");
+    }
     let mut source = Sha256::new();
     let files = git(
         &repo,
@@ -322,8 +350,11 @@ fn main() -> Result<()> {
         source.update([0]);
         source.update(Sha256::digest(fs::read(repo.join(path))?));
     }
-    let doc = json!({"config":meta,"base_commit":git(&repo,&["rev-parse","HEAD"])?,
+    let mut doc = json!({"config":meta,"base_commit":git(&repo,&["rev-parse","HEAD"])?,
         "source_sha256":format!("{:x}",source.finalize()),"counts":totals,"reasons":reasons,"sets":rows});
+    if streaming {
+        doc["streaming"] = json!({"counts":stream_counts, "passes":stream_passes});
+    }
     if let Some(path) = opt.report {
         let mut report = doc.clone();
         if xslt {
@@ -345,6 +376,7 @@ fn main() -> Result<()> {
     if let Some(ref path) = opt.write {
         if (passed == 0 && !inventory)
             || totals.contains_key("CRASH")
+            || (streaming && !stream_counts.contains_key("reader"))
             || (inventory && failures > 0)
         {
             return Err("refusing empty or crashed baseline".into());
@@ -359,6 +391,9 @@ fn main() -> Result<()> {
         if inventory && (old["sets"] != doc["sets"] || old["reasons"] != doc["reasons"]) {
             return Err("XSLT inventory changed; review the catalog and capability gates".into());
         }
+        if streaming && !old["streaming"]["passes"].is_object() {
+            return Err("missing streaming baseline evidence".into());
+        }
         let mut changes = (0, 0);
         let mut offsets = BTreeMap::<&str, usize>::new();
         for id in &ids {
@@ -370,6 +405,17 @@ fn main() -> Result<()> {
                 .ok_or("incomplete baseline")?;
             let after = rows[set].as_bytes()[*i];
             *i += 1;
+            if streaming
+                && *before == b'P'
+                && after == b'P'
+                && old["streaming"]["passes"][id] != doc["streaming"]["passes"][id]
+            {
+                changes.0 += 1;
+                println!(
+                    "streaming regression {id} ({} -> {})",
+                    old["streaming"]["passes"][id], doc["streaming"]["passes"][id]
+                );
+            }
             if (*before == b'P' && after != b'P') || (after == b'C' && *before != b'C') {
                 changes.0 += 1;
                 println!("regression {id}")

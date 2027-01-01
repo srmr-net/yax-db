@@ -188,7 +188,10 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   fixed sequence windows, dynamic element wrappers and nested set operations.
   Adjacent and pattern groups release completed groups. Non-adjacent
   `group-by` keeps group members until the end of input.
-  The opt-in streaming catalog tracks remaining gaps separately.
+  The [streaming regression baseline](xslt-conformance.md#streaming-regression-baseline)
+  tracks 7,907 passes, including 673 through the reader and 67 expected
+  static errors on streaming cases. CI checks the execution category of
+  each passing streaming case.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)
   support shallow and deep copies, dynamic names and namespace fixup.
   [Schema-aware construction](xslt-design.md#schema-aware-construction)

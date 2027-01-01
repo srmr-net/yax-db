@@ -413,3 +413,115 @@ fn xslt30_native_execution() {
         assert_eq!(report["xslt"][key]["phase"], phase);
     }
 }
+
+const STREAM_BASELINE: &str = "tests/baselines/xslt-30-streaming.json";
+
+#[test]
+fn xslt30_streaming_snapshot() {
+    let base = read(&repo().join(STREAM_BASELINE));
+    let native = read(&repo().join("tests/baselines/xslt-30-native.json"));
+    let mut expected = native["config"].clone();
+    expected["format"] = 2.into();
+    expected["features"]
+        .as_array_mut()
+        .unwrap()
+        .push("streaming".into());
+    assert_eq!(base["config"], expected);
+    let mut counts = BTreeMap::new();
+    let sets = base["sets"].as_object().unwrap();
+    assert_eq!(sets.len(), native["sets"].as_object().unwrap().len());
+    for (set, row) in sets {
+        let codes = row.as_str().unwrap();
+        assert_eq!(codes.len(), native["sets"][set].as_str().unwrap().len());
+        for code in codes.chars() {
+            let status = match code {
+                'N' => "NA",
+                'S' => "SKIP",
+                'U' => "UNSUPPORTED",
+                'P' => "PASS",
+                'F' => "FAIL",
+                _ => panic!("invalid streaming status {code}"),
+            };
+            *counts.entry(status).or_insert(0usize) += 1;
+        }
+    }
+    assert_eq!(serde_json::to_value(counts).unwrap(), base["counts"]);
+    let passes = &base["streaming"]["passes"];
+    let mut phases = BTreeMap::new();
+    for (id, phase) in passes.as_object().unwrap() {
+        assert!(sets.contains_key(id.split_once('/').unwrap().0));
+        let phase = phase.as_str().unwrap();
+        assert!(matches!(
+            phase,
+            "reader" | "reader_error" | "serialization_error" | "static_error"
+        ));
+        *phases.entry(phase).or_insert(0usize) += 1;
+    }
+    assert_eq!(
+        serde_json::to_value(phases).unwrap(),
+        base["streaming"]["counts"]
+    );
+    assert_eq!(passes["sf-avg/sf-avg-003"], "reader");
+    assert_eq!(passes["sf-max/sf-max-034"], "reader_error");
+    assert_eq!(passes["error/error-3430a"], "static_error");
+}
+
+fn streaming_runner() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_qt-runner"));
+    command.current_dir(repo()).args([
+        "--suite",
+        "xslt30",
+        "--xslt-native",
+        "--xslt-feature",
+        "streaming",
+    ]);
+    command
+}
+
+#[test]
+#[ignore = "requires the pinned XSLT 3.0 submodule"]
+fn xslt30_streaming_execution() {
+    let dir = repo().join("target/qt-regression");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("xslt30-streaming.json");
+    assert!(
+        streaming_runner()
+            .args(["--compare-baseline", STREAM_BASELINE, "--report"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let report = read(&path);
+    for (key, phase) in report["streaming"]["passes"].as_object().unwrap() {
+        let entry = &report["xslt"][key];
+        assert_eq!(report["cases"][key]["status"], "PASS", "{key}");
+        assert_eq!(entry["streaming_required"], true, "{key}");
+        assert_eq!(entry["streamed"] == true, phase != "static_error", "{key}");
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned XSLT 3.0 submodule"]
+fn xslt30_streaming_detects_phase_regression_without_report() {
+    let dir = repo().join("target/qt-regression");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("streaming-phase-check.json");
+    let run = |flag: &str| {
+        streaming_runner()
+            .args(["--set", "sf-avg", "--case", "sf-avg-003", flag])
+            .arg(&path)
+            .output()
+            .unwrap()
+    };
+    assert!(run("--write-baseline").status.success());
+    assert!(run("--compare-baseline").status.success());
+    let mut base = read(&path);
+    base["streaming"]["passes"]["sf-avg/sf-avg-003"] = "static_error".into();
+    fs::write(&path, serde_json::to_vec(&base).unwrap()).unwrap();
+    let result = run("--compare-baseline");
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("streaming regression sf-avg/sf-avg-003")
+    );
+}

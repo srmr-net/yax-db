@@ -158,11 +158,19 @@ catalog baseline measures tree execution.
 The largest unsupported groups are template return types (104),
 catalog source configurations (60) and stylesheet versions (43).
 
-To include streaming dependencies, run
+## Streaming regression baseline
+
+The [streaming baseline](../tests/baselines/xslt-30-streaming.json) uses the
+same pinned catalog as the native baseline with the added `streaming`
+feature. It covers 14,601 cases, including ordinary non-streaming tests.
+Of 13,481 in scope, 7,907 passed (58.65%), 556 failed, 2,532 were
+unsupported and 2,486 were skipped. Compare the indexed run with
 
 ```sh
 cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
-  --xslt-feature streaming --report target/xslt-streaming.json
+  --xslt-feature streaming \
+  --compare-baseline tests/baselines/xslt-30-streaming.json \
+  --report target/xslt-streaming.json
 ```
 
 The experimental profile checks the selected entry and declared streamable
@@ -174,6 +182,29 @@ Another 189 failed and 1,890 were unsupported. No case
 stopped at unclassified XPath streamability. The main remaining blocker
 is missing incremental input plans (1,198 cases). Another 147 cases need
 XSLT instruction classification.
+
+Format 2 adds `streaming.passes`, keyed by catalog case ID, and
+`streaming.counts`. The runner distinguishes `reader`, `reader_error`,
+`serialization_error` and `static_error`. A lost pass, a new crash or a
+changed execution category for an existing pass fails comparison. New
+passes are reported for review. Comparisons work without `--report`.
+
+The QT regression workflow runs the streaming gate alongside the inventory
+and native gates. To run just the streaming checks locally, use
+
+```sh
+ulimit -s 65536
+cargo test --release --locked -p qt-runner --test baseline \
+  xslt30_streaming -- --include-ignored
+```
+
+To refresh the snapshot, replace `--compare-baseline` with
+`--write-baseline` and write to a temporary path. Review the per-case
+changes before replacing the tracked file. A scan-only run has a different
+configuration. Compare its report with the indexed report by case ID,
+including the streaming categories.
+
+## Inspect individual cases
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.
