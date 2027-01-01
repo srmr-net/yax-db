@@ -183,6 +183,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Use `compile_streaming` for [XPath posture and sweep checks](xslt-design.md#xpath-classification),
   including declared parameter types for stylesheet function calls. Event reductions,
   aggregate forks and nested record-local dispatch have reader plans.
+  [Incremental XPath plans](xslt-design.md#incremental-xpath-plans) cover
+  general comparisons with literals, scalar calls around aggregates,
+  fixed sequence windows and record-local set operations.
   The opt-in streaming catalog tracks remaining gaps separately.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)
   support shallow and deep copies, dynamic names and namespace fixup.

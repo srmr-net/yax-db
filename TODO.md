@@ -175,7 +175,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Stream eligible template dispatch, iteration, host-bound `xsl:source-document` and incremental XML result delivery.
 - [x] Add opt-in static streamability checks, event reductions, aggregate forks, snapshots and a strict streaming catalog profile.
 - [x] Classify [XPath streamability](docs/xslt-design.md#xpath-classification) for paths, filters, bindings, operators, maps, arrays and typed stylesheet calls.
-- [ ] Extend reader plans for classified XPath expressions. Complete XSLT instruction analysis, general event-driven dispatch and fork buffering before enabling streaming by default.
+- [x] Add [incremental XPath plans](docs/xslt-design.md#incremental-xpath-plans) for comparisons, aggregate wrappers, windows and fixed sequence members.
+- [ ] Extend reader plans to dynamic windows, more descendant selections and multiple consuming branches. Complete XSLT instruction analysis, general event-driven dispatch and fork buffering before enabling streaming by default.
 - [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
 - [ ] Optimize tail calls and extend streamability checks for stylesheet functions.
 - [x] Implement [`xsl:key` and `key()`](docs/xslt-design.md#keys-and-document-lookup), including composite keys, subtree selection and pattern matching.

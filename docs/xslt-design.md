@@ -635,6 +635,27 @@ it cannot classify. These partial posture and sweep checks do not
 guarantee an executable reader plan. Ordinary compilation continues to
 allow tree execution.
 
+### Incremental XPath plans
+
+The planner splits paths where the remaining expression can run independently
+on each record. A general comparison against a literal, such as
+`r/item/price > 100`, combines batch results with logical OR. This also
+applies to `!=`, which needs only one unequal pair. An empty selection
+returns false. Once a comparison succeeds, the reader still checks the
+remaining XML for well-formedness.
+
+Eligible filters, computed steps, simple maps and set operations run
+within each batch. A union uses the shallower of its two split depths
+to preserve document order and node identity. For `round(avg(r/item), 2)`
+the aggregate spans all batches and rounding runs once at the end.
+
+`head()`, `tail()`, `remove()` and `subsequence()` share one position
+counter across batches. Index and length arguments currently require
+nonnegative integer literals. A sequence such as `(0, data(r/item), 9)`
+emits its fixed prefix and suffix once, even for an empty document element.
+A second independent input traversal, a dynamic window size or a filter
+that needs the whole sequence can still require a tree.
+
 ### XPath classification
 
 The classifier tracks two properties from the [XSLT streamability rules](https://www.w3.org/TR/xslt-30/#streamability).

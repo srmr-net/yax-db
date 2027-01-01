@@ -3713,3 +3713,90 @@ fn streaming_function_arguments_follow_the_declared_parameter_type() {
         "XTSE3430"
     );
 }
+
+#[test]
+fn stream_compares_and_folds_across_batches() {
+    let xml = "<r><g><a>1</a><a>3</a></g><g><a>7</a><a>11</a></g></r>";
+    for select in [
+        "(./r/g/a) = 7",
+        "3 != r/g/a",
+        "r/g/a &lt; 0",
+        "8 > r/g/a",
+        "round(avg(./r/g/a), 2)",
+        "round(sum(r/g/a[position() lt 2]))",
+        "count(r/g/a[number(.) > 1])",
+        "sum(r/g/a/number())",
+        "sum(r/g/a ! (number(.) * 2))",
+        "count(r/g/a | r/g/a)",
+        "count(tail(r/g/a))",
+        "sum(subsequence(r/g/a, 2, 2))",
+        "not(r/g/a = 1)",
+    ] {
+        let style = format!(
+            r#"<x:template match="/"><out><x:copy-of select="{select}"/></out></x:template>"#
+        );
+        compare_stream(&style, xml);
+        compare_stream(&style, "<r/>");
+    }
+    let style =
+        sheet(r#"<x:template match="/"><out><x:value-of select="r/a = 1"/></out></x:template>"#);
+    let exe = Compiler::compile(&style).unwrap();
+    assert!(exe.streams_input(&Options::default()));
+    assert!(
+        exe.transform_reader("<r><a>1</a><b></r>".as_bytes(), Options::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn stream_windows_and_conditionals_keep_global_positions() {
+    let xml = "<r><a>1</a><a>2</a><a>3</a><a>4</a></r>";
+    for select in [
+        "head(r/a)",
+        "tail(r/a)",
+        "remove(r/a, 2)",
+        "subsequence(r/a, 0, 3)",
+        "subsequence(r/a, 2, 2)",
+        "if ($skip) then () else data(r/a)",
+    ] {
+        let style = format!(
+            r#"<x:param name="skip" select="false()"/><x:template match="/"><out><x:value-of select="{select}" separator="|"/></out></x:template>"#
+        );
+        compare_stream(&style, xml);
+        compare_stream(&style, "<r/>");
+    }
+    for select in [
+        "r/a = r/b",
+        "r/a eq 1",
+        "r/a ! last()",
+        "subsequence(r/a, position())",
+    ] {
+        let style = sheet(&format!(
+            r#"<x:template match="/"><out><x:value-of select="{select}"/></out></x:template>"#
+        ));
+        assert!(
+            !Compiler::compile(&style)
+                .unwrap()
+                .streams_input(&Options::default()),
+            "{select}"
+        );
+    }
+}
+
+#[test]
+fn stream_sequence_members_outside_the_record_loop_run_once() {
+    for expr in [
+        "(0, data(r/a), 7, 8)",
+        "sum((1, tail(r/a), 10))",
+        "count((0, r/a, 7, 8))",
+        "($before, r/a, $after)",
+    ] {
+        let style = format!(
+            r#"<x:variable name="before" select="'start'"/>
+            <x:variable name="after" select="'end'"/>
+            <x:template match="/"><out><x:value-of select="{expr}" separator="|"/></out></x:template>"#
+        );
+        compare_stream(&style, "<r><a>1</a><a>2</a><a>3</a></r>");
+        compare_stream(&style, "<r/>");
+    }
+}

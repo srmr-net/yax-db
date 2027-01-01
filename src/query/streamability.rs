@@ -18,56 +18,15 @@ impl Query {
     }
 
     pub(crate) fn selects_records(&self) -> bool {
-        let Some(steps) = self.stream_path() else {
-            return false;
-        };
-        // Only the second step is split across records. Numeric or
-        // positional predicates there would observe a different sequence.
-        steps.len() >= 2
-            && steps.iter().enumerate().all(|(i, step)| {
-                if i >= 2 {
-                    return matches!(
-                        step.axis,
-                        Axis::Child
-                            | Axis::Descendant
-                            | Axis::DescendantOrSelf
-                            | Axis::SelfNode
-                            | Axis::Attribute
-                    ) && step.predicates.iter().all(local);
-                }
-                step.axis == Axis::Child
-                    && !step.deep
-                    && matches!(
-                        step.test,
-                        Test::Name(_) | Test::Wildcard { .. } | Test::Element(..)
-                    )
-                    && (step.predicates.is_empty()
-                        || i == 1 && step.predicates.iter().all(record_filter))
-            })
+        self.stream_path().and_then(path_depth).is_some()
     }
 
-    /// The deepest safe split is the last child element before a step
-    /// that needs its parent's complete subtree or a predicate on an ancestor.
     pub(crate) fn record_depth(&self) -> usize {
-        let steps = self.stream_path().unwrap();
-        let mut depth = 0;
-        for step in steps {
-            if step.axis != Axis::Child
-                || step.deep
-                || !matches!(
-                    step.test,
-                    Test::Name(_) | Test::Wildcard { .. } | Test::Element(..)
-                )
-                || !step.predicates.iter().all(record_filter)
-            {
-                break;
-            }
-            depth += 1;
-            if !step.predicates.is_empty() {
-                break;
-            }
-        }
-        depth
+        self.batch_depth().expect("checked incremental selection")
+    }
+
+    pub(crate) fn batch_depth(&self) -> Option<usize> {
+        batch_depth(&self.expr)
     }
 
     // Restrict accumulator actions to scalar folds. In particular a
@@ -92,11 +51,96 @@ impl Query {
 
     pub(crate) fn constant_initializer(&self) -> bool {
         matches!(self.expr.kind, Kind::Literal(_))
+            || matches!(&self.expr.kind, Kind::Call(n,args) if args.is_empty() && matches!(n.as_str(),"true"|"false"))
             || matches!(&self.expr.kind,Kind::Sequence(v) if v.is_empty())
     }
 
     pub(crate) fn record_local(&self) -> bool {
         local(&self.expr)
+    }
+}
+
+// Only expressions distributive over ordered, disjoint XML records may
+// run once per batch. In particular a positional filter on a split step
+// must see its entire sibling list, so retain its parent instead.
+fn path_depth(mut steps: &[super::parser::Step]) -> Option<usize> {
+    while let Some((step, rest)) = steps.split_first() {
+        if step.axis != Axis::SelfNode || step.deep || !step.predicates.is_empty() {
+            break;
+        }
+        steps = rest;
+    }
+    let mut depth = 0;
+    let mut split = true;
+    for step in steps {
+        if !matches!(
+            step.axis,
+            Axis::Child
+                | Axis::Descendant
+                | Axis::DescendantOrSelf
+                | Axis::SelfNode
+                | Axis::Attribute
+        ) || !step.predicates.iter().all(local)
+        {
+            return None;
+        }
+        if split
+            && step.axis == Axis::Child
+            && !step.deep
+            && matches!(
+                step.test,
+                Test::Name(_) | Test::Wildcard { .. } | Test::Element(..)
+            )
+            && step.predicates.iter().all(record_filter)
+        {
+            depth += 1;
+            split = step.predicates.is_empty();
+        } else {
+            split = false;
+        }
+    }
+    (depth >= 2).then_some(depth)
+}
+
+fn batch_depth(e: &Expr) -> Option<usize> {
+    match &e.kind {
+        Kind::Sequence(items) if items.len() == 1 => batch_depth(&items[0]),
+        Kind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } if matches!(condition.kind, Kind::Variable(_) | Kind::Literal(_)) => {
+            match (&then_branch.kind, &else_branch.kind) {
+                (Kind::Sequence(v), _) if v.is_empty() => batch_depth(else_branch),
+                (_, Kind::Sequence(v)) if v.is_empty() => batch_depth(then_branch),
+                _ => Some(batch_depth(then_branch)?.min(batch_depth(else_branch)?)),
+            }
+        }
+        Kind::Path(start, steps) => {
+            if let Start::Input(input) = start
+                && !matches!(input.kind, Kind::Context)
+            {
+                return None;
+            }
+            path_depth(steps)
+        }
+        Kind::ComputedStep { input, step, .. } if local(step) && !uses_position(step) => {
+            batch_depth(input)
+        }
+        Kind::Binary(op, input, step) if op == "!" && local(step) && !uses_position(step) => {
+            batch_depth(input)
+        }
+        Kind::Binary(op, a, b) if matches!(op.as_str(), "union" | "|" | "intersect" | "except") => {
+            Some(batch_depth(a)?.min(batch_depth(b)?))
+        }
+        Kind::Filter(input, tests) if tests.iter().all(record_filter) => batch_depth(input),
+        Kind::Call(n, args)
+            if matches!(n.as_str(), "data" | "copy-of" | "snapshot" | "unordered")
+                && args.len() == 1 =>
+        {
+            batch_depth(&args[0])
+        }
+        _ => None,
     }
 }
 
@@ -121,7 +165,7 @@ fn record_filter(expr: &Expr) -> bool {
         ),
         Kind::Call(n, _) => matches!(
             n.as_str(),
-            "empty" | "exists" | "boolean" | "not" | "true" | "false"
+            "matches" | "contains" | "empty" | "exists" | "boolean" | "not" | "true" | "false"
         ),
         _ => false,
     };
@@ -134,6 +178,7 @@ fn uses_position(expr: &Expr) -> bool {
         Kind::Unary(_, e) | Kind::Constructor(_, e) | Kind::Type(_, e) => uses_position(e),
         Kind::Binary(_, l, r) => uses_position(l) || uses_position(r),
         Kind::Sequence(v) => v.iter().any(uses_position),
+        Kind::Filter(e, _) => uses_position(e),
         Kind::If {
             condition,
             then_branch,
@@ -141,7 +186,7 @@ fn uses_position(expr: &Expr) -> bool {
         } => [condition, then_branch, else_branch]
             .iter()
             .any(|e| uses_position(e)),
-        Kind::Context | Kind::Literal(_) | Kind::Path(Start::Focus, _) => false,
+        Kind::Context | Kind::Variable(_) | Kind::Literal(_) | Kind::Path(Start::Focus, _) => false,
         _ => true,
     }
 }
@@ -157,6 +202,7 @@ fn local(expr: &Expr) -> bool {
             then_branch,
             else_branch,
         } => local(condition) && local(then_branch) && local(else_branch),
+        Kind::Filter(base, tests) => local(base) && tests.iter().all(local),
         Kind::Path(Start::Focus, steps) => steps.iter().all(|s| {
             matches!(
                 s.axis,
@@ -170,7 +216,16 @@ fn local(expr: &Expr) -> bool {
         Kind::Call(name, args) => {
             matches!(
                 name.as_str(),
-                "snapshot"
+                "head"
+                    | "tail"
+                    | "subsequence"
+                    | "remove"
+                    | "abs"
+                    | "round"
+                    | "tokenize"
+                    | "matches"
+                    | "contains"
+                    | "snapshot"
                     | "copy-of"
                     | "xslt:accumulator-before"
                     | "xslt:accumulator-after"
@@ -207,20 +262,190 @@ fn local(expr: &Expr) -> bool {
     }
 }
 
+// Position is global to the logical sequence, not local to an XML batch.
+// A window never retains an item after it has been delivered.
+#[derive(Default)]
+pub(crate) struct Window {
+    seen: u64,
+    first: u64,
+    end: Option<u64>,
+    omit: Option<u64>,
+}
+impl Window {
+    pub(crate) fn keep(&mut self) -> bool {
+        self.seen += 1;
+        self.seen >= self.first
+            && self.end.is_none_or(|end| self.seen < end)
+            && self.omit != Some(self.seen)
+    }
+}
+
+// Evaluate fixed sequence members once even when the XML has no matching
+// records. Variables here are source-independent stylesheet globals.
+pub(crate) struct Batch {
+    pub query: Query,
+    pub prefix: Option<Query>,
+    pub suffix: Option<Query>,
+    pub window: Option<Window>,
+}
+impl Query {
+    pub(crate) fn batch(&self) -> Option<Batch> {
+        let mut prefix = None;
+        let mut suffix = None;
+        let mut base = self.clone();
+        let mut expr = self.expr.as_ref();
+        while let Kind::Sequence(items) = &expr.kind
+            && items.len() == 1
+        {
+            expr = &items[0];
+        }
+        if !std::ptr::eq(expr, self.expr.as_ref()) {
+            base.expr = std::sync::Arc::new(expr.clone());
+        }
+        if let Kind::Sequence(items) = &expr.kind {
+            let fixed = |e: &Expr| matches!(e.kind, Kind::Variable(_) | Kind::Literal(_));
+            let pivot = items.iter().position(|e| !fixed(e))?;
+            if !items[pivot + 1..].iter().all(fixed) {
+                return None;
+            }
+            let fragment = |part: &[Expr]| {
+                (!part.is_empty()).then(|| Query {
+                    expr: std::sync::Arc::new(Expr {
+                        offset: part[0].offset,
+                        kind: Kind::Sequence(part.to_vec()),
+                    }),
+                    ..self.clone()
+                })
+            };
+            prefix = fragment(&items[..pivot]);
+            suffix = fragment(&items[pivot + 1..]);
+            base.expr = std::sync::Arc::new(items[pivot].clone());
+        }
+        let (query, window) = match base.window() {
+            Some((query, w)) => (query, Some(w)),
+            None => {
+                base.batch_depth()?;
+                (base, None)
+            }
+        };
+        Some(Batch {
+            query,
+            prefix,
+            suffix,
+            window,
+        })
+    }
+
+    fn window(&self) -> Option<(Query, Window)> {
+        let Kind::Call(name, args) = &self.expr.kind else {
+            return None;
+        };
+        let integer = |e: &Expr| match e.kind {
+            Kind::Literal(super::Atomic::Integer(i))
+                if (0..=9_007_199_254_740_991).contains(&i) =>
+            {
+                Some(i as u64)
+            }
+            _ => None,
+        };
+        let mut window = Window::default();
+        match (name.as_str(), args.as_slice()) {
+            ("head", [_]) => window.end = Some(2),
+            ("tail", [_]) => window.first = 2,
+            ("remove", [_, index]) => window.omit = Some(integer(index)?),
+            ("subsequence", [_, start]) => window.first = integer(start)?,
+            ("subsequence", [_, start, length]) => {
+                window.first = integer(start)?;
+                window.end = Some(window.first + integer(length)?);
+            }
+            _ => return None,
+        }
+        let query = Query {
+            expr: std::sync::Arc::new(args[0].clone()),
+            ..self.clone()
+        };
+        query.batch_depth()?;
+        Some((query, window))
+    }
+}
+
 // Reuse the XPath aggregate implementation so promotion, collation and
 // empty input semantics are identical to normal XPath evaluation.
 pub(crate) struct Reduction<'s> {
     pub(crate) select: Query,
+    pub(crate) prefix: Option<Query>,
+    pub(crate) suffix: Option<Query>,
     value: Fold<'s>,
+    depth: Option<usize>,
+    window: Option<Window>,
+    // Outer scalar calls are evaluated once, after finishing the fold.
+    wrappers: Vec<&'s Expr>,
 }
 enum Fold<'s> {
+    Comparison(bool),
     Count(super::BigInt),
     Exists(bool, bool),
     Numeric(super::functions::Aggregate<'s>),
 }
 impl Query {
     pub(crate) fn reduction(&self) -> Option<Reduction<'_>> {
-        let Kind::Call(name, args) = &self.expr.kind else {
+        let mut expr = self.expr.as_ref();
+        let mut wrappers = Vec::new();
+        loop {
+            let inner = match &expr.kind {
+                Kind::Sequence(items) if items.len() == 1 => {
+                    expr = &items[0];
+                    continue;
+                }
+                Kind::Constructor(_, e) | Kind::Unary(_, e) => e.as_ref(),
+                Kind::Call(n, args)
+                    if matches!(
+                        n.as_str(),
+                        "round"
+                            | "round-half-to-even"
+                            | "abs"
+                            | "ceiling"
+                            | "floor"
+                            | "format-number"
+                            | "string"
+                            | "not"
+                            | "boolean"
+                    ) && args
+                        .iter()
+                        .skip(1)
+                        .all(|a| matches!(a.kind, Kind::Literal(_))) =>
+                {
+                    args.first()?
+                }
+                _ => break,
+            };
+            wrappers.push(expr);
+            expr = inner;
+        }
+        if let Kind::Binary(op, a, b) = &expr.kind
+            && matches!(op.as_str(), "=" | "!=" | "<" | ">" | "<=" | ">=")
+        {
+            // General comparisons are existential. Evaluate the original
+            // comparison in each batch to preserve promotion and collation.
+            let depth = match (&a.kind, &b.kind) {
+                (Kind::Literal(_), _) => batch_depth(b)?,
+                (_, Kind::Literal(_)) => batch_depth(a)?,
+                _ => return None,
+            };
+            return Some(Reduction {
+                select: Query {
+                    expr: std::sync::Arc::new(expr.clone()),
+                    ..self.clone()
+                },
+                value: Fold::Comparison(false),
+                depth: Some(depth),
+                window: None,
+                prefix: None,
+                suffix: None,
+                wrappers,
+            });
+        }
+        let Kind::Call(name, args) = &expr.kind else {
             return None;
         };
         let [arg] = args.as_slice() else {
@@ -244,13 +469,57 @@ impl Query {
             ),
             _ => return None,
         };
-        let fold = Reduction { select, value };
-        (fold.events() || fold.select.selects_records()).then_some(fold)
+        let Batch {
+            query: select,
+            window,
+            prefix,
+            suffix,
+        } = select.batch().unwrap_or(Batch {
+            query: select,
+            window: None,
+            prefix: None,
+            suffix: None,
+        });
+        let fold = Reduction {
+            window,
+            prefix,
+            suffix,
+            depth: select.batch_depth(),
+            select,
+            value,
+            wrappers,
+        };
+        (fold.events() || fold.depth.is_some()).then_some(fold)
     }
 }
 impl Reduction<'_> {
+    pub(crate) fn depth(&self) -> Option<usize> {
+        self.depth
+    }
+    pub(crate) fn finish(self) -> Result<Query, super::ErrorCode> {
+        let value = Self::finish_value(self.value)?;
+        let mut current = Expr {
+            offset: 0,
+            kind: value.map_or_else(|| Kind::Sequence(vec![]), Kind::Literal),
+        };
+        for wrapper in self.wrappers.iter().rev() {
+            let mut outer = (*wrapper).clone();
+            match &mut outer.kind {
+                Kind::Constructor(_, e) | Kind::Unary(_, e) => **e = current,
+                Kind::Call(_, args) => args[0] = current,
+                _ => unreachable!(),
+            }
+            current = outer;
+        }
+        Ok(Query {
+            expr: std::sync::Arc::new(current),
+            ..self.select
+        })
+    }
+
     pub(crate) fn events(&self) -> bool {
-        !matches!(self.value, Fold::Numeric(_))
+        self.window.is_none()
+            && !matches!(self.value, Fold::Numeric(_))
             && self.select.stream_path().is_some_and(|steps| {
                 !steps.is_empty()
                     && steps.iter().all(|s| {
@@ -301,10 +570,28 @@ impl Reduction<'_> {
     }
 
     pub(crate) fn satisfied(&self) -> bool {
-        matches!(self.value, Fold::Exists(_, true))
+        matches!(self.value, Fold::Exists(_, true) | Fold::Comparison(true))
     }
-    pub(crate) fn accept(&mut self, items: super::Sequence<'_>) -> Result<(), super::ErrorCode> {
+    pub(crate) fn accept(
+        &mut self,
+        mut items: super::Sequence<'_>,
+    ) -> Result<(), super::ErrorCode> {
+        if let Some(w) = &mut self.window {
+            items.retain(|_| w.keep());
+        }
+        self.accept_fixed(items)
+    }
+    pub(crate) fn accept_fixed(
+        &mut self,
+        items: super::Sequence<'_>,
+    ) -> Result<(), super::ErrorCode> {
         match &mut self.value {
+            Fold::Comparison(found) => {
+                *found |= matches!(
+                    items.as_slice(),
+                    [super::Item::Atomic(super::Atomic::Boolean(true))]
+                )
+            }
             Fold::Count(n) => *n += items.len(),
             Fold::Exists(_, found) => *found |= !items.is_empty(),
             Fold::Numeric(state) => {
@@ -317,8 +604,9 @@ impl Reduction<'_> {
         }
         Ok(())
     }
-    pub(crate) fn finish(self) -> Result<Option<super::Atomic>, super::ErrorCode> {
-        match self.value {
+    fn finish_value(value: Fold) -> Result<Option<super::Atomic>, super::ErrorCode> {
+        match value {
+            Fold::Comparison(found) => Ok(Some(super::Atomic::Boolean(found))),
             Fold::Count(n) => Ok(Some(super::Atomic::from_integer(n))),
             Fold::Exists(invert, found) => Ok(Some(super::Atomic::Boolean(invert != found))),
             Fold::Numeric(state) => state.finish(&[]).map_err(|e| e.0),

@@ -13,6 +13,7 @@ enum Input<R> {
 enum Action<'s> {
     Reduce(Vec<(crate::query::Reduction<'s>, bool)>),
     Merge(&'s Merge),
+    Sequence,
     Copy(bool),
     Value(&'s [Segment]),
     Body(&'s [Instruction]),
@@ -23,10 +24,21 @@ enum Action<'s> {
 
 struct Plan<'s> {
     wrappers: Vec<&'s Instruction>,
-    select: Option<&'s Query>,
+    select: Option<crate::query::Batch>,
     action: Action<'s>,
     mode: Mode,
     accumulators: &'s AccumulatorNames,
+}
+
+fn literal_body(body: &[Instruction]) -> bool {
+    let fixed = |segments: &[Segment]| segments.iter().all(|s| matches!(s, Segment::Text(_)));
+    body.iter().all(|ins| match ins {
+        Instruction::Text(parts) => fixed(parts),
+        Instruction::Literal(_, attrs, body, opts) => {
+            opts.sets.is_empty() && attrs.iter().all(|(_, v)| fixed(v)) && literal_body(body)
+        }
+        _ => false,
+    })
 }
 
 fn local(body: &[Instruction]) -> bool {
@@ -95,18 +107,17 @@ impl Executable {
         if !self.program.sets.is_empty() || !self.program.keys.is_empty() {
             return None;
         }
-        if !self
+        if !self.program.globals.iter().all(|b| match &b.init {
+            Initializer::Constant(_) | Initializer::Empty => true,
+            Initializer::Select(q) => q.constant_initializer(),
+            Initializer::Body(body) => literal_body(body),
+        }) || self
             .program
-            .globals
-            .iter()
-            .all(|b| matches!(b.init, Initializer::Constant(_)))
-            || self
-                .program
-                .outputs
-                .principal
-                .params
-                .values
-                .contains_key("item-separator")
+            .outputs
+            .principal
+            .params
+            .values
+            .contains_key("item-separator")
         {
             return None;
         }
@@ -225,8 +236,8 @@ impl Executable {
             {
                 prongs.as_slice()
             }
-            [Instruction::Sequence(q) | Instruction::Value(q, _)] if !q.selects_records() => body,
-            [Instruction::Build(c)] if c.select.as_ref().is_some_and(|q| !q.selects_records()) => {
+            [Instruction::Sequence(q) | Instruction::Value(q, _)] if q.batch().is_none() => body,
+            [Instruction::Build(c)] if c.select.as_ref().is_some_and(|q| q.batch().is_none()) => {
                 body
             }
             [Instruction::Fork(prongs)]
@@ -259,7 +270,7 @@ impl Executable {
                 })
                 .collect::<Option<Vec<_>>>()?;
             if !reductions.iter().all(|(r, _)| r.events())
-                && !reductions.iter().all(|(r, _)| r.select.selects_records())
+                && !reductions.iter().all(|(r, _)| r.depth().is_some())
             {
                 return None;
             }
@@ -275,6 +286,7 @@ impl Executable {
             body = prongs;
         }
         let (select, action) = match body {
+            [Instruction::Sequence(q)] => (q, Action::Sequence),
             [Instruction::Build(c)]
                 if matches!(c.kind, Constructor::CopyOf)
                     && matches!(
@@ -336,11 +348,11 @@ impl Executable {
         if !names.is_empty() && matches!(action, Action::Adjacent(..) | Action::Iterate(..)) {
             return None;
         }
-        select.selects_records().then_some(Plan {
+        Some(Plan {
             accumulators: names,
             wrappers,
             action,
-            select: Some(select),
+            select: Some(select.batch()?),
             mode,
         })
     }
@@ -538,6 +550,12 @@ impl Executable {
                 let Action::Reduce(mut reductions) = plan.action else {
                     unreachable!()
                 };
+                for (fold, _) in &mut reductions {
+                    if let Some(prefix) = fold.prefix.take() {
+                        fold.accept_fixed(initial.evaluate(&prefix, &globals)?)
+                            .map_err(|e| error(e.to_string(), "streamed prefix"))?;
+                    }
+                }
                 if reductions.iter().all(|(r, _)| r.events()) {
                     Document::walk_elements(input, |path| {
                         for (fold, _) in &mut reductions {
@@ -548,7 +566,7 @@ impl Executable {
                 } else {
                     let split = reductions
                         .iter()
-                        .map(|(r, _)| r.select.record_depth())
+                        .map(|(r, _)| r.depth().unwrap())
                         .min()
                         .unwrap();
                     for doc in Document::records_from(input, split).map_err(invalid)? {
@@ -566,20 +584,31 @@ impl Executable {
                         }
                     }
                 }
-                for (fold, text) in reductions {
-                    if let Some(value) = fold
+                for (mut fold, text) in reductions {
+                    if let Some(suffix) = fold.suffix.take() {
+                        fold.accept_fixed(initial.evaluate(&suffix, &globals)?)
+                            .map_err(|e| error(e.to_string(), "streamed suffix"))?;
+                    }
+                    let final_query = fold
                         .finish()
-                        .map_err(|e| error(e.to_string(), "streamed aggregate"))?
-                    {
-                        if text {
+                        .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
+                    let values = initial.evaluate(&final_query, &globals)?;
+                    if text {
+                        for value in values {
                             out.text(&value.string_value())?;
-                        } else {
-                            out.sequence(vec![Item::Atomic(value)])?;
                         }
+                    } else {
+                        out.sequence(values)?;
                     }
                 }
             }
             Input::Single(input) => {
+                let crate::query::Batch {
+                    query: select,
+                    mut window,
+                    prefix,
+                    suffix,
+                } = plan.select.unwrap();
                 let mut state = initial.clone();
                 if let Action::Iterate(it) = &plan.action {
                     for b in &it.params {
@@ -603,15 +632,14 @@ impl Executable {
                     };
                     self.render_into(Frame::Body(body, row), &globals, out)
                 };
-                let mut consume = |doc| -> Result<()> {
+                let mut consume = |items: Sequence<'static>, batch: bool| -> Result<bool> {
                     if stopped {
-                        return Ok(());
+                        return Ok(true);
                     }
-                    let source = Node::generated(doc, 0);
-                    let view = self.program.whitespace.prepare(&source)?;
-                    globals.start_record(&view.root, plan.accumulators, &carry);
-                    let root = initial.at(Item::Node(view.root.clone()), 1, 1);
-                    for item in root.evaluate(plan.select.unwrap(), &globals)? {
+                    for item in items {
+                        if batch && window.as_mut().is_some_and(|w| !w.keep()) {
+                            continue;
+                        }
                         position += 1;
                         let mut row = state.at(item, position, position);
                         match &plan.action {
@@ -639,6 +667,7 @@ impl Executable {
                                 continue;
                             }
                             Action::Merge(_) | Action::Reduce(_) => unreachable!(),
+                            Action::Sequence => out.sequence(vec![row.item.unwrap()])?,
                             Action::Copy(preserve) => {
                                 out.append(vec![row.item.unwrap()], true, *preserve)?
                             }
@@ -685,15 +714,32 @@ impl Executable {
                             break;
                         }
                     }
-                    globals.finish_record(&view.root, plan.accumulators, &mut carry)
+                    Ok(stopped)
+                };
+                let mut done = if let Some(q) = prefix {
+                    consume(initial.evaluate(&q, &globals)?, false)?
+                } else {
+                    false
                 };
                 let split = if plan.accumulators.is_empty() {
-                    plan.select.unwrap().record_depth()
+                    select.record_depth()
                 } else {
                     2
                 };
                 for doc in Document::records_from(input, split).map_err(invalid)? {
-                    consume(doc.map_err(invalid)?)?;
+                    let doc = doc.map_err(invalid)?;
+                    if done {
+                        continue;
+                    }
+                    let source = Node::generated(doc, 0);
+                    let view = self.program.whitespace.prepare(&source)?;
+                    globals.start_record(&view.root, plan.accumulators, &carry);
+                    let root = initial.at(Item::Node(view.root.clone()), 1, 1);
+                    done = consume(root.evaluate(&select, &globals)?, true)?;
+                    globals.finish_record(&view.root, plan.accumulators, &mut carry)?;
+                }
+                if !done && let Some(q) = suffix {
+                    consume(initial.evaluate(&q, &globals)?, false)?;
                 }
                 if let Some(group) = pending {
                     emit_group(group, &mut out)?;
