@@ -41,12 +41,13 @@ fn combine<'a>(left: Vec<Row<'a>>, right: Vec<Row<'a>>, orders: &[Order]) -> Res
 
 // A snapshot contains the selected subtree and its ancestor chain with
 // attributes, but no siblings. Navigate back to the selected node in the copy.
-fn snapshot<'a>(item: Item<'a>) -> Result<Item<'a>> {
+pub(crate) fn snapshot<'a>(item: Item<'a>) -> Result<Item<'a>> {
     let Item::Node(n) = item else { return Ok(item) };
     if n.pre() == n.root_pre() {
         return Ok(Item::Node(
             n.copied(true)
-                .map_err(|c| error(c.to_string(), "snapshot"))?,
+                .map_err(|c| error(c.to_string(), "snapshot"))?
+                .with_base(n.base().map(Into::into)),
         ));
     }
     let doc = n.document();
@@ -95,7 +96,15 @@ fn snapshot<'a>(item: Item<'a>) -> Result<Item<'a>> {
             .first_child(p)
             .ok_or_else(|| error("XTDE0010", "empty snapshot"))?;
     }
-    Ok(Item::Node(root.at(p)))
+    let root = if n.root_pre() == 0 {
+        root
+    } else {
+        root.at(table
+            .first_child(0)
+            .ok_or_else(|| error("XTDE0010", "empty snapshot"))?)
+            .detached_root()
+    };
+    Ok(Item::Node(root.at(p).with_base(n.base().map(Into::into))))
 }
 
 impl Executable {

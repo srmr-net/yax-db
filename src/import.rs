@@ -137,7 +137,7 @@ impl Document {
 
     // Only transient XDM document nodes may contain arbitrary fragments.
     pub(crate) fn read_xml(input: impl BufRead, fragment: bool) -> Result<Self, ImportError> {
-        Self::read_parts(input, fragment, 0)
+        Self::read_parts(input, fragment, 0, None)
             .next()
             .expect("whole XML input yields a document or an error")
     }
@@ -153,14 +153,31 @@ impl Document {
             encoding::reader(input, false)?,
             false,
             split_depth,
+            None,
         ))
+    }
+
+    /// Walk validated element starts without retaining descendants. Share
+    /// the decoder and lexical checks with ordinary XML import.
+    pub(crate) fn walk_elements(
+        input: impl BufRead,
+        mut visit: impl FnMut(&[crate::query::QName]),
+    ) -> Result<(), ImportError> {
+        for result in Self::read_parts(encoding::reader(input, false)?, false, 0, Some(&mut visit))
+        {
+            result?;
+        }
+        Ok(())
     }
 
     fn read_parts(
         input: impl BufRead,
         fragment: bool,
         split_depth: usize,
+        mut visit: Option<&mut dyn FnMut(&[crate::query::QName])>,
     ) -> impl Iterator<Item = Result<Self, ImportError>> {
+        let mut path = Vec::new();
+        let mut seen_root = false;
         let mut ancestors = Vec::new();
         let mut reader = NsReader::from_reader(input);
         reader.config_mut().enable_all_checks(true);
@@ -191,7 +208,7 @@ impl Document {
                         )
                     {
                         valid_chars(&text)?;
-                        if depth >= split_depth {
+                        if visit.is_none() && depth >= split_depth {
                             builder.text(&text)?;
                         }
                         text.clear();
@@ -204,13 +221,39 @@ impl Document {
                             if depth + 1 < split_depth {
                                 ancestors.push((reader.resolver().clone(), tag.to_owned()));
                             }
-                            start(&mut builder, reader.resolver(), &tag)?;
+                            if let Some(callback) = &mut visit {
+                                if depth == 0 && seen_root {
+                                    return Err(Invalid("multiple document elements"));
+                                }
+                                seen_root = true;
+                                // A fresh header validates namespace bindings and
+                                // duplicate expanded attributes even on skipped nodes.
+                                builder = DocumentBuilder::default();
+                                start(&mut builder, reader.resolver(), &tag)?;
+                                builder.end_element()?;
+                                let u = uri(reader.resolver().resolve_element(tag.name()).0)?;
+                                let n = name(tag.name(), &u)?;
+                                path.push(crate::query::QName {
+                                    uri: n.uri.to_owned(),
+                                    local: n.local.to_owned(),
+                                });
+                                callback(&path);
+                            } else {
+                                start(&mut builder, reader.resolver(), &tag)?;
+                            }
                             depth += 1;
                         }
                         Event::Empty(_) => {
                             return Err(Invalid("unexpected unexpanded empty element"));
                         }
                         Event::End(_) => {
+                            if visit.is_some() {
+                                if path.pop().is_none() {
+                                    return Err(Invalid("unexpected closing tag"));
+                                }
+                                depth -= 1;
+                                continue;
+                            }
                             builder.end_element()?;
                             depth -= 1;
                             if depth + 1 < split_depth {
@@ -261,7 +304,7 @@ impl Document {
                         Event::Comment(c) => {
                             let s = c.xml10_content();
                             valid_chars(&s)?;
-                            if depth >= split_depth {
+                            if visit.is_none() && depth >= split_depth {
                                 builder.comment(&s)?;
                             }
                         }
@@ -271,7 +314,7 @@ impl Document {
                             }
                             let data = pi.content().trim_start_matches(SPACE);
                             valid_chars(data)?;
-                            if depth >= split_depth {
+                            if visit.is_none() && depth >= split_depth {
                                 builder.processing_instruction(
                                     pi.target(),
                                     &data.replace("\r\n", "\n").replace('\r', "\n"),
@@ -289,6 +332,12 @@ impl Document {
                         Event::DocType(_) => return Err(Invalid("DTDs are disabled")),
                         Event::Eof => {
                             finished = true;
+                            if visit.is_some() {
+                                if !seen_root || depth != 0 {
+                                    return Err(Invalid("incomplete document"));
+                                }
+                                return Ok(None);
+                            }
                             let doc = std::mem::take(&mut builder).finish()?;
                             return Ok((split_depth == 0).then_some(doc));
                         }

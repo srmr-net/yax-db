@@ -3581,3 +3581,107 @@ fn stream_nested_records_release_ancestors_and_keep_namespace_scope() {
         r#"<r xmlns:p="urn:input"><group><p:a>A</p:a><p:a>B</p:a></group><group><p:a>C</p:a></group></r>"#,
     );
 }
+
+#[test]
+fn streaming_snapshot_copies_the_ancestor_path_and_preserves_identity_boundaries() {
+    check(
+        r#"<x:template match="/"><out><x:for-each select="r/a/b">
+        <x:variable name="s" select="snapshot()"/>
+        <v same="{$s is .}" parent="{$s/../@id}" siblings="{count($s/../*)}" root="{name($s/ancestor::*[last()])}" attr="{snapshot(@k)/../@k}" available="{function-available('snapshot',1)}"><x:sequence select="$s"/></v>
+        </x:for-each></out></x:template>"#,
+        "<r><a id='1'><c/><b k='x'>text</b><d/></a></r>",
+        r#"<out><v same="false" parent="1" siblings="1" root="r" attr="x" available="true"><b k="x">text</b></v></out>"#,
+    );
+    compare_stream(
+        r#"<x:template match="/"><out><x:for-each select="r/a/b"><x:sequence select="snapshot()"/></x:for-each></out></x:template>"#,
+        "<r><a><b>one</b><b>two</b></a></r>",
+    );
+}
+
+#[test]
+fn streaming_fork_aggregates_share_one_pass_and_keep_prong_order() {
+    for xml in ["<r/>", "<r><a>1</a><a>3</a><a>8</a><other/></r>"] {
+        compare_stream(
+            r#"<x:template match="/"><out><x:fork>
+            <x:sequence select="count(r/a)"/><x:sequence select="sum(r/a)"/>
+            <x:sequence select="min(r/a)"/><x:sequence select="max(r/a)"/>
+            <x:sequence select="avg(r/a)"/><x:sequence select="exists(r/other)"/>
+        </x:fork></out></x:template>"#,
+            xml,
+        );
+    }
+}
+
+#[test]
+fn streaming_events_match_nested_descendants_and_validate_skipped_content() {
+    let body = r#"<x:mode streamable="yes"/><x:template match="/"><out><x:fork>
+        <x:sequence select="count(.//a)"/><x:sequence select="count(//a//b)"/>
+        <x:sequence select="exists(//p:b)"/><x:sequence select="empty(//absent)"/>
+    </x:fork></out></x:template>"#;
+    compare_stream(
+        body,
+        r#"<a><a><a><b/><p:b xmlns:p="urn:input"/></a></a><b/></a>"#,
+    );
+    let exe = Compiler::compile_streaming(&sheet(body)).unwrap();
+    for xml in [
+        "<r/><r/>",
+        "<r><a>",
+        "<r><p:x/></r>",
+        "<r><b a='1' a='2'/></r>",
+        "<r>&bad;</r>",
+        "",
+    ] {
+        assert_eq!(
+            exe.transform_reader(xml.as_bytes(), Options::default())
+                .unwrap_err()
+                .code,
+            "FODC0006",
+            "{xml}"
+        );
+    }
+}
+
+#[test]
+fn streaming_static_checks_distinguish_free_ranging_and_unplanned_expressions() {
+    for body in [
+        r#"<x:value-of select="preceding-sibling::*"/>"#,
+        r#"<x:value-of select="count(r/a)"/><x:value-of select="sum(r/b)"/>"#,
+        r#"<x:for-each select="//a"><x:value-of select="."/></x:for-each>"#,
+        r#"<x:variable name="v" select="r/a"/><x:sequence select="$v"/>"#,
+    ] {
+        let style = sheet(&format!(
+            r#"<x:mode streamable="yes"/><x:template match="/">{body}</x:template>"#
+        ));
+        assert_eq!(
+            Compiler::compile_streaming(&style).unwrap_err().code,
+            "XTSE3430",
+            "{style}"
+        );
+        Compiler::compile(&style).unwrap();
+    }
+    let style = sheet(r#"<x:template match="/"><x:value-of select="last()"/></x:template>"#);
+    let exe = Compiler::compile_streaming(&style).unwrap();
+    assert!(
+        matches!(exe.transform_streaming(b"malformed".as_slice(),None,Options::default(),None),Err(e) if e.code=="UNSUPPORTED")
+    );
+}
+
+#[test]
+fn streaming_nested_dispatch_and_direct_output() {
+    let xml = "<r><a><b>1</b></a><a><b>2</b></a></r>";
+    compare_stream(
+        r#"<x:mode streamable="yes"/>
+        <x:template match="/"><out><x:apply-templates select="r/a"/></out></x:template>
+        <x:template match="a"><v><x:apply-templates/></v></x:template>
+        <x:template match="b"><x:value-of select="."/></x:template>"#,
+        xml,
+    );
+    for instruction in [
+        r#"<x:value-of select="r/a" separator="|"/>"#,
+        r#"<x:copy-of select="r/a"/>"#,
+    ] {
+        let style = format!(r#"<x:template match="/"><out>{instruction}</out></x:template>"#);
+        compare_stream(&style, xml);
+        compare_stream(&style, "<r/>");
+    }
+}

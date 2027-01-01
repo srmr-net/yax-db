@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **7,107 passed (52.72%)**. Indexed and scan-only runs produced identical
+in scope, **7,167 passed (53.16%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 7,107 | 5,630 result assertions and expected errors during compilation (588), transformation (868) and serialization (21) |
+| PASS | 7,167 | 5,690 result assertions and expected errors during compilation (588), transformation (868) and serialization (21) |
 | FAIL | 367 | 227 unexpected compiler errors, 23 unexpected dynamic errors and 117 result mismatches |
-| UNSUPPORTED | 702 | Missing language features or unsupported catalog setup |
+| UNSUPPORTED | 642 | Missing language features or unsupported catalog setup |
 | SKIP | 5,305 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -53,8 +53,8 @@ from the package XML. The `package`, `package-version`, `use-package`,
 `accept`, `expose`, `override` and `declared-modes` sets have 246 passes,
 18 failures and 58 unsupported cases. All 14 declared-mode cases pass.
 
-The [accumulator](xslt-design.md#accumulators) set has 49 passes,
-3 failures, 15 unsupported cases and 40 skips. Separate sets cover
+The [accumulator](xslt-design.md#accumulators) set has 50 passes,
+3 failures, 14 unsupported cases and 40 skips. Separate sets cover
 copied nodes, merge snapshots, applicability and mode conflicts.
 
 An explicit catalog entry point takes priority. With a supplied source and
@@ -142,7 +142,7 @@ The `function` set has 77 passes, five failures,
 `element-available()` assertion. Two failures use foreign top-level stylesheet elements.
 The `next-match` set has 39 passes, one unsupported case and no failures.
 The `import-schema` set has 174 passes and seven failures. The `validation`
-set has 43 passes and two failures. The runner skips `validation-0201`
+set has 44 passes and two failures. The runner skips `validation-0201`
 because its expected output file `schvalid001.out` is unavailable.
 
 The runner validates strict and lax source documents against catalog
@@ -150,13 +150,27 @@ schemas and evaluates result assertions with the stylesheet's schema registry.
 
 The [XML reader](xslt-design.md#streaming-xml-input) handles eligible
 record paths, iteration, adjacent groups, scalar accumulators and presorted
-merges. The catalog’s general streaming capability remains disabled.
+merges. Streaming is opt-in.
 `cargo test --test xslt stream` checks incremental output against tree
 execution, early delivery, input errors and write failures. The native
 catalog baseline measures tree execution.
 
 The largest unsupported groups are template return types (104),
-`snapshot()` (71) and catalog source configurations (60).
+catalog source configurations (60) and stylesheet versions (43).
+
+To include streaming dependencies, run
+
+```sh
+cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
+  --xslt-feature streaming --report target/xslt-streaming.json
+```
+
+The experimental profile checks the selected entry and declared streamable
+modes. Streaming cases must have an incremental plan. Inspect `streamed`
+in the case details to distinguish reader execution from static errors.
+Of 2,819 additional cases, 56 passed result assertions, 26 passed with
+expected static errors, 189 failed and 2,548 were unsupported. The largest
+gaps are unclassified XPath expressions and missing reader plans.
 
 Inspect the report's `xslt` entries for the last phase and diagnostics. Run a
 single case or check scan-only execution with these commands.

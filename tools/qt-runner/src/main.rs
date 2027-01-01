@@ -80,7 +80,8 @@ impl Options {
             || (opt.suite == "xslt30") != (opt.profile == "xslt30")
             || (opt.native && (opt.suite != "xslt30" || opt.processor.is_some()))
             || (opt.processor.is_some() && opt.suite != "xslt30")
-            || (!opt.features.is_empty() && opt.processor.is_none())
+            || (!opt.features.is_empty() && opt.processor.is_none()
+                && !(opt.native && opt.features.iter().all(|f| f == "streaming")))
             || (opt.write.is_some() && opt.compare.is_some())
             || (opt.report.is_some() && (opt.report == opt.compare || opt.report == opt.write))
         {

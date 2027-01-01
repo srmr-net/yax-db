@@ -7,7 +7,7 @@ pub(crate) use compiler::PackageScope;
 pub use compiler::PackageSource;
 mod execute;
 use crate::query::{Collation, Group};
-pub(crate) use execute::Functions;
+pub(crate) use execute::{Functions, snapshot};
 pub use serialization::{ResultDocument, Transformation};
 
 #[derive(Debug)]
@@ -58,6 +58,7 @@ enum Grouping {
 mod output;
 mod patterns;
 mod serialization;
+mod streamability;
 mod templates;
 mod whitespace;
 
@@ -248,6 +249,7 @@ enum Instruction {
     Bind(Box<Binding>),
     Sequence(Query),
     Block(Vec<Instruction>),
+    Fork(Vec<Instruction>),
     Conditional(Vec<Instruction>),
     OnEmpty(Vec<Instruction>),
     OnNonEmpty(Vec<Instruction>),

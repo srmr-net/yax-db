@@ -374,7 +374,7 @@ impl<'a, 'c> Parser<'a, 'c> {
             {
                 return Ok(Kind::Call(format!("xslt:{}", name.local), args.into_iter().flatten().collect()));
             }
-            if self.context.xslt && name.uri == FN && name.local == "copy-of"
+            if self.context.xslt && name.uri == FN && matches!(name.local.as_str(), "copy-of" | "snapshot")
                 && args.len() <= 1 && args.iter().all(Option::is_some)
             {
                 return Ok(Kind::Call(name.local, args.into_iter().flatten().collect()));

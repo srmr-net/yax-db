@@ -93,6 +93,7 @@ pub(super) fn run(
     env: Option<&Element>,
     test: &Element,
     result: &Element,
+    streaming: bool,
     mut detail: Option<&mut Value>,
 ) -> Check<()> {
     let mut documents = vec![];
@@ -207,21 +208,39 @@ pub(super) fn run(
         .transpose()?;
     let base_dir = path.as_deref().and_then(|p| p.parent()).unwrap_or(set.dir);
     let resolve = |uri: &str| {
-        let path = fixture(set.root, base_dir, uri).ok()?;
+        // A relative reference escaping the synthetic xslt:/module/ base
+        // is resolved against the parent directory within the pinned suite.
+        let path = if let Some(rel) = uri.strip_prefix("xslt:/") {
+            fixture(set.root, base_dir.parent()?, rel).ok()?
+        } else {
+            fixture(set.root, base_dir, uri).ok()?
+        };
         yax_db::decode_xml(&fs::read(path).ok()?).ok()
     };
     let library: Vec<_> = packages
         .iter()
         .map(|(name, version, xml)| yax_db::xslt::PackageSource { name, version, xml })
         .collect();
-    let executable = match Compiler::compile_with_packages(&code, sheet.get("file"), statics, &library, resolve) {
-        Ok(exe) => exe,
-        Err(e) => return check_error(e, detail, "compile"),
-    };
+    let executable =
+        match Compiler::compile_with_packages(&code, sheet.get("file"), statics, &library, resolve)
+        {
+            Ok(exe) => exe,
+            Err(e) => return check_error(e, detail, "compile"),
+        };
     if let Some(row) = detail.as_deref_mut() {
         row["phase"] = json!("setup");
     }
-    let doc = if let Some(e) = input {
+    let doc = if streaming {
+        if input.is_some_and(|e| {
+            e.attr("select").is_some()
+                || !matches!(e.get("validation"), "" | "skip")
+                || matches!(e.get("defines-stylesheet"), "true" | "1")
+        }) || entry.is_some_and(|e| e.attr("select").is_some())
+        {
+            return Err(unsupported("streaming initial selection or validation"));
+        }
+        None
+    } else if let Some(e) = input {
         if matches!(e.get("streaming"), "true" | "1")
             || matches!(e.get("defines-stylesheet"), "true" | "1")
             || !matches!(e.get("validation"), "" | "skip" | "strict" | "lax")
@@ -295,7 +314,10 @@ pub(super) fn run(
     {
         let path = fixture(set.root, set.dir, file)?;
         let uri = format!("file://{}", path.display()).replace(' ', "%20");
-        params.documents.entry(uri).or_insert_with(|| Node::stored(doc, 0).unwrap());
+        params
+            .documents
+            .entry(uri)
+            .or_insert_with(|| Node::stored(doc, 0).unwrap());
     }
     if let (Some(uri), Some(source)) = (input.and_then(|e| e.attr("uri")), node.as_ref()) {
         params
@@ -357,8 +379,12 @@ pub(super) fn run(
                 node = Some(select(&sc, expr, node, set.scan)?);
             }
         }
-    } else if node.is_none() && executable.has_template(&initial) {
+    } else if node.is_none() && !(streaming && input.is_some()) && executable.has_template(&initial)
+    {
         options.initial_template = Some(initial);
+    }
+    if streaming && let Err(e) = executable.check_streaming_entry(&options) {
+        return check_error(e, detail, "compile");
     }
     let serialize = output.is_some_and(|o| matches!(o.get("serialize"), "yes" | "true" | "1"));
     let tree = match output.map(|o| o.get("tree")) {
@@ -384,22 +410,55 @@ pub(super) fn run(
         if uri.is_empty() {
             return Document::from_xml(&code).map_err(|_| FODC0002);
         }
-        if uri.contains(':') || Path::new(uri).is_absolute() || !(uri.ends_with(".xml") || uri.ends_with(".xsl")) {
+        if uri.contains(':')
+            || Path::new(uri).is_absolute()
+            || !(uri.ends_with(".xml") || uri.ends_with(".xsl"))
+        {
             return Err(FODC0002);
         }
         let path = fixture(&root, &dir, uri).map_err(|_| FODC0002)?;
         let bytes = fs::read(path).map_err(|_| FODC0002)?;
         Document::from_xml(&yax_db::decode_xml(&bytes).map_err(|_| FODC0002)?).map_err(|_| FODC0002)
     });
-    let delivery = match executable.transform_results_with_resources(
-        node,
-        options,
-        params,
-        tree,
-        initial_uri,
-        resolve,
-        resources,
-    ) {
+    let run = if streaming {
+        if !params.global.is_empty()
+            || !params.template.is_empty()
+            || !params.tunnel.is_empty()
+            || !params.documents.is_empty()
+            || !params.text_resources.is_empty()
+        {
+            return Err(unsupported("streaming context bindings"));
+        }
+        let uri = executable.stream_source_uri(&options);
+        let path = match (uri, input) {
+            (Some(file), None) => fixture(set.root, base_dir, file)?,
+            (None, Some(source)) if executable.streams_input(&options) => fixture(
+                set.root,
+                set.dir,
+                source
+                    .attr("file")
+                    .ok_or_else(|| unsupported("inline streaming source"))?,
+            )?,
+            _ => return Err(unsupported("no incremental input plan")),
+        };
+        let reader =
+            std::io::BufReader::new(fs::File::open(path).map_err(|_| skip("unreadable stream"))?);
+        if let Some(row) = detail.as_deref_mut() {
+            row["streamed"] = json!(true);
+        }
+        executable.transform_streaming(reader, uri, options, tree)
+    } else {
+        executable.transform_results_with_resources(
+            node,
+            options,
+            params,
+            tree,
+            initial_uri,
+            resolve,
+            resources,
+        )
+    };
+    let delivery = match run {
         Ok(items) => items,
         Err(e) if serialize && e.code == "SENR0001" => return check_error(e, detail, "serialize"),
         Err(e) => return check_error(e, detail, "transform"),

@@ -173,7 +173,8 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Add [sorting and grouping](docs/xslt-design.md#sorting-and-grouping) with group-aware XPath expressions.
 - [x] Stream eligible XPath loops and [XML child records](docs/xslt-design.md#streaming-xml-input), including adjacent groups. Compare peak input memory.
 - [x] Stream eligible template dispatch, iteration, host-bound `xsl:source-document` and incremental XML result delivery.
-- [ ] Implement W3C posture and sweep analysis, arbitrary-depth event processing and streamability errors before enabling the catalog streaming profile.
+- [x] Add opt-in static streamability checks, event reductions, aggregate forks, snapshots and a strict streaming catalog profile.
+- [ ] Complete posture and sweep analysis, general event-driven dispatch and fork buffering before enabling streaming by default.
 - [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
 - [ ] Optimize tail calls and extend streamability checks for stylesheet functions.
 - [x] Implement [`xsl:key` and `key()`](docs/xslt-design.md#keys-and-document-lookup), including composite keys, subtree selection and pattern matching.

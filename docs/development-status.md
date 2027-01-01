@@ -180,7 +180,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   supports filtered child records, template dispatch, adjacent groups,
   iteration and explicit source readers. `transform_reader_into` writes
   incremental XML. Check `streams_input` before reading to avoid tree fallback.
-  General W3C streamability analysis remains pending.
+  Use `compile_streaming` for partial static checks. Event reductions,
+  aggregate forks and nested record-local dispatch have reader plans.
+  The opt-in streaming catalog tracks remaining gaps separately.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)
   support shallow and deep copies, dynamic names and namespace fixup.
   [Schema-aware construction](xslt-design.md#schema-aware-construction)
@@ -216,7 +218,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Packages](xslt-design.md#packages-and-component-visibility) use a host-supplied
   library, version ranges, scoped names, visibility rules and overrides.
   Output definitions, whitespace and accumulators still need full isolation.
-  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 7,107 passes
+  The [native baseline](xslt-conformance.md#run-the-native-compiler) records 7,167 passes
   and 367 failures. `fn:transform()` integration and version 4.0 remain pending.
 - Editing remains experimental. Storage assumes cooperating processes on
   a local Linux filesystem. Process termination tests cover creation and

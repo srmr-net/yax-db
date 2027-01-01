@@ -36,7 +36,8 @@ pub(super) fn needs_size(body: &[Instruction]) -> bool {
                 || needs_size(other)
         }
         Instruction::Bind(b) => initializer(&b.init),
-        Instruction::Block(body)
+        Instruction::Fork(body)
+        | Instruction::Block(body)
         | Instruction::Conditional(body)
         | Instruction::OnEmpty(body)
         | Instruction::OnNonEmpty(body)

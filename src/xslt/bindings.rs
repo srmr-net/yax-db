@@ -209,7 +209,8 @@ impl Scope {
                     self.query(select);
                     self.body(body, exe)?;
                 }
-                Instruction::Block(body)
+                Instruction::Fork(body)
+                | Instruction::Block(body)
                 | Instruction::Conditional(body)
                 | Instruction::OnEmpty(body)
                 | Instruction::OnNonEmpty(body)

@@ -11,7 +11,10 @@ enum Input<R> {
 }
 
 enum Action<'s> {
+    Reduce(Vec<(crate::query::Reduction<'s>, bool)>),
     Merge(&'s Merge),
+    Copy(bool),
+    Value(&'s [Segment]),
     Body(&'s [Instruction]),
     Dispatch(Mode),
     Iterate(&'s Iteration),
@@ -27,6 +30,11 @@ struct Plan<'s> {
 }
 
 fn local(body: &[Instruction]) -> bool {
+    local_in(body, None)
+}
+
+fn local_in(body: &[Instruction], dispatch: Option<&Mode>) -> bool {
+    let local = |body: &[Instruction]| local_in(body, dispatch);
     let binding = |b: &Binding| match &b.init {
         Initializer::Select(q) => q.record_local(),
         Initializer::Body(body) => local(body),
@@ -39,6 +47,12 @@ fn local(body: &[Instruction]) -> bool {
         })
     };
     body.iter().all(|ins| match ins {
+        Instruction::Apply(select, target, args, sorts) => {
+            dispatch.is_some_and(|mode| target.as_ref().is_none_or(|m| m == mode))
+                && select.as_ref().is_none_or(Query::record_local)
+                && args.is_empty()
+                && sorts.is_empty()
+        }
         Instruction::Bind(b) => binding(b),
         Instruction::Break(b) => local(b),
         Instruction::NextIteration(args) => args.iter().all(binding),
@@ -56,7 +70,8 @@ fn local(body: &[Instruction]) -> bool {
         }
         Instruction::Text(v) => parts(v),
         Instruction::Value(q, v) => q.record_local() && parts(v),
-        Instruction::Block(b)
+        Instruction::Fork(b)
+        | Instruction::Block(b)
         | Instruction::Conditional(b)
         | Instruction::OnEmpty(b)
         | Instruction::OnNonEmpty(b)
@@ -80,7 +95,11 @@ impl Executable {
         if !self.program.sets.is_empty() || !self.program.keys.is_empty() {
             return None;
         }
-        if !self.program.globals.is_empty()
+        if !self
+            .program
+            .globals
+            .iter()
+            .all(|b| matches!(b.init, Initializer::Constant(_)))
             || self
                 .program
                 .outputs
@@ -200,7 +219,74 @@ impl Executable {
                 accumulators: names,
             });
         }
+        let prongs = match body {
+            [Instruction::Fork(prongs)]
+                if !matches!(prongs.as_slice(), [Instruction::Group(..)]) =>
+            {
+                prongs.as_slice()
+            }
+            [Instruction::Sequence(q) | Instruction::Value(q, _)] if !q.selects_records() => body,
+            [Instruction::Build(c)] if c.select.as_ref().is_some_and(|q| !q.selects_records()) => {
+                body
+            }
+            [Instruction::Fork(prongs)]
+                if matches!(prongs.as_slice(), [Instruction::Group(..)]) =>
+            {
+                &[]
+            }
+            _ => &[],
+        };
+        if !prongs.is_empty() && names.is_empty() {
+            let reductions = prongs
+                .iter()
+                .map(|prong| {
+                    let prong = match prong {
+                        Instruction::Block(body) if body.len() == 1 => &body[0],
+                        p => p,
+                    };
+                    match prong {
+                        Instruction::Sequence(q) => Some((q.reduction()?, false)),
+                        Instruction::Build(c) if matches!(c.kind, Constructor::CopyOf) => {
+                            Some((c.select.as_ref()?.reduction()?, false))
+                        }
+                        Instruction::Value(q, sep)
+                            if sep.iter().all(|s| matches!(s, Segment::Text(_))) =>
+                        {
+                            Some((q.reduction()?, true))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if !reductions.iter().all(|(r, _)| r.events())
+                && !reductions.iter().all(|(r, _)| r.select.selects_records())
+            {
+                return None;
+            }
+            return Some(Plan {
+                wrappers,
+                select: None,
+                mode,
+                action: Action::Reduce(reductions),
+                accumulators: names,
+            });
+        }
+        if let [Instruction::Fork(prongs)] = body {
+            body = prongs;
+        }
         let (select, action) = match body {
+            [Instruction::Build(c)]
+                if matches!(c.kind, Constructor::CopyOf)
+                    && matches!(
+                        c.options.validation,
+                        Validation::Strip | Validation::Preserve
+                    ) =>
+            {
+                (c.select.as_ref()?, Action::Copy(c.preserve))
+            }
+            [Instruction::Value(q, sep)] if sep.iter().all(|s| matches!(s, Segment::Text(_))) => {
+                (q, Action::Value(sep))
+            }
             [Instruction::ForEach(select, sorts, body)] if sorts.is_empty() && local(body) => {
                 (select, Action::Body(body))
             }
@@ -213,7 +299,7 @@ impl Executable {
                     .modes
                     .get(target)
                     .unwrap_or(&self.program.all_modes);
-                if !rules.record_rules(|i| local(&self.program.bodies[i])) {
+                if !rules.record_rules(|i| local_in(&self.program.bodies[i], Some(target))) {
                     return None;
                 }
                 (select, Action::Dispatch(target.clone()))
@@ -262,6 +348,54 @@ impl Executable {
     /// Whether transform_reader can process independent records or adjacent groups incrementally.
     pub fn streams_input(&self, options: &Options) -> bool {
         self.record_plan(options).is_some()
+    }
+
+    /// Literal host resource for an eligible named source-document entry.
+    pub fn stream_source_uri(&self, options: &Options) -> Option<&str> {
+        let id = self.program.named.get(options.initial_template.as_ref()?)?;
+        let mut body = self.program.bodies[*id].as_slice();
+        while let [Instruction::Literal(_, _, inner, _)] = body {
+            body = inner;
+        }
+        let [Instruction::SourceDocument(href, _, _, true, _)] = body else {
+            return None;
+        };
+        let [Segment::Text(uri)] = href.as_slice() else {
+            return None;
+        };
+        self.plan(options, Some(uri), false)?;
+        Some(uri)
+    }
+
+    /// Strict streaming entry. Unlike transform_reader, never materializes
+    /// the input as a fallback. The principal result tree is retained so
+    /// callers can evaluate assertions or apply stylesheet serialization.
+    pub fn transform_streaming<'a>(
+        &self,
+        input: impl BufRead,
+        uri: Option<&str>,
+        options: Options,
+        tree: Option<bool>,
+    ) -> Result<Transformation<'a>> {
+        let definition = self.program.outputs.principal.clone();
+        if !tree.unwrap_or_else(|| definition.build_tree()) {
+            return Err(unsupported("raw streaming result"));
+        }
+        let plan = self
+            .plan(&options, uri, false)
+            .ok_or_else(|| unsupported("no incremental input plan"))?;
+        let doc = self.read_plan(Input::Single(input), options, plan, None)?;
+        let types = doc.annotations.clone();
+        let mut root = Node::generated(doc, 0);
+        root.types = types;
+        Ok(Transformation {
+            principal: ResultDocument {
+                items: vec![Item::Node(root)],
+                definition,
+            },
+            messages: vec![],
+            secondary: Default::default(),
+        })
     }
 
     /// Merge presorted URI inputs using one reader per anchor. A named
@@ -400,6 +534,51 @@ impl Executable {
                     drain(&mut out)
                 })?;
             }
+            Input::Single(input) if matches!(plan.action, Action::Reduce(_)) => {
+                let Action::Reduce(mut reductions) = plan.action else {
+                    unreachable!()
+                };
+                if reductions.iter().all(|(r, _)| r.events()) {
+                    Document::walk_elements(input, |path| {
+                        for (fold, _) in &mut reductions {
+                            fold.start_element(path)
+                        }
+                    })
+                    .map_err(invalid)?;
+                } else {
+                    let split = reductions
+                        .iter()
+                        .map(|(r, _)| r.select.record_depth())
+                        .min()
+                        .unwrap();
+                    for doc in Document::records_from(input, split).map_err(invalid)? {
+                        let node = Node::generated(doc.map_err(invalid)?, 0);
+                        let root = initial.at(
+                            Item::Node(self.program.whitespace.prepare(&node)?.root),
+                            1,
+                            1,
+                        );
+                        for (fold, _) in &mut reductions {
+                            if !fold.satisfied() {
+                                fold.accept(root.evaluate(&fold.select, &globals)?)
+                                    .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
+                            }
+                        }
+                    }
+                }
+                for (fold, text) in reductions {
+                    if let Some(value) = fold
+                        .finish()
+                        .map_err(|e| error(e.to_string(), "streamed aggregate"))?
+                    {
+                        if text {
+                            out.text(&value.string_value())?;
+                        } else {
+                            out.sequence(vec![Item::Atomic(value)])?;
+                        }
+                    }
+                }
+            }
             Input::Single(input) => {
                 let mut state = initial.clone();
                 if let Action::Iterate(it) = &plan.action {
@@ -411,6 +590,8 @@ impl Executable {
                 let mut carry = accumulators::Carry::default();
                 let mut stopped = false;
                 let mut position = 0;
+                let mut previous_text = false;
+                let mut first = true;
                 let mut pending: Option<Group<'_>> = None;
                 let mut group_number = 0;
                 let mut emit_group = |group: Group<'static>, out: &mut Output<'static>| {
@@ -457,7 +638,28 @@ impl Executable {
                                     .push(row.item.unwrap());
                                 continue;
                             }
-                            Action::Merge(_) => unreachable!(),
+                            Action::Merge(_) | Action::Reduce(_) => unreachable!(),
+                            Action::Copy(preserve) => {
+                                out.append(vec![row.item.unwrap()], true, *preserve)?
+                            }
+                            Action::Value(sep) => {
+                                let item = row.item.unwrap();
+                                let text = matches!(&item,Item::Node(n) if matches!(n.kind(),NodeKind::Value(ValueKind::Text)));
+                                if text && item.string_value().is_empty() {
+                                    continue;
+                                }
+                                for v in item
+                                    .atomized_values()
+                                    .map_err(|c| error(c.to_string(), "stream atomization"))?
+                                {
+                                    if !first && !(text && previous_text) {
+                                        out.text(&expand(sep, &initial, &globals)?)?;
+                                    }
+                                    out.text(&v.string_value())?;
+                                    previous_text = text;
+                                    first = false;
+                                }
+                            }
                             Action::Body(body) => {
                                 self.render_into(Frame::Body(body, row), &globals, &mut out)?
                             }

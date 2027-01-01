@@ -602,7 +602,7 @@ impl<'a> Element<'a> {
         })
     }
 
-    // Without streaming, forks concatenate independent prong results in order.
+    // Preserve the fork boundary for single-pass execution.
     fn fork(self, depth: usize) -> Result<Instruction> {
         self.check(&[])?;
         let mut prongs = self.content().peekable();
@@ -615,7 +615,7 @@ impl<'a> Element<'a> {
             }
             first = false;
         }
-        Ok(Instruction::Block(self.body(depth + 1)?))
+        Ok(Instruction::Fork(self.body(depth + 1)?))
     }
 
     fn body(self, depth: usize) -> Result<Vec<Instruction>> {
@@ -1036,11 +1036,14 @@ impl Compiler {
                             "use-accumulators",
                             "visibility",
                         ])?;
-                        e.flag("streamable")?;
+                        let streamable = e.flag("streamable")?;
                         e.empty()?;
                         let mode =
                             e.package_mode(e.attr("name").map(|s| e.qname(s)).transpose()?)?;
                         let rules = exe.modes.entry(mode.clone()).or_default();
+                        if e.attr("streamable").is_some() {
+                            rules.streamable = streamable;
+                        }
                         // Each explicit mode property has independent precedence.
                         // Compare expanded sets, since aliases and order do not matter.
                         for property in [

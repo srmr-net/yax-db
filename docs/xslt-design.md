@@ -618,8 +618,22 @@ Global dependencies, sorting, positional record filters, `last()`, and
 cross-record navigation can require the complete tree. Both principal
 reader methods fall back for unproven plans. Check `streams_input` to
 reject such plans before reading. The explicit source and merge reader
-methods reject unsupported plans. The processor does not yet implement
-the W3C guaranteed-streamability analysis or advertise that capability.
+methods reject unsupported plans. Use `transform_streaming` for a principal
+result tree with no input fallback. Raw sequence delivery is unsupported.
+
+Eligible `count()`, `exists()` and `empty()` calls inspect element events
+directly, including nested descendant matches. Aggregate branches of
+`xsl:fork` share one traversal and emit results in branch order. Numeric
+reductions can retain one input record. Nested template dispatch stays
+within that record and mode. Use `snapshot()` to retain a detached copy
+with its ancestor path, excluding siblings.
+
+`Compiler::compile_streaming` checks declared streamable modes and
+streamed source documents. It reports `XTSE3430` for detected violations
+such as competing consuming operands and `UNSUPPORTED` for expressions
+it cannot classify. These partial posture and sweep checks do not
+guarantee an executable reader plan. Ordinary compilation continues to
+allow tree execution.
 
 ## Variables and parameters
 

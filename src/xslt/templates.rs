@@ -3,6 +3,7 @@ use patterns::Pattern;
 
 #[derive(Debug, Default)]
 pub(super) struct Rules {
+    pub streamable: bool,
     exact: HashMap<(bool, QName), Vec<Rule>>,
     general: Vec<Rule>,
     pub accumulators: AccumulatorNames,
@@ -75,6 +76,13 @@ impl Rules {
             priority,
             body,
         });
+    }
+    pub fn bodies(&self) -> impl Iterator<Item = usize> + '_ {
+        self.exact
+            .values()
+            .flatten()
+            .chain(&self.general)
+            .map(|r| r.body)
     }
     pub fn record_rules(&self, mut check: impl FnMut(usize) -> bool) -> bool {
         self.exact

@@ -289,6 +289,8 @@ fn xslt30_native_execution() {
         ("package-version/package-version-006", "assert"),
         ("declared-modes/declared-modes-001", "compile"),
         ("accumulator/accumulator-050", "assert"),
+        ("accumulator/accumulator-047", "assert"),
+        ("snapshot/snapshot-0105", "assert"),
         ("accumulator/accumulator-079", "assert"),
         ("accumulator/accumulator-080", "transform"),
         ("accumulator/accumulator-083", "assert"),

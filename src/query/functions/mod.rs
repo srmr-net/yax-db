@@ -124,6 +124,7 @@ fn call<'a>(
             name,
             "data"
                 | "copy-of"
+                | "snapshot"
                 | "string"
                 | "number"
                 | "normalize-space"
@@ -165,6 +166,13 @@ fn call<'a>(
         "error" => return Err((FOER0000, "explicit error")),
         "true" | "false" => Boolean(name == "true"),
         "default-collation" => String(default.uri().into()),
+        "snapshot" => return input.into_iter().map(|item| {
+            let copy = crate::xslt::snapshot(item.clone()).map_err(|_| TYPE)?;
+            if let (Item::Node(source), Item::Node(target), Some(sheet)) = (&item, &copy, &ctx.evaluation.stylesheet) {
+                sheet.register_copy(source, target);
+            }
+            Ok(copy)
+        }).collect(),
         "copy-of" => return input.into_iter().map(|item| match item {
             Item::Node(n) => {
                 let copy = n.copied(true).map_err(|code| (code, "cannot copy node"))?;

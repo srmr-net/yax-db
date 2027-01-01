@@ -130,7 +130,7 @@ impl<'a> Node<'a> {
         }
         self
     }
-    pub(super) fn base(&self) -> Option<&str> {
+    pub(crate) fn base(&self) -> Option<&str> {
         match &self.tree {
             Tree::Resolved(_, uri) => Some(uri),
             Tree::Generated(_, base) => base.as_deref(),
@@ -143,7 +143,7 @@ impl<'a> Node<'a> {
     pub(super) fn is_constructed(&self) -> bool {
         matches!(self.tree, Tree::Generated(..))
     }
-    pub(super) fn detached_root(&self) -> Self {
+    pub(crate) fn detached_root(&self) -> Self {
         Self {
             root: self.pre,
             ..self.clone()

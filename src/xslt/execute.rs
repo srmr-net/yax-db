@@ -7,6 +7,7 @@ mod evaluate;
 mod iteration;
 mod keys;
 mod merge;
+pub(crate) use merge::snapshot;
 mod number;
 mod population;
 mod reader;
@@ -989,7 +990,9 @@ impl Executable {
                         Instruction::Bind(_)
                         | Instruction::OnEmpty(_)
                         | Instruction::OnNonEmpty(_) => unreachable!(),
-                        Instruction::Block(body) => stack.push(Frame::Body(body, f)),
+                        Instruction::Fork(body) | Instruction::Block(body) => {
+                            stack.push(Frame::Body(body, f))
+                        }
                         Instruction::WherePopulated(body) => {
                             let mut values = self.content_sequence(body, f, globals, true)?;
                             values.retain(population::populated);

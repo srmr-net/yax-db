@@ -121,7 +121,7 @@ pub(in crate::query) fn invoke<'a>(
                     "current" | "current-output-uri" | "current-group" | "current-grouping-key" => ctx.xslt && matches(0),
                     "element-available" | "system-property" => matches(1),
                     "regex-group" | "unparsed-entity-uri" | "unparsed-entity-public-id" => ctx.xslt && matches(1),
-                    "copy-of" => ctx.xslt && (matches(0) || matches(1)),
+                    "copy-of" | "snapshot" => ctx.xslt && (matches(0) || matches(1)),
                     "key" => ctx.xslt && (matches(2) || matches(3)),
                     "function-available" => matches(1) || matches(2),
                     _ => false,
