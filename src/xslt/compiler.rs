@@ -169,8 +169,10 @@ impl<'a> Element<'a> {
                         | "exclude-result-prefixes"
                 )
             {
-                if matches!(self.name().local, "strip-space" | "preserve-space")
-                    || (self.name().local == "element" && n.local == "select")
+                if matches!(
+                    self.name().local,
+                    "strip-space" | "preserve-space" | "decimal-format"
+                ) || (self.name().local == "element" && n.local == "select")
                 {
                     return Err(error("XTSE0090", n.local));
                 }
@@ -705,6 +707,7 @@ impl<'a> Element<'a> {
                     "matching-substring" | "non-matching-substring" => {
                         return Err(error("XTSE0010", "misplaced substring branch"));
                     }
+                    "decimal-format" => return Err(error("XTSE0010", "xsl:decimal-format must be top-level")),
                     "merge" => e.merge(depth)?,
                     "merge-key" | "merge-action" | "merge-source" => {
                         return Err(error("XTSE0010", "misplaced merge child"));

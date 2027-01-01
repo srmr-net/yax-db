@@ -178,6 +178,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Implement [`xsl:key` and `key()`](docs/xslt-design.md#keys-and-document-lookup), including composite keys, subtree selection and pattern matching.
 - [ ] Support `document()` and stylesheet data elements for cross-document key lookups.
 - [x] Implement [source whitespace rules](docs/xslt-design.md#source-whitespace) with `xsl:strip-space`, `xsl:preserve-space`, `xml:space` and schema-aware stripping.
+- [x] Support [`xsl:decimal-format`](docs/xslt-design.md#decimal-formats) with named and default formats, import precedence and symbol validation.
 - [x] Implement [`xsl:number`](docs/xslt-design.md#numbering) with all three levels, explicit values, patterns and formatting.
 - [x] Collect [secondary result documents](docs/xslt-design.md#secondary-results) with per-output serialization, URI resolution and duplicate destination checks.
 - [x] Implement [`xsl:message` and `xsl:assert`](docs/xslt-design.md#messages-and-assertions), per-run diagnostics and native catalog assertions.

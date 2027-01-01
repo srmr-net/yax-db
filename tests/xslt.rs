@@ -3059,3 +3059,66 @@ fn merge_checks_input_order_and_source_names() {
         assert_eq!(serialized(&body).unwrap_err().code, code, "{expr}");
     }
 }
+
+#[test]
+fn decimal_formats_apply_to_avts_and_xpath_with_expanded_names() {
+    check(
+        r#"<x:decimal-format decimal-separator="," grouping-separator="." NaN="unknown"
+        xpath-default-namespace="urn:unrelated" expand-text="no"/>
+      <x:decimal-format name="p:arabic" zero-digit="٠" decimal-separator="٫" minus-sign="−"/>
+      <x:template match="/">
+        <out amount="{format-number(1234.5, '#.##0,00')}" missing="{format-number((), '0')}">
+          <x:value-of select="format-number(-12.5, '٠٫٠', 'Q{urn:input}arabic')"/>
+        </out>
+      </x:template>"#,
+        "<r/>",
+        r#"<out amount="1.234,50" missing="unknown">−١٢٫٥</out>"#,
+    );
+}
+
+#[test]
+fn decimal_formats_resolve_precedence_per_property() {
+    let exe = linked(r#"<x:import href="base.xsl"/>
+        <x:decimal-format name="p:f" decimal-separator=","/>
+        <x:template match="/"><out><x:value-of select="format-number(1234.5, '#.##0,0', 'p:f')"/></out></x:template>"#,
+        &[("base.xsl",r#"<x:decimal-format name="p:f" decimal-separator="!" grouping-separator="."/>
+        <x:decimal-format name="Q{urn:input}f" decimal-separator="?"/>"#)]).unwrap();
+    assert_eq!(
+        run(
+            &exe,
+            &Document::from_xml("<r/>").unwrap(),
+            Options::default()
+        ),
+        "<out>1.234,5</out>"
+    );
+}
+
+#[test]
+fn decimal_format_declarations_report_static_errors() {
+    for (body, code) in [
+        (
+            r#"<x:decimal-format><x:text>bad</x:text></x:decimal-format>"#,
+            "XTSE0010",
+        ),
+        (
+            r#"<x:template match="/"><x:decimal-format/></x:template>"#,
+            "XTSE0010",
+        ),
+        (r#"<x:decimal-format name="p:bad:name"/>"#, "XTSE0020"),
+        (r#"<x:decimal-format name="unknown:f"/>"#, "XTSE0280"),
+        (r#"<x:decimal-format typo="!"/>"#, "XTSE0090"),
+        (r#"<x:decimal-format digit="xx"/>"#, "XTSE0020"),
+        (r#"<x:decimal-format zero-digit="١"/>"#, "XTSE1295"),
+        (r#"<x:decimal-format digit="2"/>"#, "XTSE1300"),
+        (
+            r#"<x:decimal-format infinity="inf"/><x:decimal-format infinity="INF"/>"#,
+            "XTSE1290",
+        ),
+    ] {
+        assert_eq!(
+            Compiler::compile(&sheet(body)).err().unwrap().code,
+            code,
+            "{body}"
+        );
+    }
+}

@@ -63,13 +63,32 @@ impl<'a> Element<'a> {
                 let e = graph.files[file].element(pre, empty);
                 match e.name().local {
                     "decimal-format" => {
-                        e.empty()?;
+                        const ATTRIBUTES: &[&str] = &[
+                            "name",
+                            "use-when",
+                            "extension-element-prefixes",
+                            "decimal-separator",
+                            "grouping-separator",
+                            "exponent-separator",
+                            "minus-sign",
+                            "percent",
+                            "per-mille",
+                            "zero-digit",
+                            "digit",
+                            "pattern-separator",
+                            "infinity",
+                            "NaN",
+                        ];
+                        e.check(ATTRIBUTES)?;
+                        if e.content().next().is_some() {
+                            return Err(error("XTSE0010", "xsl:decimal-format must be empty"));
+                        }
                         let name = e
                             .attr("name")
                             .map(|s| {
-                                e.qname(s).map_err(|err| {
-                                    if s.contains(':') {
-                                        err
+                                e.context()?.variable_name(s).map_err(|code| {
+                                    if code == crate::query::ErrorCode::XPST0081 {
+                                        error("XTSE0280", s)
                                     } else {
                                         error("XTSE0020", s)
                                     }
@@ -79,12 +98,26 @@ impl<'a> Element<'a> {
                         let symbols = decimals.entry(name).or_default();
                         for (n, v) in e.attrs() {
                             if !n.uri.is_empty()
-                                || matches!(n.local, "name" | "version" | "use-when")
+                                || !ATTRIBUTES.contains(&n.local)
+                                || matches!(
+                                    n.local,
+                                    "name" | "use-when" | "extension-element-prefixes"
+                                )
                             {
                                 continue;
                             }
-                            if !matches!(n.local, "infinity" | "NaN") && v.chars().count() != 1 {
-                                return Err(error("XTSE0020", n.local));
+                            // Lexical constraints apply even to overridden declarations.
+                            if !matches!(n.local, "infinity" | "NaN") {
+                                let mut chars = v.chars();
+                                let Some(c) = chars.next().filter(|_| chars.next().is_none())
+                                else {
+                                    return Err(error("XTSE0020", n.local));
+                                };
+                                if n.local == "zero-digit"
+                                    && crate::query::decimal_zero(c) != Some(c as u32)
+                                {
+                                    return Err(error("XTSE1295", v));
+                                }
                             }
                             let entry = symbols.entry(n.local).or_insert((rank, v, false));
                             if entry.0 == rank {

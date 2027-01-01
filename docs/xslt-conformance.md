@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,706 passed (49.74%)**. Indexed and scan-only runs produced identical
+in scope, **6,707 passed (49.75%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,706 | 5,431 result assertions and expected errors during compilation (437), transformation (817) and serialization (21) |
+| PASS | 6,707 | 5,431 result assertions and expected errors during compilation (438), transformation (817) and serialization (21) |
 | FAIL | 354 | 226 unexpected compiler errors, 24 unexpected dynamic errors and 104 result mismatches |
-| UNSUPPORTED | 1,117 | Missing language features or unsupported catalog setup |
+| UNSUPPORTED | 1,116 | Missing language features or unsupported catalog setup |
 | SKIP | 5,304 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -35,6 +35,11 @@ It supplies atomic static values before compilation, then binds stylesheet,
 initial template and tunnel parameters separately. The XSLT catalog defaults
 `assert-string-value` to whitespace normalization. Explicit
 `normalize-space="false"` preserves whitespace.
+
+The `format-number` set has 59 passes and no failures. Nine cases are
+feature-gated, four target XSLT 2.0 only and two use unsupported stylesheet
+versions. The error set also checks [decimal format](xslt-design.md#decimal-formats)
+placement, conflicting declarations, zero digits and symbol collisions.
 
 All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 `enable_assertions` setting, including case-level overrides. It evaluates

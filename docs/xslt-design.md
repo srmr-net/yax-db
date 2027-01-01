@@ -130,6 +130,30 @@ and starting value repeat as needed. Unicode symbol series fall back to
 decimal outside their range. Repeated sibling and document scans can be
 quadratic when numbering every node in a large tree.
 
+## Decimal formats
+
+Declare [`xsl:decimal-format`](https://www.w3.org/TR/xslt-30/#element-decimal-format)
+at the top level. Omit `name` to configure two-argument `format-number()`.
+For a named format, pass its name as the third argument. The picture uses
+the chosen format’s symbols.
+
+```xml
+<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:decimal-format name="price" decimal-separator="," grouping-separator="."/>
+  <xsl:template match="/">
+    <total amount="{format-number(1234.5, '#.##0,00', 'price')}"/>
+  </xsl:template>
+</xsl:stylesheet>
+```
+
+This produces `<total amount="1.234,50"/>`. The compiler groups declarations
+by expanded name and resolves each property independently across imports.
+Conflicting values at the highest applicable precedence raise `XTSE1290`.
+The zero digit must start a Unicode decimal digit family (`XTSE1295`).
+Active picture symbols must be distinct from one another and from the
+digits in that family (`XTSE1300`). The resulting formats are shared with
+XPath expressions, attribute value templates and `xsl:evaluate`.
+
 ## Source whitespace
 
 Use `xsl:strip-space` to remove whitespace-only text children and
