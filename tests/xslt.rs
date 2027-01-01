@@ -2579,3 +2579,95 @@ fn analyze_string_dynamic_calls_have_no_current_captures() {
         r#"<out><g direct="abc" ref="" lookup="" negative=""/></out>"#,
     );
 }
+
+#[test]
+fn try_catch_preserves_error_values_and_nested_rethrows() {
+    check(
+        r#"
+      <x:function name="p:fail">
+        <x:param name="node"/>
+        <x:sequence select="error(QName('urn:input','p:stop'), 'original', ($node, 42))"/>
+      </x:function>
+      <x:template match="/" xmlns:err="http://www.w3.org/2005/xqt-errors" exclude-result-prefixes="err">
+        <out>
+          <x:try>
+            <x:try select="p:fail(r)">
+              <x:catch errors="err:*"><wrong/></x:catch>
+              <x:catch errors="*:stop" select="error($err:code, $err:description, $err:value)"/>
+            </x:try>
+            <x:catch errors="p:other p:stop">
+              <caught same="{$err:value[1] is r}" n="{$err:value[2]}" message="{$err:description}" code="{local-name-from-QName($err:code)}"/>
+            </x:catch>
+            <x:catch><wrong/></x:catch>
+          </x:try>
+        </out>
+      </x:template>"#,
+        "<r/>",
+        r#"<out><caught same="true" n="42" message="original" code="stop"/></out>"#,
+    );
+}
+
+#[test]
+fn try_catch_distinguishes_partial_output_and_global_failures() {
+    check(
+        r#"<x:template match="/"><out>
+        <x:try><partial/><x:sequence select="1 idiv 0"/><x:catch><caught/></x:catch></x:try>
+        <x:try rollback-output="no" select="error()"><x:catch><early/></x:catch></x:try>
+        <x:try><x:try rollback-output="no"><partial/><x:sequence select="error()"/><x:catch><wrong/></x:catch></x:try>
+          <x:catch errors="*:XTDE3530"><late/></x:catch>
+        </x:try>
+      </out></x:template>"#,
+        "<r/>",
+        "<out><caught/><early/><late/></out>",
+    );
+    let err = serialized(
+        r#"<x:variable name="bad" select="1 idiv 0"/><x:template match="/">
+      <x:try select="$bad"><x:catch><wrong/></x:catch></x:try>
+    </x:template>"#,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "FOAR0001");
+}
+
+#[test]
+fn try_catch_reports_module_and_instruction_coordinates() {
+    let exe=Compiler::compile_named(&sheet(r#"<x:template match="/" xmlns:err="http://www.w3.org/2005/xqt-errors" exclude-result-prefixes="err">
+<x:try>
+  <x:sequence select="doc('missing.xml')"/>
+  <x:catch><error file="{$err:module}" line="{$err:line-number}" col="{$err:column-number}" resource="{contains($err:description,'missing.xml')}"/></x:catch>
+</x:try></x:template>"#),"main.xsl",Default::default(), |_|None).unwrap();
+    let doc = Document::from_xml("<r/>").unwrap();
+    assert_eq!(
+        run(&exe, &doc, Options::default()),
+        r#"<error file="main.xsl" line="3" col="3" resource="true"/>"#
+    );
+}
+
+#[test]
+fn try_catch_validates_syntax_even_in_unselected_handlers() {
+    for (body, code) in [
+        (r#"<x:try/>"#, "XTSE0010"),
+        (r#"<x:try select="1"><bad/><x:catch/></x:try>"#, "XTSE3140"),
+        (
+            r#"<x:try select="1"><x:catch select="2"><bad/></x:catch></x:try>"#,
+            "XTSE3150",
+        ),
+        (
+            r#"<x:try select="1"><x:catch errors="bad*"/></x:try>"#,
+            "XTSE0020",
+        ),
+        (
+            r#"<x:try select="1"><x:catch select="$missing"/></x:try>"#,
+            "XPST0008",
+        ),
+    ] {
+        assert_eq!(
+            Compiler::compile(&sheet(&format!(
+                r#"<x:template match="/">{body}</x:template>"#
+            )))
+            .unwrap_err()
+            .code,
+            code
+        );
+    }
+}

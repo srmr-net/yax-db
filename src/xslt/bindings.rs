@@ -207,8 +207,12 @@ impl Scope {
                     }
                     self.body(&d.body, exe)?;
                 }
-                Instruction::Try(body, handlers) => {
+                Instruction::SourceDocument(href, _, body) => {
+                    self.segments(href);
                     self.body(body, exe)?;
+                }
+                Instruction::Try(attempt) => {
+                    self.body(&attempt.body, exe)?;
                     let outer = self.locals.clone();
                     for name in ["code", "description", "value"]
                         .into_iter()
@@ -216,7 +220,7 @@ impl Scope {
                     {
                         self.locals.insert(error_variable(name));
                     }
-                    for h in handlers {
+                    for h in &attempt.handlers {
                         self.body(&h.body, exe)?;
                     }
                     self.locals = outer;

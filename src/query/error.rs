@@ -7,6 +7,7 @@ pub enum ErrorCode {
     XTDE1260,
     XTDE1270,
     XTDE1400,
+    XTDE1440,
     XTTE1555,
     XTDE1360,
     XTDE1061,
@@ -321,7 +322,8 @@ impl From<CastError> for ErrorCode {
 #[error("{} at {line}:{column}: {message}", self.code_name())]
 pub struct Error {
     pub error_name: Option<QName>,
-    pub(super) payload: Option<Arc<()>>,
+    pub(crate) payload: Option<Arc<()>>,
+    pub(crate) stylesheet_failure: Option<Box<crate::xslt::Failure>>,
     pub(super) binding_epoch: u64,
     pub code: ErrorCode,
     pub phase: ErrorPhase,
@@ -346,6 +348,8 @@ impl Error {
         }
         let mut err = Self::new(source, offset, ErrorCode::FOER0000, &e.message);
         err.error_name = Some(crate::xslt::expanded_error(&e.code));
+        err.payload = e.failure.payload.clone();
+        err.stylesheet_failure = Some(Box::new(e.failure));
         err
     }
 
@@ -361,6 +365,7 @@ impl Error {
             code,
             error_name: None,
             payload: None,
+            stylesheet_failure: None,
             binding_epoch: u64::MAX,
             phase: code.phase(),
             offset,

@@ -200,7 +200,7 @@ pub(super) fn run(
         let path = fixture(set.root, base_dir, uri).ok()?;
         yax_db::decode_xml(&fs::read(path).ok()?).ok()
     };
-    let executable = match Compiler::compile_with_resolver(&code, statics, resolve) {
+    let executable = match Compiler::compile_named(&code, sheet.get("file"), statics, resolve) {
         Ok(exe) => exe,
         Err(e) => return check_error(e, detail, "compile"),
     };

@@ -65,15 +65,19 @@ impl Executable {
             }
         };
         let content = Node::generated(doc, 0);
+        let mut messages = g.entries.messages.lock().unwrap();
         let failure = terminate.then(|| {
             let name = if code.uri == ERR {
                 code.local.clone()
             } else {
                 format!("Q{{{}}}{}", code.uri, code.local)
             };
-            error(name, content.string_value())
+            let mut e = error(name, content.string_value());
+            e.failure.diagnostic = Some(messages.len());
+            e.failure.location = d.location.clone();
+            e
         });
-        g.entries.messages.lock().unwrap().push(Message {
+        messages.push(Message {
             code,
             terminate,
             assertion,
@@ -87,36 +91,37 @@ impl Executable {
 
     pub(super) fn attempt<'a>(
         &self,
-        body: &[Instruction],
-        handlers: &[Handler],
+        attempt: &Attempt,
         mut f: Focus<'a>,
         g: &Globals<'_, 'a>,
         output: &mut Output<'a>,
         params: &[Binding],
     ) -> Result<Transfer<'a>> {
-        let run = |body: &[Instruction], mut focus: Focus<'a>| {
+        let run = |body: &[Instruction], mut focus: Focus<'a>, written: &mut bool| {
             focus.depth += 1;
             if focus.depth > 4096 {
                 return Err(unsupported("template depth limit"));
             }
             stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
                 let mut temp = Output::new(true);
-                let signal = self.render_control(Frame::Body(body, focus), g, &mut temp, params)?;
+                let signal = self.render_control(Frame::Body(body, focus), g, &mut temp, params);
+                *written = temp.has_output();
+                let signal = signal?;
                 Ok((temp.value()?, signal))
             })
         };
         let checkpoint = g.destinations.as_ref().map(|d| d.checkpoint());
-        let first = g.entries.messages.lock().unwrap().len();
-        let e = match run(body, f.clone()) {
+        let mut written = false;
+        let e = match run(&attempt.body, f.clone(), &mut written) {
             Ok((items, signal)) => {
                 output.sequence(items)?;
                 return Ok(signal);
             }
-            Err(e) if e.code == "UNSUPPORTED" => return Err(e),
+            Err(e) if e.code == "UNSUPPORTED" || e.failure.global => return Err(e),
             Err(e) => e,
         };
         let code = expanded_error(&e.code);
-        let Some(handler) = handlers.iter().find(|h| {
+        let Some(handler) = attempt.handlers.iter().find(|h| {
             h.names.iter().any(|(uri, local)| {
                 uri.as_ref().is_none_or(|u| u == &code.uri)
                     && local.as_ref().is_none_or(|l| l == &code.local)
@@ -124,18 +129,48 @@ impl Executable {
         }) else {
             return Err(e);
         };
+        if !attempt.rollback && written {
+            return Err(error(
+                "XTDE3530",
+                format!("cannot catch {} after writing output", e.code),
+            ));
+        }
         if let (Some(dest), Some(before)) = (&g.destinations, checkpoint) {
             dest.rollback(before);
         }
-        let value = g.entries.messages.lock().unwrap()[first..]
-            .last()
-            .filter(|m| m.terminate && m.code == code)
-            .map(|m| vec![Item::Node(m.content.clone())])
-            .unwrap_or_default();
+        let (original_code, value) = if let Some(token) = &e.failure.payload {
+            let weak = Arc::downgrade(token);
+            g.entries
+                .errors
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|entry| entry.token.ptr_eq(&weak))
+                .map(|entry| (entry.code.clone(), entry.value.clone()))
+                .unwrap_or_default()
+        } else if let Some(index) = e.failure.diagnostic {
+            let content = g.entries.messages.lock().unwrap()[index].content.clone();
+            (None, vec![Item::Node(content)])
+        } else {
+            Default::default()
+        };
         let locals = Arc::make_mut(&mut f.locals);
-        // Source locations are optional until the compiler carries spans.
         for name in ERROR_LOCATION_VARS {
             locals.insert(error_variable(name), vec![]);
+        }
+        if let Some(loc) = e.failure.location.as_ref().or(attempt.location.as_ref()) {
+            if !loc.module.is_empty() {
+                locals.insert(
+                    error_variable("module"),
+                    vec![Item::Atomic(Atomic::String(loc.module.to_string()))],
+                );
+            }
+            for (key, n) in [("line-number", loc.line), ("column-number", loc.column)] {
+                locals.insert(
+                    error_variable(key),
+                    vec![Item::Atomic(Atomic::Integer(n as i64))],
+                );
+            }
         }
         let qname = if code.uri == ERR {
             crate::atomic::schema_value(
@@ -148,14 +183,20 @@ impl Executable {
         };
         locals.insert(
             error_variable("code"),
-            vec![Item::Atomic(qname.unwrap_or(Atomic::QName(code)))],
+            vec![
+                original_code.unwrap_or_else(|| Item::Atomic(qname.unwrap_or(Atomic::QName(code)))),
+            ],
         );
         locals.insert(
             error_variable("description"),
             vec![Item::Atomic(Atomic::String(e.message))],
         );
         locals.insert(error_variable("value"), value);
-        let (items, signal) = run(&handler.body, f)?;
+        let result = run(&handler.body, f, &mut written);
+        if let Some(dest) = &g.destinations {
+            dest.finish_handler();
+        }
+        let (items, signal) = result?;
         output.sequence(items)?;
         Ok(signal)
     }

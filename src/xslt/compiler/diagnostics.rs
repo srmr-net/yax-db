@@ -17,6 +17,7 @@ impl Element<'_> {
             None
         };
         Ok(Instruction::Diagnostic(Box::new(Diagnostic {
+            location: sc.xslt_location.clone(),
             test,
             terminate: avt(sc, self.attr("terminate").unwrap_or("no"))?,
             code: self.attr("error-code").map(|s| avt(sc, s)).transpose()?,
@@ -28,9 +29,7 @@ impl Element<'_> {
 
     pub(super) fn attempt(self, sc: &StaticContext, depth: usize) -> Result<Instruction> {
         self.check(&["select", "rollback-output"])?;
-        if self.attr("rollback-output").is_some() && !self.flag("rollback-output")? {
-            return Err(unsupported("xsl:try without output rollback"));
-        }
+        let rollback = self.attr("rollback-output").is_none() || self.flag("rollback-output")?;
         let start = self
             .content()
             .position(|pre| {
@@ -75,6 +74,11 @@ impl Element<'_> {
                     }
                     (None, Some(local.to_owned()))
                 } else if let Some(prefix) = token.strip_suffix('*') {
+                    if !(prefix.ends_with(':')
+                        || (prefix.starts_with("Q{") && prefix.ends_with('}')))
+                    {
+                        return Err(error("XTSE0020", token));
+                    }
                     (Some(e.qname(&format!("{prefix}x"))?.uri), None)
                 } else {
                     let q = e.qname(token)?;
@@ -94,6 +98,11 @@ impl Element<'_> {
             };
             handlers.push(Handler { names, body });
         }
-        Ok(Instruction::Try(body, handlers))
+        Ok(Instruction::Try(Box::new(Attempt {
+            body,
+            handlers,
+            rollback,
+            location: sc.xslt_location.clone(),
+        })))
     }
 }

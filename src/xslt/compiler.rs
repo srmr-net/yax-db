@@ -36,6 +36,7 @@ fn check_version(value: &str) -> Result<()> {
 
 #[derive(Clone, Copy)]
 struct Element<'a> {
+    locations: &'a HashMap<usize, std::sync::Arc<Location>>,
     doc: &'a Document,
     uri: &'a str,
     declarations: &'a Declarations,
@@ -88,6 +89,7 @@ impl<'a> Element<'a> {
     fn context(self) -> Result<StaticContext> {
         let mut sc = StaticContext::default();
         sc.xslt = true;
+        sc.xslt_location = self.locations.get(&self.pre).cloned();
         sc.stylesheet_functions = self.declarations.functions.clone();
         if let Some(base) = self.option("base") {
             // Relative references require an absolute ancestor or module URI.
@@ -661,6 +663,19 @@ impl<'a> Element<'a> {
                         };
                         Instruction::MapEntry(Box::new(MapEntry { key, value }))
                     }
+                    "source-document" => {
+                        e.check(&["href", "streamable", "validation"])?;
+                        if e.flag("streamable")?
+                            || !matches!(e.attr("validation"), None | Some("strip" | "preserve"))
+                        {
+                            return Err(unsupported("streamed or validated source-document"));
+                        }
+                        Instruction::SourceDocument(
+                            avt(&sc, e.require("href")?)?,
+                            xpath(&sc, "if (contains(., '#')) then id(substring-after(., '#'), doc(substring-before(., '#'))) else doc(.)")?,
+                            e.body(depth + 1)?,
+                        )
+                    }
                     "try" => e.attempt(&sc, depth)?,
                     "catch" => return Err(error("XTSE0010", "misplaced xsl:catch")),
                     "result-document" => e.redirect(&sc, depth)?,
@@ -740,11 +755,21 @@ impl Compiler {
     /// XML for the declared URI, or None for an unavailable resource.
     pub fn compile_with_resolver(
         xml: &str,
+        parameters: HashMap<QName, Vec<Atomic>>,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Result<Executable> {
+        Self::compile_named(xml, "", parameters, resolve)
+    }
+    /// Supply the principal module name for error reporting. Module resolution
+    /// still uses the host's relative URI resolver.
+    pub fn compile_named(
+        xml: &str,
+        name: &str,
         mut parameters: HashMap<QName, Vec<Atomic>>,
         resolve: impl Fn(&str) -> Option<String>,
     ) -> Result<Executable> {
         let empty = Declarations::default();
-        let graph = modules::Modules::load(xml, &resolve, &empty)?;
+        let graph = modules::Modules::load(xml, name, &resolve, &empty)?;
         let env = Element::declarations(&graph, &empty, &resolve)?;
         let root = graph.files[0].root(&env);
         let mut exe = Program {

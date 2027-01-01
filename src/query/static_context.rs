@@ -45,6 +45,7 @@ impl std::ops::Deref for Bindings {
 }
 #[derive(Clone)]
 pub struct StaticContext {
+    pub(crate) xslt_location: Option<Arc<crate::xslt::Location>>,
     pub(crate) stylesheet_functions: Arc<std::collections::HashSet<(QName, usize)>>,
     pub(crate) xslt: bool,
     pub(crate) xslt_pattern: bool,
@@ -65,6 +66,7 @@ impl Default for StaticContext {
     fn default() -> Self {
         Self {
             stylesheet_functions: Default::default(),
+            xslt_location: None,
             xslt: false,
             xslt_pattern: false,
             schemas: default_schemas(),
@@ -201,6 +203,7 @@ impl StaticContext {
         let (expr, compiled, externals, declarations) =
             parser::parse(source, self, language, target)?;
         Ok(Query {
+            xslt_location: self.xslt_location.clone(),
             schemas: compiled.schemas.clone(),
             language,
             libraries: Arc::default(),

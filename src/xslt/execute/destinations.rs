@@ -35,13 +35,17 @@ impl<'a> Destinations<'a> {
         self.reserved.borrow().clone()
     }
     pub(super) fn rollback(&self, before: HashSet<String>) {
-        self.secondary
-            .borrow_mut()
-            .retain(|k, _| before.contains(k));
+        // Completed secondary documents remain available. Release reservations
+        // made in the failed attempt so the handler can replace them.
         if !before.contains(&self.base) {
             self.principal.take();
         }
         self.reserved.replace(before);
+    }
+    pub(super) fn finish_handler(&self) {
+        self.reserved
+            .borrow_mut()
+            .extend(self.secondary.borrow().keys().cloned());
     }
     fn reserve(&self, href: &str) -> Result<String> {
         let absolute = crate::query::resolve_uri(href, Some(&self.base))

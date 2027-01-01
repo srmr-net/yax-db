@@ -46,9 +46,23 @@ use crate::{Document, DocumentBuilder, Name, NodeKind, ValueKind};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
+#[derive(Clone, Debug)]
+pub(crate) struct Location {
+    module: std::sync::Arc<str>,
+    line: usize,
+    column: usize,
+}
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Failure {
+    pub(crate) location: Option<std::sync::Arc<Location>>,
+    pub(crate) global: bool,
+    pub(crate) payload: Option<std::sync::Arc<()>>,
+    diagnostic: Option<usize>,
+}
 #[derive(Debug, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct Error {
+    pub(crate) failure: Failure,
     pub code: String,
     pub message: String,
     /// Diagnostics emitted before the transformation failed, including the terminating one.
@@ -57,6 +71,7 @@ pub struct Error {
 type Result<T> = std::result::Result<T, Error>;
 fn error(code: impl Into<String>, message: impl Into<String>) -> Error {
     Error {
+        failure: Default::default(),
         code: code.into(),
         message: message.into(),
         messages: vec![],
@@ -175,7 +190,8 @@ enum Instruction {
     MapEntry(Box<MapEntry>),
     ResultDocument(Box<Redirect>),
     Diagnostic(Box<Diagnostic>),
-    Try(Vec<Instruction>, Vec<Handler>),
+    Try(Box<Attempt>),
+    SourceDocument(Vec<Segment>, Query, Vec<Instruction>),
     Bind(Box<Binding>),
     Sequence(Query),
     Choose(Vec<(Query, Vec<Instruction>)>, Vec<Instruction>),
@@ -217,12 +233,20 @@ pub struct Message {
 }
 #[derive(Debug)]
 struct Diagnostic {
+    location: Option<std::sync::Arc<Location>>,
     test: Option<Query>,
     terminate: Vec<Segment>,
     code: Option<Vec<Segment>>,
     namespaces: Vec<(String, String)>,
     select: Option<Query>,
     body: Vec<Instruction>,
+}
+#[derive(Debug)]
+struct Attempt {
+    body: Vec<Instruction>,
+    handlers: Vec<Handler>,
+    rollback: bool,
+    location: Option<std::sync::Arc<Location>>,
 }
 #[derive(Debug)]
 struct Handler {
@@ -237,6 +261,7 @@ fn error_variable(local: &str) -> QName {
 }
 #[derive(Debug)]
 struct Redirect {
+    location: Option<std::sync::Arc<Location>>,
     parameter_document: Option<(String, Vec<Segment>)>,
     href: Option<Vec<Segment>>,
     format: Option<Vec<Segment>>,
@@ -353,16 +378,26 @@ fn query_error(e: crate::query::Error, expression: Option<&str>) -> Error {
     }
     let message = match expression {
         Some(expr) => format!("{expr}: {e}"),
+        None if e.payload.is_some() => e.message.clone(),
         None => e.to_string(),
     };
-    error(e.code_name(), message)
+    let mut result = error(e.code_name(), message);
+    result.failure = e.stylesheet_failure.map(|f| *f).unwrap_or_default();
+    result.failure.payload = e.payload;
+    result
 }
 fn xpath(sc: &StaticContext, expr: &str) -> Result<Query> {
     sc.compile(Language::XPath, expr)
         .map_err(|e| query_error(e, Some(expr)))
 }
 fn evaluate<'a>(q: &Query, ctx: &DynamicContext<'a>) -> Result<Vec<Item<'a>>> {
-    q.evaluate(ctx).map_err(|e| query_error(e, None))
+    q.evaluate(ctx).map_err(|e| {
+        let mut err = query_error(e, None);
+        if err.failure.location.is_none() {
+            err.failure.location = q.xslt_location.clone();
+        }
+        err
+    })
 }
 
 pub(crate) fn expanded_error(code: &str) -> QName {
@@ -374,4 +409,71 @@ pub(crate) fn expanded_error(code: &str) -> QName {
     } else {
         error_variable(code)
     }
+}
+
+pub(crate) fn element_available(name: &QName) -> bool {
+    name.uri == "http://www.w3.org/1999/XSL/Transform"
+        && matches!(
+            name.local.as_str(),
+            "analyze-string"
+                | "attribute-set"
+                | "character-map"
+                | "decimal-format"
+                | "function"
+                | "import"
+                | "import-schema"
+                | "include"
+                | "key"
+                | "matching-substring"
+                | "mode"
+                | "namespace-alias"
+                | "non-matching-substring"
+                | "on-completion"
+                | "otherwise"
+                | "output"
+                | "output-character"
+                | "param"
+                | "preserve-space"
+                | "sort"
+                | "strip-space"
+                | "stylesheet"
+                | "template"
+                | "transform"
+                | "when"
+                | "with-param"
+                | "apply-imports"
+                | "apply-templates"
+                | "assert"
+                | "attribute"
+                | "break"
+                | "call-template"
+                | "catch"
+                | "choose"
+                | "comment"
+                | "copy"
+                | "copy-of"
+                | "document"
+                | "element"
+                | "fallback"
+                | "for-each"
+                | "for-each-group"
+                | "if"
+                | "iterate"
+                | "map"
+                | "map-entry"
+                | "message"
+                | "namespace"
+                | "next-iteration"
+                | "next-match"
+                | "number"
+                | "perform-sort"
+                | "processing-instruction"
+                | "result-document"
+                | "sequence"
+                | "source-document"
+                | "text"
+                | "try"
+                | "value-of"
+                | "variable"
+        )
 }

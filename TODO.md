@@ -171,7 +171,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Implement [control flow and iteration](docs/xslt-design.md#control-flow-and-iteration) with `xsl:if`, `xsl:choose` and `xsl:for-each`.
 - [x] Add [sorting and grouping](docs/xslt-design.md#sorting-and-grouping) with group-aware XPath expressions.
 - [x] Stream eligible XPath loops and [XML child records](docs/xslt-design.md#streaming-xml-input), including adjacent groups. Compare peak input memory.
-- [ ] Extend streamability analysis, add `xsl:source-document` and incremental result delivery, and enable the W3C streaming profile when supported.
+- [ ] Extend streamability analysis, add streaming for `xsl:source-document` and incremental result delivery, and enable the W3C streaming profile when supported.
 - [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
 - [ ] Optimize tail calls and extend streamability checks for stylesheet functions.
 - [x] Implement [`xsl:key` and `key()`](docs/xslt-design.md#keys-and-document-lookup), including composite keys, subtree selection and pattern matching.
@@ -181,7 +181,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Collect [secondary result documents](docs/xslt-design.md#secondary-results) with per-output serialization, URI resolution and duplicate destination checks.
 - [x] Implement [`xsl:message` and `xsl:assert`](docs/xslt-design.md#messages-and-assertions), per-run diagnostics and native catalog assertions.
 - [x] Implement [map constructors](docs/xslt-design.md#map-constructors) with `xsl:map` and `xsl:map-entry`.
-- [ ] Complete `xsl:try` and `xsl:catch` with source locations, error values, global error propagation and `rollback-output="no"`.
+- [x] Implement [`xsl:try` and `xsl:catch`](docs/xslt-design.md#error-handling) with source locations, error values, global error propagation and both rollback settings.
 - [ ] Track external document reads and reject conflicting result destinations with `XTDE1500`.
 - [x] Implement [stateful iteration](docs/xslt-design.md#stateful-iteration) with `xsl:iterate`, `xsl:next-iteration`, `xsl:break` and `xsl:on-completion`.
 - [x] Implement [string analysis](docs/xslt-design.md#analyzing-strings) with `xsl:analyze-string`, both substring branches and `regex-group()`.

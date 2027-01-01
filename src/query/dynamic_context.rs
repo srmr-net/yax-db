@@ -21,6 +21,7 @@ pub struct DynamicContext<'a> {
     pub(crate) stylesheet: Option<Arc<crate::xslt::Functions<'a>>>,
     pub(crate) output_uri: Option<String>,
     pub(crate) current: Option<Item<'a>>,
+    pub(crate) xslt_errors: std::sync::Weak<ErrorValues<'a>>,
     pub(crate) xslt: bool,
     pub(crate) captures: Option<Arc<Vec<String>>>,
     pub(crate) group: Option<Arc<Group<'a>>>,
@@ -45,12 +46,12 @@ type DocumentResolver = dyn Fn(&str) -> Result<Document, ErrorCode> + Send + Syn
 pub(super) type TextResolver = dyn Fn(&str) -> Result<String, ErrorCode> + Send + Sync;
 // Error is lifetime independent, but fn:error can carry borrowed nodes.
 // Keep payloads in the evaluation and let replayed errors identify them.
-pub(super) struct ErrorValue<'a> {
-    pub(super) token: std::sync::Weak<()>,
-    pub(super) code: Option<Item<'a>>,
-    pub(super) value: Sequence<'a>,
+pub(crate) struct ErrorValue<'a> {
+    pub(crate) token: std::sync::Weak<()>,
+    pub(crate) code: Option<Item<'a>>,
+    pub(crate) value: Sequence<'a>,
 }
-pub(super) type ErrorValues<'a> = std::sync::Mutex<Vec<ErrorValue<'a>>>;
+pub(crate) type ErrorValues<'a> = std::sync::Mutex<Vec<ErrorValue<'a>>>;
 #[derive(Default)]
 pub(super) struct Evaluation<'a> {
     pub(super) stylesheet: Option<Arc<crate::xslt::Functions<'a>>>,

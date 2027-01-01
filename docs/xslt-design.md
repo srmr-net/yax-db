@@ -594,10 +594,41 @@ Disabled assertions skip the test and content. Successful assertions skip
 the content. A dynamic error constructing diagnostic content is reported as
 text. Unsupported instructions still fail the transformation.
 
-Basic `xsl:try` handlers match error names and wildcards. Caught diagnostics
-remain in the log. The handler sees `$err:code`, `$err:description` and the
-diagnostic document in `$err:value`. Partial results from the failed body
-are discarded. Source locations and `rollback-output="no"` remain pending.
+### Error handling
+
+Use `xsl:try` around the operation that can fail. Each `xsl:catch` may
+return a sequence with `select` or construct its result in the body.
+
+```xml
+<xsl:try xmlns:err="http://www.w3.org/2005/xqt-errors" select="doc('books.xml')">
+  <xsl:catch errors="err:FODC0002"><missing file="books.xml"/></xsl:catch>
+  <xsl:catch select="error($err:code, $err:description, $err:value)"/>
+</xsl:try>
+```
+
+The first matching handler runs with the original focus. Error names can
+be QNames, EQNames or wildcards such as `err:*`, `*:FODC0002` and `*`.
+Omitting `errors` catches any eligible dynamic error. Errors in a handler
+propagate to the enclosing try. Static errors, unsupported instructions
+and failures initializing global variables or parameters bypass local handlers.
+
+`$err:value` preserves the sequence passed to `fn:error()`, including node
+identity. Terminating messages and assertions supply the diagnostic document
+and remain in the message log. `$err:additional` is empty. Use
+`Compiler::compile_named` to identify the principal module in `$err:module`.
+Line and column numbers are one-based and refer to the instruction's opening
+tag. When a more precise location is unavailable, the handler reports the
+enclosing try location.
+
+The default rollback discards the failed body's partial sequence. With
+`rollback-output="no"`, a matching handler can recover before output starts.
+After output starts the attempt raises `XTDE3530`, which an outer try can
+catch. Completed secondary results remain available unless the handler
+replaces them. Incomplete destinations are released.
+
+Non-streaming `xsl:source-document` loads host-supplied XML and accepts
+an XML ID fragment. Streaming and schema validation on this instruction
+remain pending.
 
 Bind document nodes in `Parameters::documents` and bytes in
 `Parameters::text_resources` for XPath `doc()` and `unparsed-text()`.

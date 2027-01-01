@@ -359,6 +359,11 @@ impl<'a, 'c> Parser<'a, 'c> {
             {
                 return Ok(Kind::Call("xslt:key".into(), args.into_iter().flatten().collect()));
             }
+            if self.context.xslt && name.uri == FN && name.local == "element-available"
+                && args.len() == 1 && args[0].is_some()
+            {
+                return Ok(Kind::Call("xslt:element-available".into(), args.into_iter().flatten().collect()));
+            }
             if self.context.xslt && name.uri == FN && name.local == "function-available"
                 && matches!(args.len(), 1 | 2) && args.iter().all(Option::is_some)
             {

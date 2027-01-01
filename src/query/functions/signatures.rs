@@ -338,6 +338,7 @@ pub(super) fn extended(name: &str, n: usize) -> Option<(bool, Build)> {
         "xslt:key" => (matches!(n, 2 | 3), |_| {
             (vec![string(), atom(Many), node(One)], node(Many))
         }),
+        "xslt:element-available" => (n == 1, |_| (vec![string()], boolean())),
         "xslt:function-available" => (matches!(n, 1 | 2), |_| {
             (vec![string(), atomic("integer", One)], boolean())
         }),

@@ -331,6 +331,12 @@ impl<'a> Output<'a> {
         }
         Ok(())
     }
+    pub fn has_output(&self) -> bool {
+        self.items.as_ref().is_some_and(|items| !items.is_empty())
+            || !self.inherit.is_empty()
+            || !self.pending.is_empty()
+            || self.header.is_some()
+    }
     pub fn is_empty_result(self) -> Result<bool> {
         if let Some(items) = self.items {
             return Ok(items.is_empty());

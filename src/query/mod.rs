@@ -64,8 +64,9 @@ pub enum Language {
 /// Local names in <http://www.w3.org/2005/xqt-errors>. Unsupported is
 
 pub use dynamic_context::{DynamicContext, Stylesheet};
+pub(crate) use dynamic_context::ErrorValues;
 use dynamic_context::{
-    ErrorValue, ErrorValues, Evaluation, Module, Resources, TextResource, TextResolver,
+    ErrorValue, Evaluation, Module, Resources, TextResource, TextResolver,
 };
 pub use error::{Error, ErrorCode, ErrorPhase};
 pub use static_context::StaticContext;
@@ -74,6 +75,7 @@ use static_context::{Bindings, CopyNamespaces, default_schemas, resolve_eqname};
 /// A parsed expression with expanded names, reusable across snapshots.
 #[derive(Debug, Clone)]
 pub struct Query {
+    pub(crate) xslt_location: Option<Arc<crate::xslt::Location>>,
     schemas: Arc<crate::schema::SchemaRegistry>,
     language: Language,
     libraries: Arc<[Query]>,

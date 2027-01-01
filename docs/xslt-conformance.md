@@ -13,14 +13,14 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 ```
 
 The native baseline at `fddf1cf92008` covers all 14,601 cases. Of the 13,481
-in scope, **6,074 passed (45.06%)**. Indexed and scan-only runs produced identical
+in scope, **6,089 passed (45.17%)**. Indexed and scan-only runs produced identical
 case outcomes and diagnostics.
 
 | Status | Cases | Interpretation |
 | --- | ---: | --- |
-| PASS | 6,074 | 4,989 result assertions and expected errors during compilation (334), transformation (730) and serialization (21) |
-| FAIL | 406 | 270 unexpected compiler errors, 23 unexpected dynamic errors and 113 result mismatches |
-| UNSUPPORTED | 1,643 | Missing language features or unsupported catalog setup |
+| PASS | 6,089 | 4,998 result assertions and expected errors during compilation (334), transformation (736) and serialization (21) |
+| FAIL | 396 | 265 unexpected compiler errors, 23 unexpected dynamic errors and 108 result mismatches |
+| UNSUPPORTED | 1,638 | Missing language features or unsupported catalog setup |
 | SKIP | 5,358 | Dependency or resource gates |
 | NA | 1,120 | Outside the XSLT 3.0 profile |
 
@@ -42,7 +42,14 @@ All 45 `message` and 10 `assert` cases pass. The runner honors the catalog's
 before termination. The [diagnostics API](xslt-design.md#messages-and-assertions)
 also accepts explicit XML and text resources for diagnostic expressions.
 
-The latest run retained all 6,008 previous passes and added 66.
+The latest run retained all 6,074 previous passes and added 15.
+Ten prior failures and five unsupported cases now pass.
+
+All 36 runnable [error handling](xslt-design.md#error-handling) cases in
+`try` pass. Five cases target XSLT 2.0 only. Case `try-027` requires
+dynamic evaluation. The runner passes the principal stylesheet filename
+to the compiler for location assertions.
+
 All 53 applicable [string analysis](xslt-design.md#analyzing-strings) cases
 pass. Five cases target XSLT 2.0 only. The runner binds the initial source
 under its declared URI and resolves relative XML fixtures for `doc()`
@@ -58,9 +65,6 @@ The 35 `si-iterate` cases still require the streaming profile.
 static variable blocks one. Two cases require higher-order functions.
 `maps-017` requests JSON output but uses a document-rooted assertion against
 a parentless element, so the runner skips it.
-
-Basic catches pass 26 cases in `try`.
-Error locations, global errors and full rollback options remain incomplete.
 
 For [secondary results](xslt-design.md#secondary-results), the runner resolves
 `assert-result-document` against the base output URI and checks the captured
@@ -91,9 +95,9 @@ The `key` set has 87 passes, five failures, one unsupported case and six
 skips. Cases `key-021`, `key-044` and `key-045` require external documents. Cases
 `key-043` and `key-066` read foreign top-level data with `document('')`.
 
-The `function` set has 69 passes, six failures, seven unsupported cases,
-22 skips and six cases outside the profile. Two failures require
-`element-available()` and two use foreign top-level stylesheet elements.
+The `function` set has 70 passes, five failures, seven unsupported cases,
+22 skips and six cases outside the profile. Case `function-0302b` still fails its
+`element-available()` assertion. Two failures use foreign top-level stylesheet elements.
 The `next-match` set has 36 passes, four unsupported cases and no failures.
 The `import-schema` set has 174 passes and seven failures. The `validation`
 set has 36 passes and two failures. The runner skips `validation-0201`

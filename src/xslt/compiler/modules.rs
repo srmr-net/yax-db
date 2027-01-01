@@ -4,6 +4,7 @@ use super::*;
 use iri_string::types::{IriAbsoluteStr, IriReferenceStr};
 
 pub(super) struct Module {
+    locations: HashMap<usize, std::sync::Arc<Location>>,
     doc: Document,
     root: usize,
     uri: String,
@@ -11,6 +12,7 @@ pub(super) struct Module {
 impl Module {
     pub(super) fn element<'a>(&'a self, pre: usize, declarations: &'a Declarations) -> Element<'a> {
         Element {
+            locations: &self.locations,
             doc: &self.doc,
             pre,
             declarations,
@@ -68,12 +70,19 @@ impl Element<'_> {
 impl Modules {
     pub(super) fn load(
         xml: &str,
+        name: &str,
         resolve: &impl Fn(&str) -> Option<String>,
         env: &Declarations,
     ) -> Result<Self> {
         let mut graph = Self::default();
         let mut level = Level::default();
         graph.expand(xml, BASE.to_owned(), resolve, env, &mut vec![], &mut level)?;
+        if !name.is_empty() {
+            let module: std::sync::Arc<str> = name.into();
+            for loc in graph.files[0].locations.values_mut() {
+                std::sync::Arc::make_mut(loc).module = module.clone();
+            }
+        }
         graph.levels.push(level);
         Ok(graph)
     }
@@ -126,6 +135,7 @@ impl Modules {
                 .ok_or_else(|| error("XTSE0150", "missing stylesheet"))?
         };
         let module = Module {
+            locations: locations(xml, &doc, resource(document_uri))?,
             doc,
             uri: document_uri.into(),
             root: pre,
@@ -148,7 +158,13 @@ impl Modules {
             ));
         }
         root.require("version")?;
-        root.check(&["default-validation"])?;
+        root.check(&["default-validation", "extension-element-prefixes"])?;
+        if root
+            .attr("extension-element-prefixes")
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(unsupported("stylesheet @extension-element-prefixes"));
+        }
         if !matches!(
             root.attr("default-validation").unwrap_or("strip").trim(),
             "strip" | "preserve"
@@ -196,4 +212,57 @@ impl Modules {
         path.pop();
         Ok(())
     }
+}
+
+// Match XML start events to element records in document order. The source
+// cursor moves only forward, even for multi-line tags and multibyte text.
+fn locations(
+    xml: &str,
+    doc: &Document,
+    uri: &str,
+) -> Result<HashMap<usize, std::sync::Arc<Location>>> {
+    use quick_xml::{Reader, events::Event};
+    let module: std::sync::Arc<str> = uri.into();
+    let mut reader = Reader::from_str(xml);
+    let mut result = HashMap::new();
+    let mut elements = doc
+        .table()
+        .records()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.kind(), NodeKind::Element(_)));
+    let (mut offset, mut line, mut column) = (0, 1, 1);
+    loop {
+        let start = reader.buffer_position() as usize;
+        match reader
+            .read_event()
+            .map_err(|e| error("XTSE0010", e.to_string()))?
+        {
+            Event::Start(_) | Event::Empty(_) => {
+                for c in xml[offset..start].chars() {
+                    if c == '\n' {
+                        line += 1;
+                        column = 1;
+                    } else {
+                        column += 1;
+                    }
+                }
+                offset = start;
+                let (pre, _) = elements
+                    .next()
+                    .ok_or_else(|| error("XTSE0010", "invalid stylesheet element position"))?;
+                result.insert(
+                    pre,
+                    std::sync::Arc::new(Location {
+                        module: module.clone(),
+                        line,
+                        column,
+                    }),
+                );
+            }
+            Event::Eof => break,
+            _ => (),
+        }
+    }
+    Ok(result)
 }

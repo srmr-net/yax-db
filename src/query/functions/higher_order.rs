@@ -51,6 +51,20 @@ pub(in crate::query) fn invoke<'a>(
             return sheet.key(name, args.pop().unwrap(), &node, subtree)
                 .map_err(|e| Error::stylesheet(source, offset, e));
         }
+        "doc" if ctx.xslt => {
+            let uri = strings::string(&args[0]).map_err(error)?;
+            return call(name, args, ctx, collation).map_err(|fault| {
+                let mut e = error(fault);
+                e.message = format!("{}: {uri}", e.message);
+                e
+            });
+        }
+        "xslt:element-available" => {
+            let raw = strings::string(&args[0]).map_err(error)?;
+            let q = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
+                .map_err(|_| error((crate::query::ErrorCode::XTDE1440, "invalid element name")))?;
+            return Ok(vec![Item::Atomic(Atomic::Boolean(crate::xslt::element_available(&q)))]);
+        }
         "xslt:function-available" => {
             let raw = strings::string(&args[0]).map_err(error)?;
             let mut q = crate::query::static_context::resolve_eqname(&raw, &namespaces.prefixes)
@@ -64,7 +78,7 @@ pub(in crate::query) fn invoke<'a>(
                 || (matches(1) && namespaces.schemas.constructor(&q))
                 || (q.uri == FN && match q.local.as_str() {
                     "current" | "current-output-uri" | "current-group" | "current-grouping-key" => matches(0),
-                    "regex-group" => matches(1),
+                    "regex-group" | "element-available" => matches(1),
                     "copy-of" => matches(0) || matches(1),
                     "key" => matches(2) || matches(3),
                     "function-available" => matches(1) || matches(2),

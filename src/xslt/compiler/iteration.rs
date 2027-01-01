@@ -305,9 +305,9 @@ fn validate_transfers(
                 }
                 validate_transfers(fallback, last, names)?;
             }
-            Instruction::Try(body, handlers) => {
-                validate_transfers(body, last, names)?;
-                for h in handlers {
+            Instruction::Try(attempt) => {
+                validate_transfers(&attempt.body, last, names)?;
+                for h in &attempt.handlers {
                     validate_transfers(&h.body, last, names)?;
                 }
             }

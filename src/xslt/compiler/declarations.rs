@@ -147,6 +147,7 @@ impl Element<'_> {
         }
         let attr = |k| self.attr(k).map(|s| avt(sc, s)).transpose();
         Ok(Instruction::ResultDocument(Box::new(Redirect {
+            location: sc.xslt_location.clone(),
             parameter_document: match attr("parameter-document")? {
                 Some(parts) => Some((self.location("")?, parts)),
                 None => None,

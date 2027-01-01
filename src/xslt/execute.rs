@@ -33,6 +33,7 @@ pub(super) struct Globals<'s, 'a> {
     supplied: Arc<Values<'a>>,
 }
 struct Entries<'a> {
+    errors: Arc<crate::query::ErrorValues<'a>>,
     resources: DynamicContext<'a>,
     messages: std::sync::Mutex<Vec<Message>>,
     assertions: bool,
@@ -102,6 +103,7 @@ impl<'s, 'a> Globals<'s, 'a> {
             exe,
             initial,
             entries: Arc::new(Entries {
+                errors: Default::default(),
                 resources,
                 messages: Default::default(),
                 assertions,
@@ -138,7 +140,12 @@ impl<'s, 'a> Globals<'s, 'a> {
         });
         g.evaluating
             .store(false, std::sync::atomic::Ordering::Release);
-        g.value.set(result?).unwrap();
+        g.value
+            .set(result.map_err(|mut e| {
+                e.failure.global = true;
+                e
+            })?)
+            .unwrap();
         Ok(g.value.get().unwrap())
     }
     pub(super) fn evaluate(
@@ -157,6 +164,7 @@ impl<'s, 'a> Globals<'s, 'a> {
         locals: Option<&Values<'a>>,
     ) -> Result<()> {
         ctx.xslt = true;
+        ctx.xslt_errors = Arc::downgrade(&self.entries.errors);
         ctx.inherit_resources(&self.entries.resources);
         if !self.exe.program.functions.is_empty() || !self.exe.program.keys.is_empty() {
             ctx.stylesheet = Some(Arc::new(Functions {
@@ -991,13 +999,29 @@ impl Executable {
                             output.sequence(vec![Item::Function(map)])?;
                         }
                         Instruction::Diagnostic(d) => self.diagnostic(d, f, globals)?,
-                        Instruction::Try(body, handlers) => {
-                            match self.attempt(body, handlers, f, globals, output, params)? {
+                        Instruction::SourceDocument(href, load, body) => {
+                            let uri = expand(href, &f, globals)?;
+                            let focus = f.at(Item::Atomic(Atomic::String(uri)), 1, 1);
+                            let doc = focus
+                                .evaluate(load, globals)?
+                                .pop()
+                                .ok_or_else(|| error("FODC0002", "missing document"))?;
+                            stack.push(Frame::Body(body, f.at(doc, 1, 1)));
+                        }
+                        Instruction::Try(attempt) => {
+                            match self.attempt(attempt, f, globals, output, params)? {
                                 Transfer::Done => (),
                                 signal => return Ok(signal),
                             }
                         }
-                        Instruction::ResultDocument(r) => self.redirect(r, f, globals)?,
+                        Instruction::ResultDocument(r) => {
+                            self.redirect(r, f, globals).map_err(|mut e| {
+                                if e.failure.location.is_none() {
+                                    e.failure.location = r.location.clone();
+                                }
+                                e
+                            })?
+                        }
                         Instruction::Number(n) => output.text(&n.render(&f, globals)?)?,
                         Instruction::Value(q, sep) => output.text(&Self::simple_content(
                             f.evaluate(q, globals)?,

@@ -29,7 +29,11 @@ impl Query {
         base.evaluation = Arc::new(Evaluation {
             stylesheet: context.stylesheet.clone(),
             xquery: self.language == Language::XQuery,
-            error_values: Arc::downgrade(values),
+            error_values: if context.xslt {
+                context.xslt_errors.clone()
+            } else {
+                Arc::downgrade(values)
+            },
             ..Default::default()
         });
         let mut initialized = None;
