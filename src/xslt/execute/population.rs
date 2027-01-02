@@ -5,7 +5,7 @@ pub(super) fn populated(item: &Item<'_>) -> bool {
     significant(item, true)
 }
 
-fn significant(item: &Item<'_>, filter: bool) -> bool {
+pub(super) fn significant(item: &Item<'_>, filter: bool) -> bool {
     match item {
         Item::Atomic(a) => !a.string_value().is_empty(),
         Item::Node(n) => match n.kind() {

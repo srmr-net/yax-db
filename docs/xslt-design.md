@@ -790,6 +790,25 @@ A test that consumes the document followed by a second traversal still
 requires tree execution. Conditions within a record use the ordinary
 XPath evaluator and can inspect that record.
 
+### Conditional content construction
+
+The reader applies the [conditional output](#conditional-output) rules
+across records. With a source-independent prefix, it can select a final
+`xsl:on-empty` or `xsl:on-non-empty` branch before reading the XML. It
+still checks the input for malformed XML when the branch is skipped.
+
+For a streamed `xsl:sequence` or record-local `xsl:for-each`, the reader
+holds the undecided prefix until a significant item arrives. It then
+emits pending `xsl:on-non-empty` branches in their original positions
+and continues with subsequent records. At end of input, `xsl:on-empty`
+replaces a wholly vacuous prefix.
+
+`xsl:where-populated` filters individual results before the sibling tests.
+When it filters a constructed wrapper, the reader retains that result
+element until it can inspect its children. A prefix outside a nested
+branch wrapper can also require buffering the output. Plans with multiple
+independent source traversals still require tree execution.
+
 ### XPath classification
 
 The classifier tracks two properties from the [XSLT streamability rules](https://www.w3.org/TR/xslt-30/#streamability).

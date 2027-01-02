@@ -1,3 +1,4 @@
+mod conditional;
 use super::*;
 use std::io::{BufRead, Write};
 
@@ -18,6 +19,8 @@ struct Guard<'s> {
 }
 
 enum Action<'s> {
+    Gate(&'s [Instruction], bool, Box<Plan<'s>>),
+    Population(conditional::Content<'s>),
     Header(&'s [Instruction], &'s Query, Option<&'s [Segment]>),
     AttributeBody(&'s Construction, &'s [Instruction]),
     First(&'s [Instruction], Query),
@@ -57,6 +60,35 @@ fn constant_parts(parts: &[Segment]) -> bool {
 
 // Wrapper names and attributes are replayed on each writer batch. They
 // must be independent of the source focus and safe to evaluate again.
+fn open_wrapper(
+    wrapper: &Instruction,
+    initial: &Focus<'static>,
+    globals: &Globals<'_, 'static>,
+    out: &mut Output<'static>,
+) -> Result<()> {
+    if let Instruction::Build(c) = wrapper {
+        out.stripping |= c.options.validation == Validation::Strip;
+        let tag = c.tag(initial, globals)?;
+        out.start(
+            tag.name(),
+            &ElementOptions {
+                inherit: c.options.inherit,
+                ..Default::default()
+            },
+        )?;
+        return Ok(());
+    }
+    let Instruction::Literal(tag, attrs, _, options) = wrapper else {
+        unreachable!()
+    };
+    out.stripping |= options.validation == Validation::Strip;
+    out.start(tag.name(), options)?;
+    for (name, parts) in attrs {
+        out.attribute(name.name(), &expand(parts, initial, globals)?)?;
+    }
+    Ok(())
+}
+
 fn wrapper_body(ins: &Instruction) -> Option<&[Instruction]> {
     let (options, body) = match ins {
         Instruction::Literal(_, attrs, body, options)
@@ -383,6 +415,50 @@ impl Executable {
         root: Option<(&'s Query, &'s QName, usize)>,
     ) -> Option<Plan<'s>> {
         if root.is_none() && names.is_empty() {
+            if let [ins @ (Instruction::Conditional(_) | Instruction::WherePopulated(_))] = body {
+                let (action, select) = if let Instruction::Conditional(parts) = ins
+                    && let Some((last, prefix)) = parts.split_last()
+                    && let Instruction::OnEmpty(branch) | Instruction::OnNonEmpty(branch) = last
+                    && !prefix
+                        .iter()
+                        .any(|i| matches!(i, Instruction::OnNonEmpty(_)))
+                    && conditional::fixed(prefix)
+                    && !conditional::fixed(branch)
+                {
+                    let mut inner = branch.as_slice();
+                    let mut nested = wrappers.clone();
+                    while let [one] = inner
+                        && let Some(next) = wrapper_body(one)
+                    {
+                        nested.push(one);
+                        inner = next;
+                    }
+                    let chosen = self.plan_body(inner, mode.clone(), names, nested, None)?;
+                    (
+                        Action::Gate(
+                            prefix,
+                            matches!(last, Instruction::OnNonEmpty(_)),
+                            Box::new(chosen),
+                        ),
+                        None,
+                    )
+                } else if matches!(ins,Instruction::Conditional(b) | Instruction::WherePopulated(b) if conditional::fixed(b))
+                {
+                    (Action::Fixed(body), None)
+                } else {
+                    let (content, batch) = conditional::Content::plan(ins)?;
+                    (Action::Population(content), Some(batch))
+                };
+                return Some(Plan {
+                    bindings: vec![],
+                    root: None,
+                    wrappers,
+                    select,
+                    action,
+                    mode,
+                    accumulators: names,
+                });
+            }
             if let Some((query, separator)) = header_field(body) {
                 let (action, select) = if let Some(probe) = query.first_probe() {
                     (Action::First(body, probe), None)
@@ -875,7 +951,26 @@ impl Executable {
             crate::query::effective_boolean(&initial.evaluate(q, &globals)?)
                 .ok_or_else(|| error("FORG0006", "invalid effective boolean value for test"))
         };
-        while let Action::Choose(arms, fallback) = plan.action {
+        let mut prefixes = Vec::new();
+        loop {
+            if let Action::Gate(prefix, when, branch) = plan.action {
+                let items = self
+                    .render(Frame::Body(prefix, initial.clone()), &globals, true)?
+                    .value()?;
+                let significant = items.iter().any(|v| population::significant(v, false));
+                if significant || when {
+                    prefixes.push((plan.wrappers.len(), items));
+                }
+                if significant == when {
+                    plan = *branch;
+                    continue;
+                }
+                plan.action = Action::Fixed(&[]);
+                break;
+            }
+            let Action::Choose(arms, fallback) = plan.action else {
+                break;
+            };
             let mut selected = *fallback;
             for (condition, branch) in arms {
                 if test(&condition)? {
@@ -906,44 +1001,38 @@ impl Executable {
                 || error("FORG0006", "invalid window predicate"),
             )
         };
-        let start = |limit: usize| -> Result<Output<'static>> {
+        let start = |limit: usize, first: bool| -> Result<Output<'static>> {
             let mut out = Output::new(false);
-            for wrapper in &plan.wrappers[..limit] {
-                if let Instruction::Build(c) = wrapper {
-                    out.stripping |= c.options.validation == Validation::Strip;
-                    let tag = c.tag(&initial, &globals)?;
-                    out.start(
-                        tag.name(),
-                        &ElementOptions {
-                            inherit: c.options.inherit,
-                            ..Default::default()
-                        },
-                    )?;
-                    continue;
+            for depth in 0..=limit {
+                if first {
+                    for (_, items) in prefixes.iter().filter(|(level, _)| *level == depth) {
+                        out.sequence(items.clone())?;
+                    }
                 }
-                let Instruction::Literal(tag, attrs, _, options) = wrapper else {
-                    unreachable!()
-                };
-                out.stripping |= options.validation == Validation::Strip;
-                out.start(tag.name(), options)?;
-                for (name, parts) in attrs {
-                    out.attribute(name.name(), &expand(parts, &initial, &globals)?)?;
+                if depth == limit {
+                    break;
                 }
+                let wrapper = plan.wrappers[depth];
+                open_wrapper(wrapper, &initial, &globals, &mut out)?;
             }
             Ok(out)
         };
-        let mut out = start(plan.wrappers.len())?;
+        let mut out = start(plan.wrappers.len(), true)?;
         let mut closing = Vec::new();
         let depth = plan.wrappers.len();
         let mut drain = |out: &mut Output<'static>| -> Result<()> {
             let Some(w) = writer.as_deref_mut() else {
                 return Ok(());
             };
-            if !out.batch_ready() {
+            if !out.batch_ready()
+                || prefixes
+                    .iter()
+                    .any(|(level, items)| *level < depth && !items.is_empty())
+            {
                 return Ok(());
             }
             let atomic = out.atomic_run();
-            let mut batch = std::mem::replace(out, start(depth)?);
+            let mut batch = std::mem::replace(out, start(depth, false)?);
             for _ in 0..depth {
                 batch.end()?;
             }
@@ -1135,7 +1224,7 @@ impl Executable {
                         for doc in records {
                             doc.map_err(invalid)?;
                         }
-                        let mut empty = start(outer)?;
+                        let mut empty = start(outer, false)?;
                         for _ in 0..outer {
                             empty.end()?;
                         }
@@ -1190,6 +1279,10 @@ impl Executable {
                     Batch,
                     End,
                 }
+                let mut population = conditional::State::default();
+                if let Action::Population(spec) = &plan.action {
+                    population.begin(spec, &initial, &globals, &mut out, self)?;
+                }
                 let mut consume = |items: Sequence<'static>, part: Part| -> Result<bool> {
                     if stopped {
                         return Ok(true);
@@ -1225,7 +1318,11 @@ impl Executable {
                                 }
                                 continue;
                             }
-                            Action::Choose(..)
+                            Action::Population(spec) => {
+                                population.accept(spec, row, &initial, &globals, &mut out, self)?
+                            }
+                            Action::Gate(..)
+                            | Action::Choose(..)
                             | Action::Inspect(..)
                             | Action::Fixed(_)
                             | Action::Merge(_)
@@ -1293,6 +1390,9 @@ impl Executable {
                     consume(initial.evaluate(&q, &globals)?, Part::Fixed)?;
                 }
                 match &plan.action {
+                    Action::Population(spec) => {
+                        population.finish(spec, &initial, &globals, &mut out, self)?
+                    }
                     Action::Header(body, field, _) => {
                         let mut bound = globals.clone();
                         bound.header = Some((field, content.text.into()));

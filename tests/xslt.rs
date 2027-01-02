@@ -4364,3 +4364,36 @@ fn stream_constructs_dynamic_names_and_checks_attribute_sets() {
         );
     }
 }
+
+#[test]
+fn stream_conditional_content_waits_for_significant_items() {
+    for inner in [
+        r#"<x:on-non-empty><start/></x:on-non-empty><x:sequence select="r/a"/><x:on-non-empty><end/></x:on-non-empty><x:on-empty><empty/></x:on-empty>"#,
+        r#"<x:sequence select="r/a/string()"/><x:on-empty>none</x:on-empty>"#,
+        r#"<x:on-non-empty>A</x:on-non-empty><x:sequence select="''"/><x:on-non-empty>B</x:on-non-empty><x:for-each select="r/a"><x:sequence select="string(.)"/></x:for-each><x:on-empty>none</x:on-empty>"#,
+        r#"<x:where-populated><x:sequence select="r/a"/></x:where-populated><x:on-empty>none</x:on-empty>"#,
+        r#"<x:where-populated><list><x:for-each select="r/a"><x:where-populated><v><x:value-of select="."/></v></x:where-populated></x:for-each></list></x:where-populated><x:on-empty>none</x:on-empty>"#,
+        r#"<x:where-populated><x:sequence select="r/a/string()"/></x:where-populated>"#,
+    ] {
+        let style = format!(r#"<x:template match="/"><out>{inner}</out></x:template>"#);
+        for xml in [
+            "<r/>",
+            "<r><a/><a/></r>",
+            "<r><a/><a>two</a><a>three</a></r>",
+        ] {
+            compare_stream(&style, xml);
+        }
+    }
+}
+
+#[test]
+fn stream_conditional_branches_use_the_initial_parameters() {
+    for value in ["()", "''", "'prefix'"] {
+        for branch in ["on-empty", "on-non-empty"] {
+            let style = format!(
+                r#"<x:param name="p" select="{value}"/><x:template match="/"><out><x:sequence select="$p"/><x:{branch}><list><x:for-each select="r/a"><v><x:value-of select="."/></v></x:for-each></list></x:{branch}></out></x:template>"#
+            );
+            compare_stream(&style, "<r><a>1</a><a>2</a></r>");
+        }
+    }
+}
