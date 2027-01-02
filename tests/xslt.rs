@@ -3441,12 +3441,11 @@ fn stream_writer_dispatches_filtered_paths_and_preserves_wrappers() {
     ] {
         compare_stream(body, xml);
     }
-    for predicate in [
-        "[1]",
-        "[position() = 1]",
-        "[last()]",
-        "[preceding-sibling::a]",
-    ] {
+    compare_stream(
+        &body.replace("[@keep='y']", "[position() = 1]"),
+        "<r><a><b>first</b></a><a><b>second</b></a></r>",
+    );
+    for predicate in ["[1]", "[last()]", "[preceding-sibling::a]"] {
         let exe = Compiler::compile(&sheet(&body.replace("[@keep='y']", predicate))).unwrap();
         assert!(!exe.streams_input(&Options::default()), "{predicate}");
     }
@@ -4316,4 +4315,52 @@ fn stream_set_uses_ancestor_headers_within_a_record() {
         Compiler::compile_streaming(&style).unwrap_err().code,
         "XTSE3430"
     );
+}
+
+#[test]
+fn stream_constructs_attributes_and_literal_headers_across_records() {
+    for inner in [
+        r#"<x:attribute name="list" select="r/a" separator="|"/>"#,
+        r#"<x:attribute name="{$name}" namespace="urn:test" select="r/a[position() mod 2 = 1]/@v"/>"#,
+        r#"<x:attribute name="list" select="r/a/text()" separator="|"/>"#,
+        r#"<x:attribute name="list" select="tail(r/a)/number()" separator="{$sep}"/>"#,
+        r#"<x:attribute name="a"><x:for-each select="r/a">[<x:value-of select="."/>]</x:for-each></x:attribute>"#,
+        r#"<x:attribute name="list" select="r/a" separator="|"/><after/>"#,
+        r#"<row list="before:{r/a}:after" fixed="y">value</row>"#,
+        r#"<row count="{count(r/a)}"/>"#,
+        r#"<x:attribute name="total" select="sum(r/a)"/>"#,
+        r#"<row first="{upper-case(head(//a))}">value</row>"#,
+        r#"<x:attribute name="a" select="1 to 3" separator="{substring(head(//a),1,1)}"/>"#,
+    ] {
+        let body = format!(
+            r#"<x:param name="name" select="'nums'"/><x:template match="/"><x:variable name="sep" select="'-'"/><out>{inner}</out></x:template>"#
+        );
+        compare_stream(&body, "<r><a v='a'>1</a><a v='b'>2</a><a v='c'>3</a></r>");
+        compare_stream(&body, "<r/>");
+    }
+}
+
+#[test]
+fn stream_constructs_dynamic_names_and_checks_attribute_sets() {
+    for inner in [
+        r#"<x:element name="{translate(head(//a), ' ', '_')}">ok</x:element>"#,
+        r#"<x:attribute name="{head(//a)}" namespace="urn:out">yes</x:attribute>"#,
+        r#"<x:element name="result" namespace="urn:{lower-case(head(//a))}">ok</x:element>"#,
+    ] {
+        let body = format!(r#"<x:template match="/"><out>{inner}</out></x:template>"#);
+        compare_stream(&body, "<r><g><a>First</a></g><a>Second</a></r>");
+    }
+    let style = sheet(
+        r#"<x:mode streamable="yes"/><x:attribute-set name="s" streamable="yes"><x:attribute name="id" select="@id"/></x:attribute-set><x:template match="/"><out><x:for-each select="r/a"><item x:use-attribute-sets="s"/></x:for-each></out></x:template>"#,
+    );
+    Compiler::compile_streaming(&style).unwrap();
+    for bad in [
+        style.replace("name=\"s\" streamable=\"yes\"", "name=\"s\""),
+        style.replace("@id", "last()"),
+    ] {
+        assert_eq!(
+            Compiler::compile_streaming(&bad).unwrap_err().code,
+            "XTSE3430"
+        );
+    }
 }

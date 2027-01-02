@@ -334,7 +334,7 @@ impl<'a> Element<'a> {
     }
     pub(super) fn attribute_set(self, exe: &mut Program) -> Result<()> {
         self.check(&["name", "use-attribute-sets", "streamable", "visibility"])?;
-        self.flag("streamable")?;
+        let streamable = self.flag("streamable")?;
         if self.content().any(|i| {
             self.doc
                 .name(i)
@@ -346,10 +346,11 @@ impl<'a> Element<'a> {
         let uses = self.used_sets()?;
         let body = exe.bodies.len();
         exe.bodies.push(self.body(0)?);
-        exe.sets
-            .entry(name)
-            .or_default()
-            .push(AttributeSet { uses, body });
+        exe.sets.entry(name).or_default().push(AttributeSet {
+            uses,
+            body,
+            streamable,
+        });
         Ok(())
     }
 }

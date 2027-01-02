@@ -59,6 +59,37 @@ impl Construction {
     }
 }
 
+// Simple content joins atomic values but coalesces adjacent text nodes,
+// including when the nodes arrive in different reader batches.
+#[derive(Default)]
+pub(super) struct SimpleContent {
+    pub(super) text: String,
+    started: bool,
+    previous_text: bool,
+}
+impl SimpleContent {
+    pub(super) fn append(&mut self, values: Sequence<'_>, separator: &str) -> Result<()> {
+        for item in crate::query::flatten_arrays(&values) {
+            let is_text = matches!(&item,Item::Node(n) if matches!(n.kind(),NodeKind::Value(ValueKind::Text)));
+            if is_text && item.string_value().is_empty() {
+                continue;
+            }
+            for a in item
+                .atomized_values()
+                .map_err(|code| error(code.to_string(), "cannot atomize constructor content"))?
+            {
+                if self.started && !(is_text && self.previous_text) {
+                    self.text.push_str(separator);
+                }
+                self.text.push_str(&a.string_value());
+                self.started = true;
+                self.previous_text = is_text;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Executable {
     pub(super) fn nested<'a>(
         &self,
@@ -89,6 +120,9 @@ impl Executable {
     }
     fn simple<'a>(&self, c: &Construction, f: &Focus<'a>, g: &Globals<'_, 'a>) -> Result<String> {
         let values = if let Some(q) = &c.select {
+            if let Some(value) = g.header_text(q) {
+                return Ok(value.to_owned());
+            }
             f.evaluate(q, g)?
         } else {
             if c.temporary_content {
@@ -107,27 +141,9 @@ impl Executable {
         Self::simple_content(values, &separator)
     }
     pub(super) fn simple_content(values: Sequence<'_>, separator: &str) -> Result<String> {
-        let mut text = String::new();
-        let mut first = true;
-        let mut previous_text = false;
-        for item in crate::query::flatten_arrays(&values) {
-            let is_text = matches!(&item,Item::Node(n) if matches!(n.kind(),NodeKind::Value(ValueKind::Text)));
-            if is_text && item.string_value().is_empty() {
-                continue;
-            }
-            for a in item
-                .atomized_values()
-                .map_err(|code| error(code.to_string(), "cannot atomize constructor content"))?
-            {
-                if !first && !(is_text && previous_text) {
-                    text.push_str(separator);
-                }
-                text.push_str(&a.string_value());
-                first = false;
-                previous_text = is_text;
-            }
-        }
-        Ok(text)
+        let mut content = SimpleContent::default();
+        content.append(values, separator)?;
+        Ok(content.text)
     }
     pub(super) fn build<'a, 's>(
         &'s self,

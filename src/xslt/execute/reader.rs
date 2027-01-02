@@ -18,10 +18,16 @@ struct Guard<'s> {
 }
 
 enum Action<'s> {
+    Header(&'s [Instruction], &'s Query, Option<&'s [Segment]>),
+    AttributeBody(&'s Construction, &'s [Instruction]),
+    First(&'s [Instruction], Query),
     Choose(Vec<(Query, Plan<'s>)>, Box<Plan<'s>>),
     Inspect(Vec<Guard<'s>>, &'s [Instruction]),
     Fixed(&'s [Instruction]),
-    Reduce(Vec<(crate::query::Reduction<'s>, Option<&'s [Segment]>)>),
+    Reduce(
+        Vec<(crate::query::Reduction<'s>, Option<&'s [Segment]>)>,
+        Option<(&'s [Instruction], &'s Query)>,
+    ),
     Merge(&'s Merge),
     Sequence,
     Copy(bool),
@@ -33,6 +39,7 @@ enum Action<'s> {
 }
 
 struct Plan<'s> {
+    bindings: Vec<&'s Binding>,
     root: Option<(&'s QName, usize)>,
     wrappers: Vec<&'s Instruction>,
     select: Option<crate::query::Batch>,
@@ -94,6 +101,57 @@ fn literal_body(body: &[Instruction]) -> bool {
         }
         _ => false,
     })
+}
+
+fn fixed_binding(binding: &Binding) -> bool {
+    match &binding.init {
+        Initializer::Constant(_) | Initializer::Empty => true,
+        Initializer::Select(q) => q.source_independent(),
+        Initializer::Body(body) => {
+            literal_body(body)
+                || matches!(body.as_slice(),[Instruction::Value(q,sep)] if q.source_independent() && constant_parts(sep))
+        }
+    }
+}
+
+// Defer a constructor until the single source-dependent field is complete.
+// Other fields and siblings must be independent of the input document.
+fn header_field(body: &[Instruction]) -> Option<(&Query, Option<&[Segment]>)> {
+    let mut fields = Vec::new();
+    for ins in body {
+        let mut parts = vec![];
+        match ins {
+            Instruction::Literal(_, attrs, inner, opts)
+                if opts.sets.is_empty() && literal_body(inner) =>
+            {
+                parts.extend(attrs.iter().map(|(_, v)| v));
+            }
+            Instruction::Build(c)
+                if matches!(c.kind, Constructor::Element | Constructor::Attribute)
+                    && c.options.sets.is_empty()
+                    && literal_body(&c.body) =>
+            {
+                parts.push(&c.name);
+                parts.extend(c.namespace.iter());
+                parts.extend(c.separator.iter());
+                if let Some(q) = &c.select
+                    && !q.source_independent()
+                {
+                    fields.push((q, c.separator.as_deref()));
+                }
+            }
+            Instruction::Text(v) if constant_parts(v) => (),
+            _ => return None,
+        }
+        for segment in parts.into_iter().flatten() {
+            if let Segment::Expression(q) = segment
+                && !q.source_independent()
+            {
+                fields.push((q, None));
+            }
+        }
+    }
+    (fields.len() == 1).then(|| fields[0])
 }
 
 fn local(body: &[Instruction]) -> bool {
@@ -217,9 +275,19 @@ impl Executable {
         let mut body = self.program.bodies[id].as_slice();
         let mut names = &rules.accumulators;
         let mut wrappers = vec![];
+        let mut bindings = vec![];
         let mut requested = source_uri;
         let mut root = None;
         loop {
+            if !merging
+                && root.is_none()
+                && let [Instruction::Bind(b), rest @ ..] = body
+                && fixed_binding(b)
+            {
+                bindings.push(b.as_ref());
+                body = rest;
+                continue;
+            }
             if let (Some(uri), [Instruction::SourceDocument(href, _, acc, true, inner)]) =
                 (requested, body)
             {
@@ -292,6 +360,7 @@ impl Executable {
                 return None;
             }
             return Some(Plan {
+                bindings: vec![],
                 root: None,
                 wrappers,
                 select: None,
@@ -300,7 +369,9 @@ impl Executable {
                 accumulators: names,
             });
         }
-        self.plan_body(body, mode, names, wrappers, root)
+        let mut plan = self.plan_body(body, mode, names, wrappers, root)?;
+        plan.bindings = bindings;
+        Some(plan)
     }
 
     fn plan_body<'s>(
@@ -311,6 +382,48 @@ impl Executable {
         wrappers: Vec<&'s Instruction>,
         root: Option<(&'s Query, &'s QName, usize)>,
     ) -> Option<Plan<'s>> {
+        if root.is_none() && names.is_empty() {
+            if let Some((query, separator)) = header_field(body) {
+                let (action, select) = if let Some(probe) = query.first_probe() {
+                    (Action::First(body, probe), None)
+                } else if let Some(batch) = query.batch() {
+                    (Action::Header(body, query, separator), Some(batch))
+                } else {
+                    (
+                        Action::Reduce(vec![(query.reduction()?, separator)], Some((body, query))),
+                        None,
+                    )
+                };
+                return Some(Plan {
+                    bindings: vec![],
+                    root: None,
+                    wrappers,
+                    select,
+                    action,
+                    mode,
+                    accumulators: names,
+                });
+            }
+            if let [Instruction::Build(c)] = body
+                && c.kind == Constructor::Attribute
+                && constant_parts(&c.name)
+                && c.namespace.as_ref().is_none_or(|v| constant_parts(v))
+                && c.separator.as_ref().is_none_or(|v| constant_parts(v))
+                && let [Instruction::ForEach(q, sorts, inner)] = c.body.as_slice()
+                && sorts.is_empty()
+                && local(inner)
+            {
+                return Some(Plan {
+                    bindings: vec![],
+                    root: None,
+                    wrappers,
+                    select: Some(q.batch()?),
+                    action: Action::AttributeBody(c, inner),
+                    mode,
+                    accumulators: names,
+                });
+            }
+        }
         if let [Instruction::Choose(arms, fallback)] = body {
             let fixed = |body: &[Instruction]| {
                 body.iter().all(|ins| match ins {
@@ -330,6 +443,7 @@ impl Executable {
                     }
                     if fixed(part) {
                         return Some(Plan {
+                            bindings: vec![],
                             root: None,
                             wrappers,
                             select: None,
@@ -372,6 +486,7 @@ impl Executable {
                 Action::Inspect(guards, fallback)
             };
             return Some(Plan {
+                bindings: vec![],
                 root: None,
                 wrappers,
                 select: None,
@@ -407,15 +522,17 @@ impl Executable {
                     _ => return None,
                 };
                 let branch = |fold| Plan {
+                    bindings: vec![],
                     root: None,
                     wrappers: wrappers.clone(),
                     select: None,
-                    action: Action::Reduce(vec![(fold, sep)]),
+                    action: Action::Reduce(vec![(fold, sep)], None),
                     mode: mode.clone(),
                     accumulators: names,
                 };
                 let action = Action::Choose(vec![(test, branch(yes))], Box::new(branch(no)));
                 return Some(Plan {
+                    bindings: vec![],
                     root: None,
                     wrappers,
                     select: None,
@@ -451,11 +568,12 @@ impl Executable {
                 return None;
             }
             return Some(Plan {
+                bindings: vec![],
                 root: None,
                 wrappers,
                 select: None,
                 mode,
-                action: Action::Reduce(reductions),
+                action: Action::Reduce(reductions, None),
                 accumulators: names,
             });
         }
@@ -539,6 +657,7 @@ impl Executable {
             return None;
         }
         Some(Plan {
+            bindings: vec![],
             root: root.map(|(_, name, n)| (name, n)),
             accumulators: names,
             wrappers,
@@ -558,10 +677,12 @@ impl Executable {
     pub fn stream_source_uri(&self, options: &Options) -> Option<&str> {
         let id = self.program.named.get(options.initial_template.as_ref()?)?;
         let mut body = self.program.bodies[*id].as_slice();
-        while let [ins] = body
-            && let Some(inner) = wrapper_body(ins)
-        {
-            body = inner;
+        loop {
+            match body {
+                [Instruction::Bind(b), rest @ ..] if fixed_binding(b) => body = rest,
+                [ins] if let Some(inner) = wrapper_body(ins) => body = inner,
+                _ => break,
+            }
         }
         let [Instruction::SourceDocument(href, _, _, true, _)] = body else {
             return None;
@@ -728,7 +849,7 @@ impl Executable {
         mut writer: Option<&mut dyn Write>,
     ) -> Result<Document> {
         let invalid = |e: crate::ImportError| error("FODC0006", e.to_string());
-        let initial = Focus {
+        let mut initial = Focus {
             current: None,
             locals: Default::default(),
             passed: Default::default(),
@@ -747,6 +868,9 @@ impl Executable {
             options.disable_evaluation,
             Default::default(),
         )?;
+        for b in &plan.bindings {
+            self.bind_local(b, &mut initial, &globals)?;
+        }
         let test = |q: &Query| -> Result<bool> {
             crate::query::effective_boolean(&initial.evaluate(q, &globals)?)
                 .ok_or_else(|| error("FORG0006", "invalid effective boolean value for test"))
@@ -839,6 +963,35 @@ impl Executable {
                     drain(&mut out)
                 })?;
             }
+            Input::Single(input) if matches!(plan.action, Action::First(..)) => {
+                let Action::First(body, probe) = plan.action else {
+                    unreachable!()
+                };
+                let mut matched = false;
+                for doc in Document::record_batches(input, probe.record_split().unwrap(), false)
+                    .map_err(invalid)?
+                {
+                    let doc = doc.map_err(invalid)?;
+                    if matched {
+                        continue;
+                    }
+                    let node = Node::generated(doc, 0);
+                    let root = initial.at(
+                        Item::Node(self.program.whitespace.prepare(&node)?.root),
+                        1,
+                        1,
+                    );
+                    if !root.evaluate(&probe, &globals)?.is_empty() {
+                        self.render_into(Frame::Body(body, root), &globals, &mut out)?;
+                        matched = true;
+                    }
+                }
+                if !matched {
+                    let empty = Document::read_xml(&b""[..], true).map_err(invalid)?;
+                    let root = initial.at(Item::Node(Node::generated(empty, 0)), 1, 1);
+                    self.render_into(Frame::Body(body, root), &globals, &mut out)?;
+                }
+            }
             Input::Single(input)
                 if matches!(plan.action, Action::Fixed(_) | Action::Inspect(..)) =>
             {
@@ -867,8 +1020,8 @@ impl Executable {
                 }
                 self.render_into(Frame::Body(selected, initial.clone()), &globals, &mut out)?;
             }
-            Input::Single(input) if matches!(plan.action, Action::Reduce(_)) => {
-                let Action::Reduce(mut reductions) = plan.action else {
+            Input::Single(input) if matches!(plan.action, Action::Reduce(..)) => {
+                let Action::Reduce(mut reductions, header) = plan.action else {
                     unreachable!()
                 };
                 for (fold, _) in &mut reductions {
@@ -926,7 +1079,15 @@ impl Executable {
                         .finish()
                         .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
                     let values = initial.evaluate(&final_query, &globals)?;
-                    if let Some(sep) = separator {
+                    if let Some((body, field)) = header {
+                        let sep = separator
+                            .map(|v| expand(v, &initial, &globals))
+                            .transpose()?
+                            .unwrap_or_else(|| " ".into());
+                        let mut bound = globals.clone();
+                        bound.header = Some((field, Self::simple_content(values, &sep)?.into()));
+                        self.render_into(Frame::Body(body, initial.clone()), &bound, &mut out)?;
+                    } else if let Some(sep) = separator {
                         out.text(&Self::simple_content(
                             values,
                             &expand(sep, &initial, &globals)?,
@@ -941,7 +1102,7 @@ impl Executable {
                 batch.resolve(test)?;
                 if matches!(
                     plan.action,
-                    Action::Value(_) | Action::Copy(_) | Action::Sequence
+                    Action::Header(..) | Action::Value(_) | Action::Copy(_) | Action::Sequence
                 ) {
                     batch.stream_content();
                 }
@@ -995,8 +1156,19 @@ impl Executable {
                 let mut carry = accumulators::Carry::default();
                 let mut stopped = false;
                 let mut position = 0;
-                let mut previous_text = false;
-                let mut first = true;
+                let mut content = construction::SimpleContent::default();
+                let separator = match &plan.action {
+                    Action::Header(_, _, Some(parts)) | Action::Value(parts) => {
+                        expand(parts, &initial, &globals)?
+                    }
+                    Action::AttributeBody(c, _) => c
+                        .separator
+                        .as_ref()
+                        .map(|p| expand(p, &initial, &globals))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    _ => " ".to_string(),
+                };
                 let mut grouping = match &plan.action {
                     Action::Group(group, _) => {
                         Some(iteration::Grouper::new(group, &initial, &globals)?)
@@ -1027,13 +1199,15 @@ impl Executable {
                     } else {
                         items
                     };
-                    let items = if matches!(plan.action, Action::Value(_))
-                        && items.iter().any(|item| matches!(item, Item::Function(_)))
-                    {
-                        crate::query::flatten_arrays(&items)
-                    } else {
-                        items
-                    };
+                    if matches!(plan.action, Action::Value(_) | Action::Header(..)) {
+                        content.append(items, &separator)?;
+                        if matches!(plan.action, Action::Value(_)) && !content.text.is_empty() {
+                            out.text(&content.text)?;
+                            content.text.clear();
+                            drain(&mut out)?;
+                        }
+                        return Ok(false);
+                    }
                     for item in items {
                         position += 1;
                         let mut row = state.at(item, position, position);
@@ -1055,28 +1229,18 @@ impl Executable {
                             | Action::Inspect(..)
                             | Action::Fixed(_)
                             | Action::Merge(_)
-                            | Action::Reduce(_) => unreachable!(),
+                            | Action::Reduce(..) => unreachable!(),
                             Action::Sequence => out.sequence(vec![row.item.unwrap()])?,
                             Action::Copy(preserve) => {
                                 out.append(vec![row.item.unwrap()], true, *preserve)?
                             }
-                            Action::Value(sep) => {
-                                let item = row.item.unwrap();
-                                let text = matches!(&item,Item::Node(n) if matches!(n.kind(),NodeKind::Value(ValueKind::Text)));
-                                if text && item.string_value().is_empty() {
-                                    continue;
-                                }
-                                for v in item
-                                    .atomized_values()
-                                    .map_err(|c| error(c.to_string(), "stream atomization"))?
-                                {
-                                    if !first && !(text && previous_text) {
-                                        out.text(&expand(sep, &initial, &globals)?)?;
-                                    }
-                                    out.text(&v.string_value())?;
-                                    previous_text = text;
-                                    first = false;
-                                }
+                            Action::Value(_) | Action::Header(..) | Action::First(..) => {
+                                unreachable!()
+                            }
+                            Action::AttributeBody(_, inner) => {
+                                content
+                                    .append(self.nested(inner, row, &globals, true)?, &separator)?;
+                                continue;
                             }
                             Action::Body(body) => {
                                 self.render_into(Frame::Body(body, row), &globals, &mut out)?
@@ -1127,6 +1291,17 @@ impl Executable {
                 }
                 if !done && let Some(q) = suffix {
                     consume(initial.evaluate(&q, &globals)?, Part::Fixed)?;
+                }
+                match &plan.action {
+                    Action::Header(body, field, _) => {
+                        let mut bound = globals.clone();
+                        bound.header = Some((field, content.text.into()));
+                        self.render_into(Frame::Body(body, initial.clone()), &bound, &mut out)?;
+                    }
+                    Action::AttributeBody(c, _) => {
+                        out.attribute(c.tag(&initial, &globals)?.name(), &content.text)?
+                    }
+                    _ => (),
                 }
                 if let Some(grouping) = grouping {
                     for group in grouping.finish() {

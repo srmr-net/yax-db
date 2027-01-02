@@ -692,6 +692,25 @@ The position and the other operand must be independent of the source.
 A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
 suffix once, even for an empty document element.
 
+### Dynamic XML construction
+
+The reader can build an element or attribute when one field depends on
+the streamed source. This includes computed names, namespace URIs,
+separators, attribute values and literal result attribute templates.
+For example, `<summary entries="{count(r/a)}"/>` keeps a count, while
+`<xsl:attribute name="ids" select="r/a/@id" separator="|"/>` retains
+the complete joined value until the start tag can be written.
+
+Eligible expressions around `head()` use the first matching record and
+continue checking the remaining XML. Other selections combine batches in
+document order. The reader and tree evaluator share the rules for merging
+adjacent text nodes, inserting separators and fixing up namespaces.
+Streamable attribute sets must declare `streamable="yes"` and pass static
+checks, including referenced sets.
+
+A header that needs independent traversals or a second pass over the
+source for its children has no incremental plan.
+
 ### Streamed set operations
 
 The reader evaluates `union` (or `|`), `intersect` and `except` by node

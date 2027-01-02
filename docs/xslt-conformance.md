@@ -163,7 +163,7 @@ catalog source configurations (60) and stylesheet versions (43).
 The [streaming baseline](../tests/baselines/xslt-30-streaming.json) uses the
 same pinned catalog as the native baseline with the added `streaming`
 feature. It covers 14,601 cases, including ordinary non-streaming tests.
-Of 13,481 in scope, 8,197 passed (60.80%), 549 failed, 2,249 were
+Of 13,481 in scope, 8,292 passed (61.51%), 549 failed, 2,154 were
 unsupported and 2,486 were skipped. Compare the indexed run with
 
 ```sh
@@ -176,11 +176,11 @@ cargo run --locked -p qt-runner -- --suite xslt30 --xslt-native \
 The experimental profile checks the selected entry and declared streamable
 modes. Streaming cases must have an incremental plan. Inspect `streamed`
 in the case details to distinguish reader execution from static errors.
-Of 2,819 additional cases, 958 passed result assertions, three passed with
-expected dynamic errors and 69 passed with expected static errors.
-Another 182 failed and 1,607 were unsupported. No case
+Of 2,819 additional cases, 1,040 passed result assertions, seven passed with
+expected dynamic errors and 78 passed with expected static errors.
+Another 182 failed and 1,512 were unsupported. No case
 stopped at unclassified XPath streamability. The main remaining blocker
-is missing incremental input plans (925 cases). Another 147 cases need
+is missing incremental input plans (830 cases). Another 147 cases need
 XSLT instruction classification.
 
 Format 2 adds `streaming.passes`, keyed by catalog case ID, and

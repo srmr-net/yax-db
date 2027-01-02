@@ -29,6 +29,9 @@ struct Passed<'a> {
 // context item, even when first referenced from a different template focus.
 #[derive(Clone)]
 pub(super) struct Globals<'s, 'a> {
+    // A streamed constructor can supply the completed simple content for
+    // one immutable stylesheet expression during its final render.
+    header: Option<(&'s Query, Arc<str>)>,
     parameters: &'s dyn Fn(&str) -> Option<String>,
     destinations: Option<std::rc::Rc<Destinations<'a>>>,
     output_uri: Option<String>,
@@ -73,6 +76,10 @@ struct Global<'a> {
     evaluating: std::sync::atomic::AtomicBool,
 }
 impl<'s, 'a> Globals<'s, 'a> {
+    fn header_text(&self, query: &Query) -> Option<&str> {
+        let (field, text) = self.header.as_ref()?;
+        std::ptr::eq(*field, query).then_some(text.as_ref())
+    }
     fn new(
         exe: &'s Executable,
         initial: Focus<'a>,
@@ -106,6 +113,7 @@ impl<'s, 'a> Globals<'s, 'a> {
             );
         }
         Ok(Self {
+            header: None,
             parameters: &|_| None,
             destinations: None,
             output_uri: None,
@@ -229,6 +237,7 @@ impl<'a> Functions<'a> {
     fn globals<'s>(&self, exe: &'s Executable) -> Result<Globals<'s, 'a>> {
         Ok(if let Some(entries) = self.entries.upgrade() {
             Globals {
+                header: None,
                 parameters: &|_| None,
                 destinations: None,
                 output_uri: None,
@@ -446,7 +455,11 @@ fn expand<'a>(parts: &[Segment], f: &Focus<'a>, globals: &Globals<'_, 'a>) -> Re
         match part {
             Segment::Text(t) => value.push_str(t),
             Segment::Expression(q) => {
-                value.push_str(&Executable::simple_content(f.evaluate(q, globals)?, " ")?)
+                if let Some(text) = globals.header_text(q) {
+                    value.push_str(text);
+                } else {
+                    value.push_str(&Executable::simple_content(f.evaluate(q, globals)?, " ")?)
+                }
             }
         }
     }

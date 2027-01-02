@@ -133,6 +133,20 @@ impl Executable {
             _ => false,
         })
     }
+    fn check_sets(&self, names: &[QName]) -> Result<Usage> {
+        let mut usage = Usage::GROUNDED;
+        for name in names {
+            for set in &self.program.sets[name] {
+                if !set.streamable {
+                    return Err(violation("non-streamable attribute set"));
+                }
+                usage = usage
+                    .then(self.check_sets(&set.uses)?)
+                    .then(self.check(&self.program.bodies[set.body], true)?);
+            }
+        }
+        Ok(usage)
+    }
     fn check(&self, body: &[Instruction], active: bool) -> Result<Usage> {
         let mut usage = Usage::GROUNDED;
         for ins in body {
@@ -149,9 +163,10 @@ impl Executable {
                 | Instruction::OnEmpty(b)
                 | Instruction::OnNonEmpty(b)
                 | Instruction::WherePopulated(b) => self.check(b, active)?,
-                Instruction::Literal(_, attrs, b, _) => {
+                Instruction::Literal(_, attrs, b, opts) => {
                     let mut value = Usage::GROUNDED;
                     if active {
+                        value = self.check_sets(&opts.sets)?;
                         for (_, v) in attrs {
                             value = value.then(self.parts(v)?);
                         }
@@ -215,7 +230,10 @@ impl Executable {
                     if !active {
                         continue;
                     }
-                    let mut v = self.parts(&c.name)?;
+                    let mut v = self.parts(&c.name)?.then(self.check_sets(&c.options.sets)?);
+                    for parts in [&c.namespace, &c.separator].into_iter().flatten() {
+                        v = v.then(self.parts(parts)?);
+                    }
                     if let Some(q) = &c.select {
                         v = v.then(self.expr(q)?.absorb());
                     }

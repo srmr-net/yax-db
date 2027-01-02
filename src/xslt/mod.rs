@@ -371,6 +371,7 @@ struct Number {
 }
 #[derive(Debug)]
 struct AttributeSet {
+    streamable: bool,
     uses: Vec<QName>,
     body: usize,
 }

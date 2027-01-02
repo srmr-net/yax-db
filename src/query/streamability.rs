@@ -113,6 +113,7 @@ impl Query {
             match &e.kind {
                 Kind::Literal(_) | Kind::Variable(_) => true,
                 Kind::Sequence(items) | Kind::Array(items, _) => items.iter().all(fixed),
+                Kind::Filter(base, tests) => fixed(base) && tests.iter().all(fixed),
                 Kind::Lookup(base, key) => fixed(base) && key.as_deref().is_none_or(fixed),
                 Kind::Unary(_, v) | Kind::Constructor(_, v) | Kind::Type(_, v) => fixed(v),
                 Kind::Binary(op, a, b) if op != "!" => fixed(a) && fixed(b),
@@ -157,7 +158,15 @@ impl Query {
                 Kind::Call(n, args)
                     if matches!(
                         n.as_str(),
-                        "number" | "string" | "string-length" | "normalize-space"
+                        "number"
+                            | "string"
+                            | "string-length"
+                            | "normalize-space"
+                            | "name"
+                            | "local-name"
+                            | "namespace-uri"
+                            | "translate"
+                            | "substring"
                     ) && !args.is_empty() =>
                 {
                     args.iter().all(fixed)
@@ -166,6 +175,43 @@ impl Query {
             }
         }
         fixed(&self.expr)
+    }
+
+    // A constructor AVT may wrap a single head(path) in scalar functions.
+    // Evaluate the original expression on the first matching record.
+    pub(crate) fn first_probe(&self) -> Option<Query> {
+        let mut e = ungroup(&self.expr);
+        loop {
+            let Kind::Call(n, args) = &e.kind else {
+                return None;
+            };
+            if n == "head" && args.len() == 1 {
+                let q = self.part(&args[0]);
+                q.record_split()?;
+                return Some(q);
+            }
+            if !matches!(
+                n.as_str(),
+                "string"
+                    | "number"
+                    | "substring"
+                    | "translate"
+                    | "upper-case"
+                    | "lower-case"
+                    | "normalize-space"
+                    | "concat"
+                    | "name"
+                    | "local-name"
+                    | "namespace-uri"
+            ) {
+                return None;
+            }
+            let mut dynamic = args.iter().filter(|a| !self.part(a).source_independent());
+            e = ungroup(dynamic.next()?);
+            if dynamic.next().is_some() {
+                return None;
+            }
+        }
     }
 
     pub(crate) fn reads_current_group(&self) -> bool {
@@ -896,7 +942,11 @@ fn ancestor_set(e: &Expr) -> Option<RecordSplit> {
         }
         _ => (e, false),
     };
-    set_operands(set)?;
+    if set_operands(set).is_none()
+        && !matches!(&ungroup(set).kind,Kind::Path(_,steps) if steps.last().is_some_and(|s| s.axis == Axis::Attribute))
+    {
+        return None;
+    }
     fn positional(e: &Expr) -> bool {
         match &e.kind {
             Kind::Literal(_) => true,
@@ -918,7 +968,7 @@ fn ancestor_set(e: &Expr) -> Option<RecordSplit> {
         };
         let pivot = steps
             .iter()
-            .position(|s| matches!(s.axis, Axis::Ancestor | Axis::AncestorOrSelf))?;
+            .position(|s| matches!(s.axis, Axis::Parent | Axis::Ancestor | Axis::AncestorOrSelf))?;
         let (down, up) = steps.split_at(pivot);
         if down.is_empty()
             || up[0].deep
@@ -1163,6 +1213,21 @@ impl Query {
                     }
                     input = base;
                 }
+                Kind::ComputedStep {
+                    input: base,
+                    step,
+                    intermediate: false,
+                } if local(step)
+                    && !uses_position(step)
+                    && matches!(&ungroup(step).kind,
+                        Kind::Call(n,_) if matches!(n.as_str(),"number"|"string"|"data"|"abs"|"normalize-space")) =>
+                {
+                    stages.push(Operation::Map(subquery(step)));
+                    input = match &base.kind {
+                        Kind::Path(Start::Input(inner), steps) if steps.is_empty() => inner,
+                        _ => base,
+                    };
+                }
                 Kind::Binary(op, base, step) if op == "!" && local(step) => {
                     stages.push(Operation::Map(subquery(step)));
                     input = base;
@@ -1274,7 +1339,41 @@ impl Query {
         }
         // Merge the fixed domain before downstream stages. Positions,
         // predicates and maps must see the combined sequence exactly once.
-        let selected = if let Some((source, fixed)) = split_set(input) {
+        // A document has one element child. Predicates on its child
+        // record axis therefore share one position counter across batches.
+        let selected = if let Kind::Path(start @ (Start::Focus | Start::Root), steps) = &input.kind
+            && let [root, record, rest @ ..] = steps.as_slice()
+            && [root, record].iter().all(|s| {
+                !s.deep
+                    && s.axis == Axis::Child
+                    && matches!(
+                        s.test,
+                        Test::Name(_) | Test::Wildcard { .. } | Test::Element(..)
+                    )
+            })
+            && root.predicates.is_empty()
+            && record.predicates.iter().any(uses_position)
+            && record.predicates.iter().all(boolean_filter)
+            && rest.iter().all(|s| {
+                matches!(s.axis, Axis::Child | Axis::Attribute | Axis::Descendant)
+                    && s.predicates.iter().all(local)
+            }) {
+            if !rest.is_empty() {
+                stages.push(Operation::Map(subquery(&Expr {
+                    offset: input.offset,
+                    kind: Kind::Path(Start::Focus, rest.to_vec()),
+                })));
+            }
+            for predicate in record.predicates.iter().rev() {
+                stages.push(Operation::Filter(subquery(predicate)));
+            }
+            let mut record = record.clone();
+            record.predicates.clear();
+            subquery(&Expr {
+                offset: input.offset,
+                kind: Kind::Path(start.clone(), vec![root.clone(), record]),
+            })
+        } else if let Some((source, fixed)) = split_set(input) {
             // Source nodes predate stylesheet globals. A copy instead
             // belongs to a new tree created when that operand is evaluated.
             let first = set_operands(input).is_some_and(|(_,a,b)|
