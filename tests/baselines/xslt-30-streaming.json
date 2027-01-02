@@ -1,5 +1,5 @@
 {
-  "base_commit": "1ee004fe213ebce822b6c7af349b205827d36a28",
+  "base_commit": "451aa84f06908da6357b9449c97ad6952c378868",
   "config": {
     "backend": "native",
     "catalog_order_sha256": "c8e75eedc7aca671b7812914adac80e3179bfcff4ca3814a2825870cc51dd2e8",
@@ -20,9 +20,9 @@
   "counts": {
     "FAIL": 556,
     "NA": 1120,
-    "PASS": 7940,
+    "PASS": 7968,
     "SKIP": 2486,
-    "UNSUPPORTED": 2499
+    "UNSUPPORTED": 2471
   },
   "reasons": {
     "SKIP: excludes feature XPath_3.1": 1,
@@ -117,7 +117,7 @@
     "UNSUPPORTED: mode @warning-on-no-match": 9,
     "UNSUPPORTED: mode content": 1,
     "UNSUPPORTED: next-match content": 2,
-    "UNSUPPORTED: no incremental input plan": 1175,
+    "UNSUPPORTED: no incremental input plan": 1147,
     "UNSUPPORTED: non-atomic static binding": 4,
     "UNSUPPORTED: output-character @char": 1,
     "UNSUPPORTED: package @package": 1,
@@ -296,7 +296,7 @@
     "sf-head": "PPPPPPPPPPPPPPPUUUUUUU",
     "sf-index-of": "UUUUUUUUU",
     "sf-innermost": "UP",
-    "sf-insert-before": "UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU",
+    "sf-insert-before": "PPUPPPPUPUPPPPPUUUUUUUPUPUPPUPPPPUPUPPPPPUUUUUUUPUPU",
     "sf-max": "PPPPPPPPPPUUPPPPPPPUPPPPPUUPUUUUUUUUPP",
     "sf-min": "PPPPPPPPPPUUPPPPPPPUPPPPPUUPUUUUUUUUPP",
     "sf-not": "UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUP",
@@ -405,11 +405,11 @@
     "xsl-document": "PPPPPPPPPPPPPPPPPPPPPPPPP",
     "xslt-compat": "SSSSSSSSSSSSS"
   },
-  "source_sha256": "02b5de81693bd7c89a3581572744950a341729d53ce15d212c564dade1e8a113",
+  "source_sha256": "f4a8c18613ac4f04a40da34d768271705cff12945bf8dfa303426fbc256bcbcc",
   "streaming": {
     "counts": {
-      "reader": 704,
-      "reader_error": 2,
+      "reader": 731,
+      "reader_error": 3,
       "static_error": 67
     },
     "passes": {
@@ -469,6 +469,34 @@
       "sf-head/sf-head-021": "reader",
       "sf-head/sf-head-022": "reader",
       "sf-innermost/sf-innermost-901": "static_error",
+      "sf-insert-before/sf-insert-before-001": "reader",
+      "sf-insert-before/sf-insert-before-002": "reader",
+      "sf-insert-before/sf-insert-before-010": "reader",
+      "sf-insert-before/sf-insert-before-011": "reader_error",
+      "sf-insert-before/sf-insert-before-012": "reader",
+      "sf-insert-before/sf-insert-before-013": "reader",
+      "sf-insert-before/sf-insert-before-015": "reader",
+      "sf-insert-before/sf-insert-before-017": "reader",
+      "sf-insert-before/sf-insert-before-018": "reader",
+      "sf-insert-before/sf-insert-before-020": "reader",
+      "sf-insert-before/sf-insert-before-021": "reader",
+      "sf-insert-before/sf-insert-before-022": "reader",
+      "sf-insert-before/sf-insert-before-040": "reader",
+      "sf-insert-before/sf-insert-before-042": "reader",
+      "sf-insert-before/sf-insert-before-101": "reader",
+      "sf-insert-before/sf-insert-before-102": "reader",
+      "sf-insert-before/sf-insert-before-110": "reader",
+      "sf-insert-before/sf-insert-before-111": "reader",
+      "sf-insert-before/sf-insert-before-112": "reader",
+      "sf-insert-before/sf-insert-before-113": "reader",
+      "sf-insert-before/sf-insert-before-115": "reader",
+      "sf-insert-before/sf-insert-before-117": "reader",
+      "sf-insert-before/sf-insert-before-118": "reader",
+      "sf-insert-before/sf-insert-before-120": "reader",
+      "sf-insert-before/sf-insert-before-121": "reader",
+      "sf-insert-before/sf-insert-before-122": "reader",
+      "sf-insert-before/sf-insert-before-140": "reader",
+      "sf-insert-before/sf-insert-before-142": "reader",
       "sf-max/sf-max-003": "reader",
       "sf-max/sf-max-004": "reader",
       "sf-max/sf-max-005": "reader",

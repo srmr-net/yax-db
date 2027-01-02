@@ -379,12 +379,31 @@ struct Stage {
     operation: Operation,
 }
 enum Operation {
-    Bounds { remove: bool, args: Vec<Query> },
+    Bounds {
+        remove: bool,
+        args: Vec<Query>,
+    },
+    InsertPlan {
+        position: Query,
+        fixed: Query,
+        stream_target: bool,
+    },
+    Insert {
+        remaining: usize,
+        before: super::Sequence<'static>,
+        after: super::Sequence<'static>,
+    },
     Slice(f64, f64),
     Omit(i64),
     Filter(Query),
     Map(Query),
 }
+fn insertion_point(remaining: &mut usize, len: usize, finish: bool) -> Option<usize> {
+    let offset = (*remaining).min(len);
+    *remaining -= offset;
+    (finish || *remaining == 0).then_some(offset)
+}
+
 impl Stage {
     fn keep(&mut self) -> bool {
         self.seen += 1;
@@ -399,13 +418,32 @@ impl Stage {
     }
 }
 impl Window {
-    pub(crate) fn initialize<'a, E>(
+    pub(crate) fn initialize<E>(
         &mut self,
-        mut evaluate: impl FnMut(&Query) -> Result<super::Sequence<'a>, E>,
+        mut evaluate: impl FnMut(&Query) -> Result<super::Sequence<'static>, E>,
         fault: impl Fn((super::ErrorCode, &'static str)) -> E,
     ) -> Result<(), E> {
         for stage in &mut self.0 {
-            if let Operation::Bounds { remove, args } = &stage.operation {
+            if let Operation::InsertPlan {
+                position,
+                fixed,
+                stream_target,
+            } = &stage.operation
+            {
+                let pos = super::functions::integer(&evaluate(position)?).map_err(&fault)?;
+                let index = usize::try_from(pos.max(1) - 1).unwrap_or(usize::MAX);
+                let mut before = evaluate(fixed)?;
+                let (remaining, after) = if *stream_target {
+                    (index, Vec::new())
+                } else {
+                    (0, before.split_off(index.min(before.len())))
+                };
+                stage.operation = Operation::Insert {
+                    remaining,
+                    before,
+                    after,
+                };
+            } else if let Operation::Bounds { remove, args } = &stage.operation {
                 let bounds = args
                     .iter()
                     .map(&mut evaluate)
@@ -425,14 +463,35 @@ impl Window {
             .iter()
             .all(|stage| !matches!(stage.operation, Operation::Filter(_) | Operation::Map(_)))
     }
-    pub(crate) fn apply<'a, E>(
+    pub(crate) fn apply<E>(
         &mut self,
-        mut items: super::Sequence<'a>,
-        mut evaluate: impl FnMut(&Query, super::Item<'a>, usize) -> Result<super::Sequence<'a>, E>,
+        mut items: super::Sequence<'static>,
+        finish: bool,
+        mut evaluate: impl FnMut(
+            &Query,
+            super::Item<'static>,
+            usize,
+        ) -> Result<super::Sequence<'static>, E>,
         fault: impl Fn() -> E,
-    ) -> Result<super::Sequence<'a>, E> {
+    ) -> Result<super::Sequence<'static>, E> {
         for stage in &mut self.0 {
-            match &stage.operation {
+            match &mut stage.operation {
+                Operation::Insert {
+                    remaining,
+                    before,
+                    after,
+                } => {
+                    // At EOF an out-of-range insertion becomes an append. Pass
+                    // it through every downstream stage before flushing that stage.
+                    if let Some(index) = insertion_point(remaining, items.len(), finish)
+                        && !before.is_empty()
+                    {
+                        items.splice(index..index, before.drain(..));
+                    }
+                    if finish {
+                        items.append(after);
+                    }
+                }
                 Operation::Filter(query) => {
                     let mut result = Vec::new();
                     for item in items {
@@ -588,6 +647,32 @@ impl Query {
                 Kind::Binary(op, base, step) if op == "!" && local(step) => {
                     stages.push(Operation::Map(subquery(step)));
                     input = base;
+                }
+                Kind::Call(n, args) if n == "insert-before" => {
+                    let [target, position, inserts] = args.as_slice() else {
+                        return None;
+                    };
+                    let position = subquery(position);
+                    if !position.source_independent() {
+                        return None;
+                    }
+                    let stream_target = subquery(inserts).source_independent();
+                    let (source, fixed) = if stream_target {
+                        (target, inserts)
+                    } else {
+                        (inserts, target)
+                    };
+                    let fixed = subquery(fixed);
+                    if !fixed.source_independent() {
+                        return None;
+                    }
+                    stages.push(Operation::InsertPlan {
+                        position,
+                        fixed,
+                        stream_target,
+                    });
+                    has_window = true;
+                    input = source;
                 }
                 Kind::Call(n, args)
                     if matches!(n.as_str(), "head" | "tail" | "subsequence" | "remove") =>
@@ -847,17 +932,31 @@ impl Reduction<'_> {
         if self.satisfied() {
             return;
         }
-        if event_set(&self.select.expr, Some(path)) == Some(true)
-            && self
-                .window
-                .as_mut()
-                .is_none_or(|w| w.0.iter_mut().all(Stage::keep))
-        {
-            match &mut self.value {
-                Fold::Count(n) => *n += 1,
-                Fold::Exists(_, v) => *v = true,
-                _ => unreachable!(),
+        if event_set(&self.select.expr, Some(path)) != Some(true) {
+            return;
+        }
+        // Inspection folds need only cardinality. Keep descendant matches
+        // on the event path without constructing nodes for them.
+        let mut count = 1;
+        if let Some(window) = &mut self.window {
+            for stage in &mut window.0 {
+                if let Operation::Insert {
+                    remaining, before, ..
+                } = &mut stage.operation
+                {
+                    if insertion_point(remaining, count, false).is_some() {
+                        count += before.len();
+                        before.clear();
+                    }
+                } else {
+                    count = (0..count).filter(|_| stage.keep()).count();
+                }
             }
+        }
+        match &mut self.value {
+            Fold::Count(n) => *n += count,
+            Fold::Exists(_, v) => *v |= count != 0,
+            _ => unreachable!(),
         }
     }
 

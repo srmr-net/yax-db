@@ -679,6 +679,15 @@ to reuse a compiled stylesheet with different bounds. Bounds that read
 the source and predicates requiring the final sequence size still need
 a tree.
 
+`insert-before()` can stream either sequence operand. For
+`insert-before(r/item, $pos, $extra)`, the reader evaluates the position
+and extra items once, then counts input items across batches. Positions
+below one prepend. Positions beyond the sequence append, including on
+empty input. For `insert-before($fixed, 2, r/item)`, the reader splits
+the fixed sequence and emits its two parts around the streamed items.
+Downstream filters, maps and aggregates see the combined sequence.
+The position and the other operand must be independent of the source.
+
 A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
 suffix once, even for an empty document element.
 

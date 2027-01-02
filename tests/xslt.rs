@@ -3953,6 +3953,8 @@ fn stream_window_rejects_focus_dependencies_and_reports_bound_errors() {
     for expr in [
         "subsequence(r/a, count(r/b))",
         "remove(r/a, last())",
+        "insert-before(r/a, 2, r/b)",
+        "insert-before(r/a, count(r/b), 0)",
         "subsequence(r/a, 1)[position() = last()]",
     ] {
         let style = sheet(&format!(
@@ -3965,7 +3967,11 @@ fn stream_window_rejects_focus_dependencies_and_reports_bound_errors() {
             "{expr}"
         );
     }
-    for expr in ["remove(r/a, 1.5)", "subsequence(r/a, (1,2))"] {
+    for expr in [
+        "insert-before(r/a, 1.5, 0)",
+        "remove(r/a, 1.5)",
+        "subsequence(r/a, (1,2))",
+    ] {
         let style = sheet(&format!(
             r#"<x:template match="/"><out><x:value-of select="{expr}"/></out></x:template>"#
         ));
@@ -4006,5 +4012,37 @@ fn stream_window_parameters_are_per_invocation() {
             )
             .unwrap();
         assert_eq!(result.principal.serialize().unwrap(), expected);
+    }
+}
+
+#[test]
+fn stream_insert_before_handles_either_operand_and_flushes_in_order() {
+    for expr in [
+        "insert-before(r/g/a, $pos, $fixed)",
+        "insert-before($fixed, $pos, r/g/a)",
+        "insert-before(r/g/a, -3, (7, 8))",
+        "insert-before(r/g/a, 999999999999999999999999, 7)",
+        "insert-before(r/g/a, 2, ())",
+        "insert-before((), 0, r/g/a)",
+        "insert-before(r/g/a, 3, $fixed)[position() mod 2 = 1]",
+        "insert-before($fixed, 2, r/g/a) ! (number(.) + position())",
+        "insert-before(insert-before(r/g/a, 99, $fixed), 6, 0)",
+        "subsequence(insert-before(r/g/a, 99, $fixed), 4, 2)",
+        "insert-before(tail(r/g/a), 2, $fixed)",
+        "sum(insert-before(r/g/a, 99, $fixed))",
+        "count(insert-before(//a, 99, $fixed))",
+        "count(tail(insert-before($fixed, 2, //a)))",
+        "count(subsequence(insert-before(//a, 2, $fixed), 3, 3))",
+        "exists(insert-before(//a, 3, 0))",
+    ] {
+        let body = format!(
+            r#"<x:param name="pos" select="2"/><x:variable name="fixed" select="(8,9)"/>
+          <x:template match="/"><out><x:value-of select="{expr}" separator="|"/></out></x:template>"#
+        );
+        compare_stream(
+            &body,
+            "<r><g><a>1</a><a>2</a></g><g><a>3</a><a>4</a></g></r>",
+        );
+        compare_stream(&body, "<r/>");
     }
 }

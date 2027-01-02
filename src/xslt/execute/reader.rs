@@ -637,11 +637,13 @@ impl Executable {
             Ok(())
         };
         let apply_window = |window: &mut Option<crate::query::Window>,
-                            items: Sequence<'static>|
+                            items: Sequence<'static>,
+                            finish: bool|
          -> Result<Sequence<'static>> {
             let Some(w) = window else { return Ok(items) };
             w.apply(
                 items,
+                finish,
                 |q, item, pos| initial.at(item, pos, pos).evaluate(q, &globals),
                 || error("FORG0006", "invalid window predicate"),
             )
@@ -739,6 +741,7 @@ impl Executable {
                                 let items = apply_window(
                                     &mut fold.window,
                                     root.evaluate(&fold.select, &globals)?,
+                                    false,
                                 )?;
                                 fold.accept_fixed(items)
                                     .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
@@ -747,6 +750,11 @@ impl Executable {
                     }
                 }
                 for (mut fold, text) in reductions {
+                    if !fold.satisfied() {
+                        let tail = apply_window(&mut fold.window, vec![], true)?;
+                        fold.accept_fixed(tail)
+                            .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
+                    }
                     if let Some(suffix) = fold.suffix.take() {
                         fold.accept_fixed(initial.evaluate(&suffix, &globals)?)
                             .map_err(|e| error(e.to_string(), "streamed suffix"))?;
@@ -832,12 +840,17 @@ impl Executable {
                     };
                     self.render_into(Frame::Body(body, row), &globals, out)
                 };
-                let mut consume = |items: Sequence<'static>, batch: bool| -> Result<bool> {
+                enum Part {
+                    Fixed,
+                    Batch,
+                    End,
+                }
+                let mut consume = |items: Sequence<'static>, part: Part| -> Result<bool> {
                     if stopped {
                         return Ok(true);
                     }
-                    let items = if batch {
-                        apply_window(&mut window, items)?
+                    let items = if !matches!(part, Part::Fixed) {
+                        apply_window(&mut window, items, matches!(part, Part::End))?
                     } else {
                         items
                     };
@@ -909,7 +922,7 @@ impl Executable {
                     Ok(stopped)
                 };
                 let mut done = if let Some(q) = prefix {
-                    consume(initial.evaluate(&q, &globals)?, false)?
+                    consume(initial.evaluate(&q, &globals)?, Part::Fixed)?
                 } else {
                     false
                 };
@@ -922,11 +935,14 @@ impl Executable {
                     let view = self.program.whitespace.prepare(&source)?;
                     globals.start_record(&view.root, plan.accumulators, &carry);
                     let root = initial.at(Item::Node(view.root.clone()), 1, 1);
-                    done = consume(root.evaluate(&select, &globals)?, true)?;
+                    done = consume(root.evaluate(&select, &globals)?, Part::Batch)?;
                     globals.finish_record(&view.root, plan.accumulators, &mut carry)?;
                 }
+                if !done {
+                    done = consume(vec![], Part::End)?;
+                }
                 if !done && let Some(q) = suffix {
-                    consume(initial.evaluate(&q, &globals)?, false)?;
+                    consume(initial.evaluate(&q, &globals)?, Part::Fixed)?;
                 }
                 if let Some(grouping) = grouping {
                     for group in grouping.finish() {

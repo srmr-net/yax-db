@@ -189,7 +189,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Adjacent and pattern groups release completed groups. Non-adjacent
   `group-by` keeps group members until the end of input.
   The [streaming regression baseline](xslt-conformance.md#streaming-regression-baseline)
-  tracks 7,940 passes, including 706 through the reader and 67 expected
+  tracks 7,968 passes, including 734 through the reader and 67 expected
   static errors on streaming cases. CI checks the execution category of
   each passing streaming case.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)
