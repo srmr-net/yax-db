@@ -10,8 +10,18 @@ enum Input<R> {
     Merge(HashMap<String, R>),
 }
 
+struct Guard<'s> {
+    test: &'s Query,
+    event: Option<(Query, bool)>,
+    found: bool,
+    body: &'s [Instruction],
+}
+
 enum Action<'s> {
-    Reduce(Vec<(crate::query::Reduction<'s>, bool)>),
+    Choose(Vec<(Query, Plan<'s>)>, Box<Plan<'s>>),
+    Inspect(Vec<Guard<'s>>, &'s [Instruction]),
+    Fixed(&'s [Instruction]),
+    Reduce(Vec<(crate::query::Reduction<'s>, Option<&'s [Segment]>)>),
     Merge(&'s Merge),
     Sequence,
     Copy(bool),
@@ -290,6 +300,86 @@ impl Executable {
                 accumulators: names,
             });
         }
+        self.plan_body(body, mode, names, wrappers, root)
+    }
+
+    fn plan_body<'s>(
+        &'s self,
+        mut body: &'s [Instruction],
+        mode: Mode,
+        names: &'s AccumulatorNames,
+        wrappers: Vec<&'s Instruction>,
+        root: Option<(&'s Query, &'s QName, usize)>,
+    ) -> Option<Plan<'s>> {
+        if let [Instruction::Choose(arms, fallback)] = body {
+            let fixed = |body: &[Instruction]| {
+                body.iter().all(|ins| match ins {
+                    Instruction::Sequence(q) => q.source_independent(),
+                    Instruction::Value(q, sep) => q.source_independent() && constant_parts(sep),
+                    _ => literal_body(std::slice::from_ref(ins)),
+                })
+            };
+            let action = if arms.iter().all(|(test, _)| test.source_independent()) {
+                let branch = |mut part: &'s [Instruction]| {
+                    let mut wrappers = wrappers.clone();
+                    while let [ins] = part
+                        && let Some(inner) = wrapper_body(ins)
+                    {
+                        wrappers.push(ins);
+                        part = inner;
+                    }
+                    if fixed(part) {
+                        return Some(Plan {
+                            root: None,
+                            wrappers,
+                            select: None,
+                            action: Action::Fixed(part),
+                            mode: mode.clone(),
+                            accumulators: names,
+                        });
+                    }
+                    self.plan_body(part, mode.clone(), names, wrappers, None)
+                };
+                let plans = arms
+                    .iter()
+                    .map(|(q, b)| Some((q.clone(), branch(b)?)))
+                    .collect::<Option<Vec<_>>>()?;
+                Action::Choose(plans, Box::new(branch(fallback)?))
+            } else {
+                // Once a test reads the document, no branch can read it again.
+                if !fixed(fallback) {
+                    return None;
+                }
+                let guards = arms
+                    .iter()
+                    .map(|(test, b)| {
+                        if !fixed(b) {
+                            return None;
+                        }
+                        let event = if test.source_independent() {
+                            None
+                        } else {
+                            Some(test.event_test()?)
+                        };
+                        Some(Guard {
+                            test,
+                            event,
+                            found: false,
+                            body: b,
+                        })
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Action::Inspect(guards, fallback)
+            };
+            return Some(Plan {
+                root: None,
+                wrappers,
+                select: None,
+                action,
+                mode,
+                accumulators: names,
+            });
+        }
         let prongs = match body {
             [Instruction::Fork(prongs)]
                 if !matches!(prongs.as_slice(), [Instruction::Group(..)]) =>
@@ -308,6 +398,32 @@ impl Executable {
             _ => &[],
         };
         if !prongs.is_empty() && names.is_empty() {
+            if let [Instruction::Sequence(q) | Instruction::Value(q, _)] = prongs
+                && let Some((test, yes, no)) = q.conditional_reductions()
+            {
+                let sep = match &prongs[0] {
+                    Instruction::Value(_, sep) if constant_parts(sep) => Some(sep.as_slice()),
+                    Instruction::Sequence(_) => None,
+                    _ => return None,
+                };
+                let branch = |fold| Plan {
+                    root: None,
+                    wrappers: wrappers.clone(),
+                    select: None,
+                    action: Action::Reduce(vec![(fold, sep)]),
+                    mode: mode.clone(),
+                    accumulators: names,
+                };
+                let action = Action::Choose(vec![(test, branch(yes))], Box::new(branch(no)));
+                return Some(Plan {
+                    root: None,
+                    wrappers,
+                    select: None,
+                    action,
+                    mode,
+                    accumulators: names,
+                });
+            }
             let reductions = prongs
                 .iter()
                 .map(|prong| {
@@ -316,14 +432,14 @@ impl Executable {
                         p => p,
                     };
                     match prong {
-                        Instruction::Sequence(q) => Some((q.reduction()?, false)),
+                        Instruction::Sequence(q) => Some((q.reduction()?, None)),
                         Instruction::Build(c) if matches!(c.kind, Constructor::CopyOf) => {
-                            Some((c.select.as_ref()?.reduction()?, false))
+                            Some((c.select.as_ref()?.reduction()?, None))
                         }
                         Instruction::Value(q, sep)
                             if sep.iter().all(|s| matches!(s, Segment::Text(_))) =>
                         {
-                            Some((q.reduction()?, true))
+                            Some((q.reduction()?, Some(sep.as_slice())))
                         }
                         _ => None,
                     }
@@ -603,7 +719,7 @@ impl Executable {
         &self,
         input: Input<R>,
         options: Options,
-        plan: Plan<'_>,
+        mut plan: Plan<'_>,
         supplied: Values<'static>,
         mut writer: Option<&mut dyn Write>,
     ) -> Result<Document> {
@@ -627,6 +743,20 @@ impl Executable {
             options.disable_evaluation,
             Default::default(),
         )?;
+        let test = |q: &Query| -> Result<bool> {
+            crate::query::effective_boolean(&initial.evaluate(q, &globals)?)
+                .ok_or_else(|| error("FORG0006", "invalid effective boolean value for test"))
+        };
+        while let Action::Choose(arms, fallback) = plan.action {
+            let mut selected = *fallback;
+            for (condition, branch) in arms {
+                if test(&condition)? {
+                    selected = branch;
+                    break;
+                }
+            }
+            plan = selected;
+        }
         let initialize = |window: &mut Option<crate::query::Window>| -> Result<()> {
             if let Some(w) = window {
                 w.initialize(
@@ -705,13 +835,42 @@ impl Executable {
                     drain(&mut out)
                 })?;
             }
+            Input::Single(input)
+                if matches!(plan.action, Action::Fixed(_) | Action::Inspect(..)) =>
+            {
+                let (mut guards, mut selected) = match plan.action {
+                    Action::Fixed(body) => (vec![], body),
+                    Action::Inspect(guards, fallback) => (guards, fallback),
+                    _ => unreachable!(),
+                };
+                Document::walk_elements(input, |path| {
+                    for guard in &mut guards {
+                        if let Some((q, _)) = &guard.event {
+                            guard.found = guard.found || q.matches_event(path);
+                        }
+                    }
+                })
+                .map_err(invalid)?;
+                for guard in guards {
+                    let pass = match guard.event {
+                        Some((_, invert)) => guard.found != invert,
+                        None => test(guard.test)?,
+                    };
+                    if pass {
+                        selected = guard.body;
+                        break;
+                    }
+                }
+                self.render_into(Frame::Body(selected, initial.clone()), &globals, &mut out)?;
+            }
             Input::Single(input) if matches!(plan.action, Action::Reduce(_)) => {
                 let Action::Reduce(mut reductions) = plan.action else {
                     unreachable!()
                 };
                 for (fold, _) in &mut reductions {
-                    initialize(&mut fold.window)?;
-                    if let Some(prefix) = fold.prefix.take() {
+                    fold.batch.resolve(test)?;
+                    initialize(&mut fold.batch.window)?;
+                    if let Some(prefix) = fold.batch.prefix.take() {
                         fold.accept_fixed(initial.evaluate(&prefix, &globals)?)
                             .map_err(|e| error(e.to_string(), "streamed prefix"))?;
                     }
@@ -739,8 +898,8 @@ impl Executable {
                         for (fold, _) in &mut reductions {
                             if !fold.satisfied() {
                                 let items = apply_window(
-                                    &mut fold.window,
-                                    root.evaluate(&fold.select, &globals)?,
+                                    &mut fold.batch.window,
+                                    root.evaluate(&fold.batch.query, &globals)?,
                                     false,
                                 )?;
                                 fold.accept_fixed(items)
@@ -749,13 +908,13 @@ impl Executable {
                         }
                     }
                 }
-                for (mut fold, text) in reductions {
+                for (mut fold, separator) in reductions {
                     if !fold.satisfied() {
-                        let tail = apply_window(&mut fold.window, vec![], true)?;
+                        let tail = apply_window(&mut fold.batch.window, vec![], true)?;
                         fold.accept_fixed(tail)
                             .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
                     }
-                    if let Some(suffix) = fold.suffix.take() {
+                    if let Some(suffix) = fold.batch.suffix.take() {
                         fold.accept_fixed(initial.evaluate(&suffix, &globals)?)
                             .map_err(|e| error(e.to_string(), "streamed suffix"))?;
                     }
@@ -763,28 +922,32 @@ impl Executable {
                         .finish()
                         .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
                     let values = initial.evaluate(&final_query, &globals)?;
-                    if text {
-                        for value in values {
-                            out.text(&value.string_value())?;
-                        }
+                    if let Some(sep) = separator {
+                        out.text(&Self::simple_content(
+                            values,
+                            &expand(sep, &initial, &globals)?,
+                        )?)?;
                     } else {
                         out.sequence(values)?;
                     }
                 }
             }
             Input::Single(input) => {
+                let mut batch = plan.select.unwrap();
+                batch.resolve(test)?;
+                let split = if plan.accumulators.is_empty() {
+                    batch.depth().expect("checked batch")
+                } else {
+                    2
+                };
                 let crate::query::Batch {
                     query: select,
                     mut window,
                     prefix,
                     suffix,
-                } = plan.select.unwrap();
+                    ..
+                } = batch;
                 initialize(&mut window)?;
-                let split = if plan.accumulators.is_empty() {
-                    select.record_depth()
-                } else {
-                    2
-                };
                 let mut records =
                     Document::record_batches(input, split, plan.root.is_some()).map_err(invalid)?;
                 if let Some((name, outer)) = plan.root {
@@ -871,7 +1034,11 @@ impl Executable {
                                 }
                                 continue;
                             }
-                            Action::Merge(_) | Action::Reduce(_) => unreachable!(),
+                            Action::Choose(..)
+                            | Action::Inspect(..)
+                            | Action::Fixed(_)
+                            | Action::Merge(_)
+                            | Action::Reduce(_) => unreachable!(),
                             Action::Sequence => out.sequence(vec![row.item.unwrap()])?,
                             Action::Copy(preserve) => {
                                 out.append(vec![row.item.unwrap()], true, *preserve)?

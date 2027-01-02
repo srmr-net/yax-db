@@ -55,6 +55,27 @@ impl Query {
         self.batch_depth().expect("checked incremental selection")
     }
 
+    pub(crate) fn event_test(&self) -> Option<(Query, bool)> {
+        let (expr, invert) = match &self.expr.kind {
+            Kind::Call(n, args) if matches!(n.as_str(), "exists" | "empty" | "boolean") => {
+                (args.first()?, n == "empty")
+            }
+            _ => (self.expr.as_ref(), false),
+        };
+        event_set(expr, None)?;
+        Some((
+            Query {
+                expr: std::sync::Arc::new(expr.clone()),
+                ..self.clone()
+            },
+            invert,
+        ))
+    }
+
+    pub(crate) fn matches_event(&self, path: &[super::QName]) -> bool {
+        event_set(&self.expr, Some(path)) == Some(true)
+    }
+
     pub(crate) fn batch_depth(&self) -> Option<usize> {
         batch_depth(&self.expr)
     }
@@ -100,7 +121,10 @@ impl Query {
                 Kind::Call(n, args)
                     if matches!(
                         n.as_str(),
-                        "concat"
+                        "current-date"
+                            | "current-time"
+                            | "current-dateTime"
+                            | "concat"
                             | "upper-case"
                             | "lower-case"
                             | "true"
@@ -557,12 +581,60 @@ fn split_set(e: &Expr) -> Option<(Expr, Expr)> {
 
 // Evaluate fixed sequence members once even when the XML has no matching
 // records. Variables here are source-independent stylesheet globals.
+struct Choice {
+    test: Query,
+    yes: Batch,
+    no: Batch,
+}
+
 pub(crate) struct Batch {
+    choice: Option<Box<Choice>>,
     pub query: Query,
     pub prefix: Option<Query>,
     pub suffix: Option<Query>,
     pub window: Option<Window>,
 }
+impl Batch {
+    fn plain(query: Query) -> Self {
+        Self {
+            query,
+            choice: None,
+            window: None,
+            prefix: None,
+            suffix: None,
+        }
+    }
+
+    pub(crate) fn resolve<E>(&mut self, test: impl Fn(&Query) -> Result<bool, E>) -> Result<(), E> {
+        while let Some(choice) = self.choice.take() {
+            *self = if test(&choice.test)? {
+                choice.yes
+            } else {
+                choice.no
+            };
+        }
+        Ok(())
+    }
+
+    pub(crate) fn depth(&self) -> Option<usize> {
+        if let Some(c) = &self.choice {
+            return Some(c.yes.depth()?.min(c.no.depth()?));
+        }
+        if matches!(&self.query.expr.kind, Kind::Sequence(v) if v.is_empty()) {
+            return Some(2);
+        }
+        self.query.batch_depth()
+    }
+
+    fn events(&self) -> bool {
+        if let Some(c) = &self.choice {
+            return c.yes.events() && c.no.events();
+        }
+        self.window.as_ref().is_none_or(Window::positional)
+            && event_set(&self.query.expr, None).is_some()
+    }
+}
+
 impl Query {
     pub(crate) fn batch(&self) -> Option<Batch> {
         self.plan_batch(false)
@@ -580,6 +652,40 @@ impl Query {
         }
         if !std::ptr::eq(expr, self.expr.as_ref()) {
             base.expr = std::sync::Arc::new(expr.clone());
+        }
+        if let Kind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } = &expr.kind
+        {
+            let test = self.part(condition);
+            if test.source_independent() {
+                let branch = |e: &Expr| {
+                    let q = self.part(e);
+                    if q.source_independent() {
+                        // Emit once, even if no source records are delivered.
+                        let mut empty = q.clone();
+                        empty.expr = std::sync::Arc::new(Expr {
+                            offset: e.offset,
+                            kind: Kind::Sequence(vec![]),
+                        });
+                        let mut batch = Batch::plain(empty);
+                        batch.prefix = Some(q);
+                        Some(batch)
+                    } else {
+                        q.plan_batch(allow_events)
+                    }
+                };
+                let choice = Choice {
+                    test,
+                    yes: branch(then_branch)?,
+                    no: branch(else_branch)?,
+                };
+                let mut batch = Batch::plain(base);
+                batch.choice = Some(Box::new(choice));
+                return Some(batch);
+            }
         }
         if let Kind::Sequence(items) = &expr.kind {
             let fixed = |e: &Expr| matches!(e.kind, Kind::Variable(_) | Kind::Literal(_));
@@ -620,6 +726,7 @@ impl Query {
             }
         };
         Some(Batch {
+            choice: None,
             query,
             prefix,
             suffix,
@@ -718,12 +825,9 @@ impl Query {
 // Reuse the XPath aggregate implementation so promotion, collation and
 // empty input semantics are identical to normal XPath evaluation.
 pub(crate) struct Reduction<'s> {
-    pub(crate) select: Query,
-    pub(crate) prefix: Option<Query>,
-    pub(crate) suffix: Option<Query>,
+    pub(crate) batch: Batch,
     value: Fold<'s>,
-    depth: Option<usize>,
-    pub(crate) window: Option<Window>,
+    comparison_depth: Option<usize>,
     // Outer scalar calls are evaluated once, after finishing the fold.
     wrappers: Vec<&'s Expr>,
 }
@@ -735,13 +839,67 @@ enum Fold<'s> {
 }
 impl Query {
     pub(crate) fn reduction(&self) -> Option<Reduction<'_>> {
-        let mut expr = self.expr.as_ref();
+        self.reduce_expr(&self.expr)
+    }
+
+    pub(crate) fn conditional_reductions(&self) -> Option<(Query, Reduction<'_>, Reduction<'_>)> {
+        let Kind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } = &self.expr.kind
+        else {
+            return None;
+        };
+        let test = self.part(condition);
+        if !test.source_independent() {
+            return None;
+        }
+        Some((
+            test,
+            self.reduce_expr(then_branch)?,
+            self.reduce_expr(else_branch)?,
+        ))
+    }
+
+    fn part(&self, expr: &Expr) -> Query {
+        Query {
+            expr: std::sync::Arc::new(expr.clone()),
+            ..self.clone()
+        }
+    }
+
+    fn reduce_expr<'s>(&'s self, mut expr: &'s Expr) -> Option<Reduction<'s>> {
+        let fixed_arms = |e: &Expr| match &e.kind {
+            Kind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                !self.part(condition).source_independent()
+                    && self.part(then_branch).source_independent()
+                    && self.part(else_branch).source_independent()
+            }
+            _ => false,
+        };
         let mut wrappers = Vec::new();
         loop {
             let inner = match &expr.kind {
                 Kind::Sequence(items) if items.len() == 1 => {
                     expr = &items[0];
                     continue;
+                }
+                // Fold only the test. Reconstruct the conditional at EOF so
+                // normal XPath evaluation keeps the unselected arm lazy.
+                Kind::If { condition, .. } if fixed_arms(expr) => condition.as_ref(),
+                Kind::Call(n, args)
+                    if matches!(
+                        n.as_str(),
+                        "count" | "sum" | "avg" | "min" | "max" | "exists" | "empty"
+                    ) && args.len() == 1
+                        && fixed_arms(&args[0]) =>
+                {
+                    &args[0]
                 }
                 Kind::Constructor(_, e) | Kind::Unary(_, e) => e.as_ref(),
                 Kind::Call(n, args)
@@ -768,6 +926,17 @@ impl Query {
             wrappers.push(expr);
             expr = inner;
         }
+        if matches!(expr.kind, Kind::Path(..))
+            && matches!(wrappers.last().map(|e| &e.kind), Some(Kind::If { .. }))
+        {
+            let batch = self.part(expr).plan_batch(true)?;
+            return Some(Reduction {
+                batch,
+                value: Fold::Exists(false, false),
+                comparison_depth: None,
+                wrappers,
+            });
+        }
         if let Kind::Binary(op, a, b) = &expr.kind
             && matches!(op.as_str(), "=" | "!=" | "<" | ">" | "<=" | ">=")
         {
@@ -779,15 +948,12 @@ impl Query {
                 _ => return None,
             };
             return Some(Reduction {
-                select: Query {
+                batch: Batch::plain(Query {
                     expr: std::sync::Arc::new(expr.clone()),
                     ..self.clone()
-                },
+                }),
                 value: Fold::Comparison(false),
-                depth: Some(depth),
-                window: None,
-                prefix: None,
-                suffix: None,
+                comparison_depth: Some(depth),
                 wrappers,
             });
         }
@@ -815,27 +981,14 @@ impl Query {
             ),
             _ => return None,
         };
-        let Batch {
-            query: select,
-            window,
-            prefix,
-            suffix,
-        } = select.plan_batch(true).unwrap_or(Batch {
-            query: select,
-            window: None,
-            prefix: None,
-            suffix: None,
-        });
+        let batch = select.plan_batch(true)?;
         let fold = Reduction {
-            window,
-            prefix,
-            suffix,
-            depth: select.batch_depth(),
-            select,
+            batch,
+            comparison_depth: None,
             value,
             wrappers,
         };
-        (fold.events() || fold.depth.is_some()).then_some(fold)
+        (fold.events() || fold.depth().is_some()).then_some(fold)
     }
 }
 // Set membership is evaluated once for each start event. This preserves
@@ -900,7 +1053,7 @@ fn event_set(expr: &Expr, path: Option<&[super::QName]>) -> Option<bool> {
 
 impl Reduction<'_> {
     pub(crate) fn depth(&self) -> Option<usize> {
-        self.depth
+        self.comparison_depth.or_else(|| self.batch.depth())
     }
     pub(crate) fn finish(self) -> Result<Query, super::ErrorCode> {
         let value = Self::finish_value(self.value)?;
@@ -912,6 +1065,7 @@ impl Reduction<'_> {
             let mut outer = (*wrapper).clone();
             match &mut outer.kind {
                 Kind::Constructor(_, e) | Kind::Unary(_, e) => **e = current,
+                Kind::If { condition, .. } => **condition = current,
                 Kind::Call(_, args) => args[0] = current,
                 _ => unreachable!(),
             }
@@ -919,26 +1073,24 @@ impl Reduction<'_> {
         }
         Ok(Query {
             expr: std::sync::Arc::new(current),
-            ..self.select
+            ..self.batch.query
         })
     }
 
     pub(crate) fn events(&self) -> bool {
-        self.window.as_ref().is_none_or(Window::positional)
-            && !matches!(self.value, Fold::Numeric(_))
-            && event_set(&self.select.expr, None).is_some()
+        matches!(self.value, Fold::Count(_) | Fold::Exists(..)) && self.batch.events()
     }
     pub(crate) fn start_element(&mut self, path: &[super::QName]) {
         if self.satisfied() {
             return;
         }
-        if event_set(&self.select.expr, Some(path)) != Some(true) {
+        if !self.batch.query.matches_event(path) {
             return;
         }
         // Inspection folds need only cardinality. Keep descendant matches
         // on the event path without constructing nodes for them.
         let mut count = 1;
-        if let Some(window) = &mut self.window {
+        if let Some(window) = &mut self.batch.window {
             for stage in &mut window.0 {
                 if let Operation::Insert {
                     remaining, before, ..

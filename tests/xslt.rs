@@ -4046,3 +4046,61 @@ fn stream_insert_before_handles_either_operand_and_flushes_in_order() {
         compare_stream(&body, "<r/>");
     }
 }
+
+#[test]
+fn stream_conditionals_select_one_branch_per_document() {
+    for inner in [
+        r#"<x:value-of select="if ($flag) then count(//b) else sum(r/a)"/>"#,
+        r#"<x:value-of select="if (exists(//a)) then (1,2) else (3,4)" separator="|"/>"#,
+        r#"<x:value-of select="if (//a) then 5 else 6"/>"#,
+        r#"<x:value-of select="count(if (//a) then (1,2) else ())"/>"#,
+        r#"<x:value-of select="if (r/a = 2) then 1 else 0"/>"#,
+        r#"<x:if test="$flag"><x:value-of select="sum(r/a)"/></x:if>"#,
+        r#"<x:choose><x:when test="$flag"><yes><x:value-of select="count(//a)"/></yes></x:when><x:otherwise><no><x:value-of select="tail(r/a)"/></no></x:otherwise></x:choose>"#,
+        r#"<x:choose><x:when test="$flag"><ok/></x:when><x:when test="not($flag)"><no/></x:when><x:when test="1 idiv 0"><bad/></x:when></x:choose>"#,
+        r#"<x:choose><x:when test="exists(//a)"><found/></x:when><x:when test="$flag"><other/></x:when><x:otherwise><none/></x:otherwise></x:choose>"#,
+        r#"<x:if test="empty(//a)"><missing/></x:if>"#,
+        r#"<x:value-of select="if ($flag) then (9,8) else tail(r/a)"/>"#,
+        r#"<x:value-of select="if ($flag) then subsequence(r/a, 2) else if (not($flag)) then r/b else 1 idiv 0"/>"#,
+        r#"<x:value-of select="count(if ($flag) then //a else //b)"/>"#,
+        r#"<x:value-of select="sum(if ($flag) then (7,8) else r/a)"/>"#,
+        r#"<x:for-each select="if ($flag) then r/a else ()"><v><x:value-of select="."/></v></x:for-each>"#,
+    ] {
+        for flag in ["true()", "false()"] {
+            let body = format!(
+                r#"<x:param name="flag" select="{flag}"/><x:template match="/"><out>{inner}</out></x:template>"#
+            );
+            compare_stream(&body, "<r><a>1</a><b>3</b><a>2</a></r>");
+            compare_stream(&body, "<r/>");
+        }
+    }
+}
+
+#[test]
+fn stream_conditional_errors_and_consumption_limits() {
+    let compile = |inner: &str| {
+        Compiler::compile(&sheet(&format!(
+            r#"<x:template match="/"><out>{inner}</out></x:template>"#
+        )))
+        .unwrap()
+    };
+    let opts = Options::default();
+    let exe = compile(r#"<x:if test="(1,2)"><yes/></x:if>"#);
+    assert!(exe.streams_input(&opts));
+    assert_eq!(
+        exe.transform_reader("<r/>".as_bytes(), opts.clone())
+            .unwrap_err()
+            .code,
+        "FORG0006"
+    );
+    let exe = compile(r#"<x:if test="exists(//a)"><yes/></x:if>"#);
+    assert!(exe.streams_input(&opts));
+    assert_eq!(
+        exe.transform_reader("<r><a/></bad>".as_bytes(), opts.clone())
+            .unwrap_err()
+            .code,
+        "FODC0006"
+    );
+    let exe = compile(r#"<x:if test="exists(//a)"><x:value-of select="r/b"/></x:if>"#);
+    assert!(!exe.streams_input(&opts));
+}

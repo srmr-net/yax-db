@@ -180,6 +180,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Stream eligible grouping, dynamic XML wrappers, attribute sets and nested XPath set operations.
 - [x] Stream nested sequence windows with dynamic bounds, positional filters and simple maps.
 - [x] Stream either sequence operand of `insert-before()` with a dynamic position.
+- [x] Add [conditional execution](docs/xslt-design.md#conditional-execution) for streaming `xsl:if`, `xsl:choose` and XPath `if`.
 - [ ] Extend reader plans to more descendant selections and multiple consuming branches. Complete XSLT instruction analysis, general event-driven dispatch and fork buffering before enabling streaming by default.
 - [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
 - [ ] Optimize tail calls and extend streamability checks for stylesheet functions.

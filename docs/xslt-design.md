@@ -691,6 +691,28 @@ The position and the other operand must be independent of the source.
 A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
 suffix once, even for an empty document element.
 
+### Conditional execution
+
+For `xsl:if`, `xsl:choose` and XPath `if`, the reader can choose a plan
+before reading XML when the test depends only on stylesheet parameters,
+global variables or other source-independent expressions. It tests
+`xsl:when` arms in order and initializes only the selected branch. A
+constant result is emitted once, including when the source has no
+matching records.
+
+For `if ($flag) then count(//item) else sum(r/price)`, only the chosen
+aggregate runs. For `if (r/price = 0) then "free" else "paid"`, the
+comparison runs across batches. The reader uses its final result to
+evaluate the selected expression once, preserving XPath error handling
+and `xsl:value-of` separators.
+
+An element existence test such as `exists(//item)` can instead inspect
+start events. In that case the selected body must be independent of the
+source. The reader validates the rest of the XML even after a match.
+A test that consumes the document followed by a second traversal still
+requires tree execution. Conditions within a record use the ordinary
+XPath evaluator and can inspect that record.
+
 ### XPath classification
 
 The classifier tracks two properties from the [XSLT streamability rules](https://www.w3.org/TR/xslt-30/#streamability).
