@@ -186,6 +186,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Incremental XPath plans](xslt-design.md#incremental-xpath-plans) cover
   general comparisons with literals, scalar calls around aggregates,
   dynamic sequence windows, dynamic element wrappers and nested set operations.
+  [Streamed sets](xslt-design.md#streamed-set-operations) combine
+  constructed and source nodes before positional filtering. Ancestor
+  name and attribute sets retain shared element headers until EOF.
   [Descendant selections](xslt-design.md#descendant-selections) retain
   each outermost matching subtree, including overlapping matches.
   [Array constructors](xslt-design.md#array-constructors) support one
@@ -197,7 +200,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Adjacent and pattern groups release completed groups. Non-adjacent
   `group-by` keeps group members until the end of input.
   The [streaming regression baseline](xslt-conformance.md#streaming-regression-baseline)
-  tracks 8,078 passes, including 843 through the reader and 68 expected
+  tracks 8,197 passes, including 961 through the reader and 69 expected
   static errors on streaming cases. CI checks the execution category of
   each passing streaming case.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)

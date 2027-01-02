@@ -4245,3 +4245,75 @@ fn streamed_group_cannot_be_consumed_by_a_nested_loop() {
     );
     Compiler::compile_streaming(&style.replace("current-group()[$n]", "$n")).unwrap();
 }
+
+#[test]
+fn stream_sets_apply_filters_and_maps_after_combining_domains() {
+    for expr in [
+        "(r/a | r/b)[position() mod 2 = 0]",
+        "(r/a union $extra)[position() mod 2 = 1]",
+        "($extra | r/a) ! (position() || string(.))",
+        "(r/a except $extra) ! name()",
+        "(r/a intersect $extra) ! name()",
+        "((r/a | $extra) except $extra) ! string(.)",
+        "($extra | r/a)/v",
+        "(r/a | $extra) ! v",
+        "subsequence((//a | $extra), 2, 3)",
+        "count(tail(//a union $extra))",
+        "count((//a | $extra) intersect $extra)",
+        "count((//a | $extra) except //b)",
+        "(//a | //b)[position() lt 4]",
+    ] {
+        let style = format!(
+            r#"<x:variable name="extra" as="element()*"><a><v>8</v></a><a><v>9</v></a></x:variable>
+        <x:template match="/"><o><x:value-of select="{expr}" separator="|"/></o></x:template>"#
+        );
+        compare_stream(&style, "<r><a><v>1</v></a><b>2</b><a><v>3</v></a></r>");
+        compare_stream(&style, "<r/>");
+    }
+}
+
+#[test]
+fn stream_sets_share_ancestor_identity_across_matches() {
+    let xml = r#"<r id="r" xmlns:q="urn:input"><g id="g"><a id="1"/><b id="2"/><a id="3"/></g><g id="h"><q:a id="4"/></g><g id="i"><b/></g></r>"#;
+    for expr in [
+        "(//a/ancestor::* | //b/ancestor::*) ! name()",
+        "(//a/ancestor::* intersect //b/ancestor::*) ! name()",
+        "(//b/ancestor::* except //a/ancestor::*) ! local-name()",
+        "//a/ancestor-or-self::*/@id union //p:a/ancestor-or-self::*/@id",
+        "//b/ancestor::*/@* except //a/ancestor::*/@*",
+        "r/g[1]/a/ancestor::*/@id intersect r/g[3]/b/ancestor::*/@id",
+        "(//a/ancestor::* | $extra) ! name()",
+    ] {
+        let style = format!(
+            r#"<x:variable name="extra" as="element()"><extra/></x:variable>
+        <x:template match="/"><o><x:value-of select="{expr}" separator="|"/></o></x:template>"#
+        );
+        compare_stream(&style, xml);
+        compare_stream(&style, "<r/>");
+    }
+}
+
+#[test]
+fn stream_set_uses_ancestor_headers_within_a_record() {
+    let xml = r#"<r id="1"><g id="2" label="A"><a unit="oz"/><a unit="g"/></g></r>"#;
+    for expr in [
+        "ancestor-or-self::*[@unit]/@unit | ../@* | ancestor::*[@id]/@id",
+        "ancestor-or-self::*/@id intersect ../@*",
+        "ancestor-or-self::*/@id except ../@*",
+    ] {
+        let style = format!(
+            r#"<x:template match="/"><out><x:for-each select="outermost(//a)">
+            <v><x:value-of select="{expr}" separator="|"/></v>
+        </x:for-each></out></x:template>"#
+        );
+        compare_stream(&style, xml);
+    }
+    let style = sheet(
+        r#"<x:mode streamable="yes"/><x:variable name="extra"><a/></x:variable>
+      <x:template match="/"><out><x:copy-of select="($extra | //a)/v"/></out></x:template>"#,
+    );
+    assert_eq!(
+        Compiler::compile_streaming(&style).unwrap_err().code,
+        "XTSE3430"
+    );
+}

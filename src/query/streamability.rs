@@ -200,8 +200,26 @@ impl Query {
     }
 
     pub(crate) fn record_local(&self) -> bool {
-        local(&self.expr)
+        local(&self.expr) || (set_operands(&self.expr).is_some() && spine_attributes(&self.expr))
     }
+}
+
+// A record carries all of its ancestor headers. Predicates here may only
+// inspect those headers, since their child lists may be incomplete.
+fn spine_attributes(e: &Expr) -> bool {
+    if let Some((_, a, b)) = set_operands(e) {
+        return spine_attributes(a) && spine_attributes(b);
+    }
+    let Kind::Path(Start::Focus, steps) = &ungroup(e).kind else {
+        return false;
+    };
+    let Some((attr, parents)) = steps.split_last() else {
+        return false;
+    };
+    attr.axis == Axis::Attribute && !attr.deep && attr.predicates.is_empty()
+        && parents.iter().all(|s| !s.deep && matches!(s.axis, Axis::Parent | Axis::Ancestor | Axis::AncestorOrSelf)
+            && s.predicates.iter().all(|p| matches!(&p.kind,Kind::Path(Start::Focus,path)
+                if matches!(path.as_slice(), [a] if a.axis==Axis::Attribute && !a.deep && a.predicates.is_empty()))))
 }
 
 // Only expressions distributive over ordered, disjoint XML records may
@@ -253,6 +271,7 @@ fn path_depth(mut steps: &[super::parser::Step]) -> Option<usize> {
 pub(crate) struct RecordSplit {
     pub(crate) depth: usize,
     targets: Vec<(usize, Test)>,
+    pub(crate) headers_only: bool,
 }
 
 impl RecordSplit {
@@ -260,6 +279,7 @@ impl RecordSplit {
         Self {
             depth,
             targets: vec![],
+            headers_only: false,
         }
     }
 
@@ -330,6 +350,7 @@ fn path_split(steps: &[super::parser::Step]) -> Option<RecordSplit> {
         return Some(RecordSplit {
             depth: usize::MAX,
             targets: vec![(min, step.test.clone())],
+            headers_only: false,
         });
     }
     None
@@ -544,6 +565,10 @@ enum ArrayUse {
 }
 
 enum Operation {
+    FixedPart {
+        query: Query,
+        first: bool,
+    },
     ArrayPlan {
         before: Vec<Query>,
         after: Vec<Query>,
@@ -606,7 +631,19 @@ impl Window {
         fault: impl Fn((super::ErrorCode, &'static str)) -> E,
     ) -> Result<(), E> {
         for stage in &mut self.0 {
-            if let Operation::ArrayPlan {
+            if let Operation::FixedPart { query, first } = &stage.operation {
+                let values = evaluate(query)?;
+                let (before, after) = if *first {
+                    (values, vec![])
+                } else {
+                    (vec![], values)
+                };
+                stage.operation = Operation::Insert {
+                    remaining: 0,
+                    before,
+                    after,
+                };
+            } else if let Operation::ArrayPlan {
                 before,
                 after,
                 curly,
@@ -683,7 +720,8 @@ impl Window {
         self.0.iter().all(|stage| {
             matches!(
                 stage.operation,
-                Operation::Bounds { .. }
+                Operation::FixedPart { .. }
+                    | Operation::Bounds { .. }
                     | Operation::Slice(..)
                     | Operation::Omit(_)
                     | Operation::InsertPlan { .. }
@@ -775,40 +813,146 @@ impl Window {
     }
 }
 
+fn ungroup(mut e: &Expr) -> &Expr {
+    while let Kind::Sequence(items) = &e.kind
+        && items.len() == 1
+    {
+        e = &items[0];
+    }
+    e
+}
+
+fn set_operands(e: &Expr) -> Option<(&str, &Expr, &Expr)> {
+    let Kind::Binary(op, a, b) = &ungroup(e).kind else {
+        return None;
+    };
+    matches!(op.as_str(), "union" | "|" | "except" | "intersect").then_some((op, a, b))
+}
+
 // Source nodes and constructed stylesheet globals are disjoint trees.
 // Apply the set operator separately to each domain. Keeping the operator
 // on both sides preserves type checks, document order and deduplication,
 // including when the input contains no matching records.
 fn split_set(e: &Expr) -> Option<(Expr, Expr)> {
-    let Kind::Binary(op, a, b) = &e.kind else {
-        return None;
-    };
-    if !matches!(op.as_str(), "union" | "|" | "except" | "intersect") {
-        return None;
+    fn partition(e: &Expr, found: &mut bool) -> Option<(Expr, Expr)> {
+        let e = ungroup(e);
+        if let Some((op, a, b)) = set_operands(e) {
+            let (input_a, fixed_a) = partition(a, found)?;
+            let (input_b, fixed_b) = partition(b, found)?;
+            let part = |a, b| Expr {
+                offset: e.offset,
+                kind: Kind::Binary(op.into(), Box::new(a), Box::new(b)),
+            };
+            return Some((part(input_a, input_b), part(fixed_a, fixed_b)));
+        }
+        let empty = Expr {
+            offset: e.offset,
+            kind: Kind::Sequence(vec![]),
+        };
+        match &e.kind {
+            Kind::Variable(_) => {
+                *found = true;
+                Some((empty, e.clone()))
+            }
+            Kind::Path(Start::Root | Start::Focus, _) => Some((e.clone(), empty)),
+            Kind::Call(n, args)
+                if matches!(n.as_str(), "copy-of" | "snapshot")
+                    && args.len() == 1
+                    && record_split(&args[0]).is_some() =>
+            {
+                Some((e.clone(), empty))
+            }
+            _ => None,
+        }
     }
-    let (input, fixed, left) = match (&a.kind, &b.kind) {
-        (Kind::Path(Start::Root | Start::Focus, _), Kind::Variable(_)) => (a, b, true),
-        (Kind::Variable(_), Kind::Path(Start::Root | Start::Focus, _)) => (b, a, false),
-        _ => return None,
+    let mut found = false;
+    let result = match &e.kind {
+        Kind::Path(Start::Input(base), steps) if set_operands(base).is_some() => {
+            let (input, fixed) = partition(base, &mut found)?;
+            let path = |base| Expr {
+                offset: e.offset,
+                kind: Kind::Path(Start::Input(Box::new(base)), steps.clone()),
+            };
+            (path(input), path(fixed))
+        }
+        _ => {
+            set_operands(e)?;
+            partition(e, &mut found)?
+        }
     };
-    let empty = Box::new(Expr {
-        offset: e.offset,
-        kind: Kind::Sequence(vec![]),
-    });
-    let part = |a, b| Expr {
-        offset: e.offset,
-        kind: Kind::Binary(op.clone(), a, b),
+    found.then_some(result)
+}
+
+// Shared ancestors of distinct records must have the same identity. For
+// name and attribute projections retain a single tree of relevant element
+// headers, including all peers needed by positional child predicates.
+fn ancestor_set(e: &Expr) -> Option<RecordSplit> {
+    let (set, names_only) = match &ungroup(e).kind {
+        Kind::Binary(op, input, step)
+            if op == "!"
+                && matches!(&ungroup(step).kind, Kind::Call(n,args) if args.is_empty() && matches!(n.as_str(),"name"|"local-name"|"namespace-uri")) =>
+        {
+            (input.as_ref(), true)
+        }
+        _ => (e, false),
     };
-    Some(if left {
-        (
-            part(input.clone(), empty.clone()),
-            part(empty, fixed.clone()),
-        )
-    } else {
-        (
-            part(empty.clone(), input.clone()),
-            part(fixed.clone(), empty),
-        )
+    set_operands(set)?;
+    fn positional(e: &Expr) -> bool {
+        match &e.kind {
+            Kind::Literal(_) => true,
+            Kind::Call(n, args) => args.is_empty() && matches!(n.as_str(), "position" | "last"),
+            Kind::Binary(_, a, b) => positional(a) && positional(b),
+            Kind::Sequence(items) => items.iter().all(positional),
+            _ => false,
+        }
+    }
+    fn visit(e: &Expr, names_only: bool, targets: &mut Vec<(usize, Test)>) -> Option<()> {
+        if let Some((_, a, b)) = set_operands(e) {
+            visit(a, names_only, targets)?;
+            return visit(b, names_only, targets);
+        }
+        let steps = match &ungroup(e).kind {
+            Kind::Variable(_) => return Some(()),
+            Kind::Path(Start::Root | Start::Focus, steps) => steps,
+            _ => return None,
+        };
+        let pivot = steps
+            .iter()
+            .position(|s| matches!(s.axis, Axis::Ancestor | Axis::AncestorOrSelf))?;
+        let (down, up) = steps.split_at(pivot);
+        if down.is_empty()
+            || up[0].deep
+            || !up[0].predicates.is_empty()
+            || !(names_only && up.len() == 1
+                || up.len() == 2
+                    && up[1].axis == Axis::Attribute
+                    && !up[1].deep
+                    && up[1].predicates.is_empty())
+        {
+            return None;
+        }
+        for (i, step) in down.iter().enumerate() {
+            if !matches!(step.axis, Axis::Child | Axis::Descendant)
+                || !matches!(
+                    step.test,
+                    Test::Name(_) | Test::Wildcard { .. } | Test::Element(_, None, _)
+                )
+                || !step.predicates.iter().all(positional)
+            {
+                return None;
+            }
+            if i + 1 == down.len() || !step.predicates.is_empty() {
+                targets.push((1, step.test.clone()));
+            }
+        }
+        Some(())
+    }
+    let mut targets = vec![];
+    visit(set, names_only, &mut targets)?;
+    (!targets.is_empty()).then_some(RecordSplit {
+        depth: usize::MAX,
+        targets,
+        headers_only: true,
     })
 }
 
@@ -822,6 +966,7 @@ struct Choice {
 
 pub(crate) struct Batch {
     choice: Option<Box<Choice>>,
+    projection: Option<RecordSplit>,
     pub query: Query,
     pub prefix: Option<Query>,
     pub suffix: Option<Query>,
@@ -864,6 +1009,7 @@ impl Batch {
         Self {
             query,
             choice: None,
+            projection: None,
             window: None,
             prefix: None,
             suffix: None,
@@ -888,7 +1034,9 @@ impl Batch {
         if matches!(&self.query.expr.kind, Kind::Sequence(v) if v.is_empty()) {
             return Some(RecordSplit::fixed(2));
         }
-        self.query.record_split()
+        self.projection
+            .clone()
+            .or_else(|| self.query.record_split())
     }
 
     fn events(&self) -> bool {
@@ -971,15 +1119,12 @@ impl Query {
             suffix = fragment(&items[pivot + 1..]);
             base.expr = std::sync::Arc::new(items[pivot].clone());
         }
-        if prefix.is_none()
-            && suffix.is_none()
-            && let Some((input, fixed)) = split_set(&base.expr)
-        {
-            base.expr = std::sync::Arc::new(input);
-            suffix = Some(Query {
-                expr: std::sync::Arc::new(fixed),
-                ..self.clone()
-            });
+        if !allow_events && let Some(projection) = ancestor_set(&base.expr) {
+            let mut batch = Batch::plain(base);
+            batch.projection = Some(projection);
+            batch.prefix = prefix;
+            batch.suffix = suffix;
+            return Some(batch);
         }
         let (query, window) = match base.window(allow_events) {
             Some((query, w)) => (query, Some(w)),
@@ -992,6 +1137,7 @@ impl Query {
         };
         Some(Batch {
             choice: None,
+            projection: None,
             query,
             prefix,
             suffix,
@@ -1126,9 +1272,36 @@ impl Query {
                 _ => break,
             }
         }
-        if !has_window {
+        // Merge the fixed domain before downstream stages. Positions,
+        // predicates and maps must see the combined sequence exactly once.
+        let selected = if let Some((source, fixed)) = split_set(input) {
+            // Source nodes predate stylesheet globals. A copy instead
+            // belongs to a new tree created when that operand is evaluated.
+            let first = set_operands(input).is_some_and(|(_,a,b)|
+                matches!(ungroup(a).kind,Kind::Variable(_)) &&
+                matches!(&ungroup(b).kind,Kind::Call(n,_) if matches!(n.as_str(),"copy-of"|"snapshot")));
+            stages.push(Operation::FixedPart {
+                query: subquery(&fixed),
+                first,
+            });
+            subquery(&source)
+        } else if !stages.is_empty()
+            && let Kind::Sequence(parts) = &input.kind
+            && let [a, b] = parts.as_slice()
+        {
+            let first = subquery(a).source_independent();
+            let (fixed, source) = if first { (a, b) } else { (b, a) };
+            let query = subquery(fixed);
+            if !query.source_independent() {
+                return None;
+            }
+            stages.push(Operation::FixedPart { query, first });
+            subquery(source)
+        } else if has_window || (!stages.is_empty() && set_operands(input).is_some()) {
+            subquery(input)
+        } else {
             return None;
-        }
+        };
         let window = Window(
             stages
                 .into_iter()
@@ -1136,10 +1309,10 @@ impl Query {
                 .map(|operation| Stage { seen: 0, operation })
                 .collect(),
         );
-        if !(allow_events && window.positional() && event_set(input, None).is_some()) {
-            record_split(input)?;
+        if !(allow_events && window.positional() && event_set(&selected.expr, None).is_some()) {
+            selected.record_split()?;
         }
-        Some((subquery(input), window))
+        Some((selected, window))
     }
 }
 
@@ -1642,6 +1815,22 @@ fn usage(
                 },
                 Start::Root | Start::Focus => focus,
             };
+            // Descending through a union of grounded nodes and overlapping
+            // streamed subtrees is not a scanning path.
+            if value.posture == Crawling
+                && let Start::Input(input) = start
+                && let Some(("union" | "|", a, b)) = set_operands(input)
+                && (classify(a)?.posture == Grounded || classify(b)?.posture == Grounded)
+                && steps.iter().any(|s| {
+                    s.deep
+                        || matches!(
+                            s.axis,
+                            Axis::Child | Axis::Descendant | Axis::DescendantOrSelf
+                        )
+                })
+            {
+                return Some(Usage::FREE);
+            }
             for s in steps {
                 if value.posture == Grounded || value.sweep == FreeRanging {
                     break;
@@ -1704,8 +1893,9 @@ fn usage(
             // the reader retains each outermost match until its end tag.
             let buffered_projection = left.posture == Crawling
                 && right.posture == Grounded
-                && matches!(&step.kind, Kind::Call(n,args) if args.is_empty() &&
-                    matches!(n.as_str(), "data"|"string"|"number"|"copy-of"|"snapshot"|"normalize-space"|"string-length"))
+                && (set_operands(input).is_some() && local(step) && !uses_position(step)
+                    || matches!(&step.kind, Kind::Call(n,args) if args.is_empty() &&
+                    matches!(n.as_str(), "data"|"string"|"number"|"copy-of"|"snapshot"|"normalize-space"|"string-length")))
                 && record_split(input).is_some();
             if right.sweep == FreeRanging
                 || (right.sweep == Consuming

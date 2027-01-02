@@ -198,6 +198,7 @@ impl Document {
             Some(plan) => (None, plan.depth),
             None => (None, 0),
         };
+        let mut opened = 0;
         let mut path = Vec::new();
         let mut seen_root = false;
         let mut ancestors = Vec::new();
@@ -219,6 +220,7 @@ impl Document {
                 return None;
             }
             let mut next = || -> Result<Option<Self>, ImportError> {
+                let projection = crawl.as_ref().filter(|plan| plan.headers_only);
                 loop {
                     buf.clear();
                     let event = reader.read_event_into(&mut buf)?;
@@ -245,6 +247,29 @@ impl Document {
                                     return Err(Invalid("multiple document elements"));
                                 }
                                 seen_root = true;
+                            }
+                            if let Some(plan) = projection {
+                                let u = uri(reader.resolver().resolve_element(tag.name()).0)?;
+                                let n = name(tag.name(), &u)?;
+                                if depth == 0 || plan.matches(depth + 1, n.uri, n.local) {
+                                    // Open a shared ancestor only once, when a descendant
+                                    // needs it. Unrelated branches never enter the result.
+                                    for (resolver, ancestor) in &ancestors[opened..] {
+                                        start(&mut builder, resolver, ancestor)?;
+                                    }
+                                    start(&mut builder, reader.resolver(), &tag)?;
+                                    opened = depth + 1;
+                                } else {
+                                    start(
+                                        &mut DocumentBuilder::default(),
+                                        reader.resolver(),
+                                        &tag,
+                                    )?;
+                                }
+                                ancestors.push((reader.resolver().clone(), tag.to_owned()));
+                                depth += 1;
+                                first = false;
+                                continue;
                             }
                             if let Some(boundary) = &crawl
                                 && split_depth == usize::MAX
@@ -300,6 +325,15 @@ impl Document {
                             if visit.is_some() {
                                 if path.pop().is_none() {
                                     return Err(Invalid("unexpected closing tag"));
+                                }
+                                depth -= 1;
+                                continue;
+                            }
+                            if projection.is_some() {
+                                ancestors.pop().ok_or(Invalid("unexpected closing tag"))?;
+                                if depth == opened {
+                                    builder.end_element()?;
+                                    opened -= 1;
                                 }
                                 depth -= 1;
                                 continue;
@@ -397,6 +431,9 @@ impl Document {
                             if visit.is_some() || crawl.is_some() {
                                 if !seen_root || depth != 0 {
                                     return Err(Invalid("incomplete document"));
+                                }
+                                if projection.is_some() {
+                                    return Ok(Some(std::mem::take(&mut builder).finish()?));
                                 }
                                 return Ok(None);
                             }

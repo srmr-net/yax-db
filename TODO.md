@@ -183,6 +183,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Add [conditional execution](docs/xslt-design.md#conditional-execution) for streaming `xsl:if`, `xsl:choose` and XPath `if`.
 - [x] Stream [square and curly array constructors](docs/xslt-design.md#array-constructors), lookup, flattening and size.
 - [x] Stream [descendant selections](docs/xslt-design.md#descendant-selections) and eligible crawling projections over nested elements.
+- [x] Extend [streamed set operations](docs/xslt-design.md#streamed-set-operations) to nested mixed operands, positional filters, maps and ancestor projections.
 - [ ] Extend reader plans to positional descendant predicates and multiple consuming branches. Complete XSLT instruction analysis, general event-driven dispatch and fork buffering before enabling streaming by default.
 - [x] Implement [stylesheet functions](docs/xslt-design.md#stylesheet-functions), typed calls, recursion, references, lookup, caching and import precedence.
 - [ ] Optimize tail calls and extend streamability checks for stylesheet functions.

@@ -692,6 +692,25 @@ The position and the other operand must be independent of the source.
 A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
 suffix once, even for an empty document element.
 
+### Streamed set operations
+
+The reader evaluates `union` (or `|`), `intersect` and `except` by node
+identity. For nested operations mixing source paths with constructed
+globals, it applies the same expression separately to each tree domain.
+It combines the results before applying filters, simple maps and windows.
+For example, `(//item | $extra)[position() mod 2 = 0]` counts across
+record boundaries and continues into the fixed nodes. An empty source
+selection still evaluates the fixed side.
+
+Ancestor sets need shared identities across records. For projections
+such as `(//a/ancestor::* intersect //b/ancestor::*) ! name()` and
+`//a/ancestor::*/@id except //b/ancestor::*/@id`, the reader keeps one
+tree of relevant element headers, attributes and ancestor paths. It
+retains peers needed for numeric child predicates and validates skipped
+XML. It evaluates the set at end of input. Memory grows with retained
+headers. Expressions needing complete ancestor content cannot use this
+plan.
+
 ### Descendant selections
 
 A crawling path can select an element and its descendants. For
