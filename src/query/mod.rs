@@ -2,7 +2,7 @@
 //! return diagnostics. Use [Document::query] for native XPath string results.
 mod axes;
 mod streamability;
-pub(crate) use streamability::{Batch, Posture, Reduction, Sweep, Usage, Window};
+pub(crate) use streamability::{Batch, Posture, RecordSplit, Reduction, Sweep, Usage, Window};
 mod collation;
 mod construct;
 mod decimal_format;

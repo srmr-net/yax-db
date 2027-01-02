@@ -42,6 +42,48 @@ impl Executable {
         Ok(())
     }
 }
+// A nested loop can repeat even when its own focus is grounded. It
+// cannot consume an enclosing streamed group on each iteration. A new
+// grouping instruction binds a different current-group() in its body.
+fn repeats_group(body: &[Instruction], repeated: bool) -> bool {
+    let reads = |q: &Query| repeated && q.reads_current_group();
+    let parts = |v: &[Segment]| {
+        v.iter()
+            .any(|s| matches!(s,Segment::Expression(q) if reads(q)))
+    };
+    body.iter().any(|ins| match ins {
+        Instruction::ForEach(q, _, b) => reads(q) || repeats_group(b, true),
+        Instruction::Iterate(it) => reads(&it.select) || repeats_group(&it.body, true),
+        Instruction::Group(q, ..) => reads(q),
+        Instruction::Sequence(q) => reads(q),
+        Instruction::Value(q, sep) => reads(q) || parts(sep),
+        Instruction::Text(v) => parts(v),
+        Instruction::Bind(b) => match &b.init {
+            Initializer::Select(q) => reads(q),
+            Initializer::Body(b) => repeats_group(b, repeated),
+            _ => false,
+        },
+        Instruction::Build(c) => {
+            c.select.as_ref().is_some_and(reads) || repeats_group(&c.body, repeated)
+        }
+        Instruction::Choose(arms, other) => {
+            arms.iter()
+                .any(|(q, b)| reads(q) || repeats_group(b, repeated))
+                || repeats_group(other, repeated)
+        }
+        Instruction::Literal(_, attrs, b, _) => {
+            attrs.iter().any(|(_, v)| parts(v)) || repeats_group(b, repeated)
+        }
+        Instruction::Block(b)
+        | Instruction::Fork(b)
+        | Instruction::Conditional(b)
+        | Instruction::OnEmpty(b)
+        | Instruction::OnNonEmpty(b)
+        | Instruction::WherePopulated(b) => repeats_group(b, repeated),
+        _ => false,
+    })
+}
+
 fn violation(message: &str) -> Error {
     error("XTSE3430", message)
 }
@@ -148,6 +190,12 @@ impl Executable {
                     let sel = self.expr(q)?;
                     if sel.posture != Posture::Grounded && !sorts.is_empty() {
                         return Err(violation("sorting streamed nodes"));
+                    }
+                    if matches!(ins, Instruction::Group(..))
+                        && sel.posture != Posture::Grounded
+                        && repeats_group(b, false)
+                    {
+                        return Err(violation("repeated consumption of a streamed group"));
                     }
                     let inner = self.check(b, sel.posture != Posture::Grounded)?;
                     if sel.posture == Posture::Crawling

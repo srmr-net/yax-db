@@ -137,7 +137,7 @@ impl Document {
 
     // Only transient XDM document nodes may contain arbitrary fragments.
     pub(crate) fn read_xml(input: impl BufRead, fragment: bool) -> Result<Self, ImportError> {
-        Self::read_parts(input, fragment, 0, None, false)
+        Self::read_parts(input, fragment, None, None, false)
             .next()
             .expect("whole XML input yields a document or an error")
     }
@@ -148,21 +148,21 @@ impl Document {
         input: impl BufRead + 'r,
         split_depth: usize,
     ) -> Result<impl Iterator<Item = Result<Self, ImportError>> + 'r, ImportError> {
-        Self::record_batches(input, split_depth, false)
+        Self::record_batches(input, crate::query::RecordSplit::fixed(split_depth), false)
     }
 
     /// An optional root header allows template dispatch even when the
     /// document has no children at the requested split depth.
     pub(crate) fn record_batches<'r>(
         input: impl BufRead + 'r,
-        split_depth: usize,
+        split: crate::query::RecordSplit,
         header: bool,
     ) -> Result<impl Iterator<Item = Result<Self, ImportError>> + 'r, ImportError> {
-        debug_assert!(split_depth >= 2);
+        debug_assert!(split.depth >= 2);
         Ok(Self::read_parts(
             encoding::reader(input, false)?,
             false,
-            split_depth,
+            Some(split),
             None,
             header,
         ))
@@ -177,7 +177,7 @@ impl Document {
         for result in Self::read_parts(
             encoding::reader(input, false)?,
             false,
-            0,
+            None,
             Some(&mut visit),
             false,
         ) {
@@ -189,10 +189,15 @@ impl Document {
     fn read_parts(
         input: impl BufRead,
         fragment: bool,
-        split_depth: usize,
+        split: Option<crate::query::RecordSplit>,
         mut visit: Option<&mut dyn FnMut(&[crate::query::QName])>,
         header: bool,
     ) -> impl Iterator<Item = Result<Self, ImportError>> {
+        let (crawl, mut split_depth) = match split {
+            Some(plan) if plan.crawling() => (Some(plan), usize::MAX),
+            Some(plan) => (None, plan.depth),
+            None => (None, 0),
+        };
         let mut path = Vec::new();
         let mut seen_root = false;
         let mut ancestors = Vec::new();
@@ -235,14 +240,35 @@ impl Document {
                             if depth >= MAX_DEPTH {
                                 return Err(Invalid("XML nesting limit exceeded"));
                             }
-                            if depth + 1 < split_depth {
-                                ancestors.push((reader.resolver().clone(), tag.to_owned()));
-                            }
-                            if let Some(callback) = &mut visit {
-                                if depth == 0 && seen_root {
+                            if (visit.is_some() || crawl.is_some()) && depth == 0 {
+                                if seen_root {
                                     return Err(Invalid("multiple document elements"));
                                 }
                                 seen_root = true;
+                            }
+                            if let Some(boundary) = &crawl
+                                && split_depth == usize::MAX
+                            {
+                                let u = uri(reader.resolver().resolve_element(tag.name()).0)?;
+                                let n = name(tag.name(), &u)?;
+                                if depth + 1 == boundary.depth
+                                    || boundary.matches(depth + 1, n.uri, n.local)
+                                {
+                                    // Only replay the ancestor spine for a selected subtree.
+                                    // While capturing it, nested matches remain in this batch.
+                                    split_depth = depth + 1;
+                                    for (resolver, ancestor) in &ancestors {
+                                        start(&mut builder, resolver, ancestor)?;
+                                    }
+                                }
+                            }
+                            if depth + 1 < split_depth {
+                                ancestors.push((reader.resolver().clone(), tag.to_owned()));
+                            }
+                            if crawl.is_some() && split_depth == usize::MAX {
+                                // Skipped tags still require full name and attribute checks.
+                                start(&mut DocumentBuilder::default(), reader.resolver(), &tag)?;
+                            } else if let Some(callback) = &mut visit {
                                 // A fresh header validates namespace bindings and
                                 // duplicate expanded attributes even on skipped nodes.
                                 builder = DocumentBuilder::default();
@@ -278,8 +304,20 @@ impl Document {
                                 depth -= 1;
                                 continue;
                             }
+                            if crawl.is_some() && split_depth == usize::MAX {
+                                ancestors.pop().ok_or(Invalid("unexpected closing tag"))?;
+                                depth -= 1;
+                                continue;
+                            }
                             builder.end_element()?;
                             depth -= 1;
+                            if crawl.is_some() && depth + 1 == split_depth {
+                                for _ in &ancestors {
+                                    builder.end_element()?;
+                                }
+                                split_depth = usize::MAX;
+                                return Ok(Some(std::mem::take(&mut builder).finish()?));
+                            }
                             if depth + 1 < split_depth {
                                 ancestors.pop();
                             }
@@ -356,7 +394,7 @@ impl Document {
                         Event::DocType(_) => return Err(Invalid("DTDs are disabled")),
                         Event::Eof => {
                             finished = true;
-                            if visit.is_some() {
+                            if visit.is_some() || crawl.is_some() {
                                 if !seen_root || depth != 0 {
                                     return Err(Invalid("incomplete document"));
                                 }

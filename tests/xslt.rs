@@ -4139,3 +4139,109 @@ fn stream_array_constructors_preserve_member_boundaries() {
         compare_stream(&body, "<r/>");
     }
 }
+
+#[test]
+fn stream_crawling_paths_preserve_nested_matches_and_order() {
+    let xml = r#"<r xmlns:q="urn:input"><g><a id="1">1<a id="2">2</a>3</a><x/><a id="3">4</a></g><q:a>5</q:a><a id="4">6</a></r>"#;
+    for expr in [
+        "//a/data()",
+        "//a/number()",
+        "//a/string()",
+        "//a/text()",
+        "//a/@id",
+        "descendant::a",
+        ".//a",
+        "r//a",
+        "//a/a",
+        "//a//a",
+        "//p:a",
+        "//*:a",
+        "//a[@id = '2']",
+        "outermost(//a)",
+        "innermost(//a)",
+        "subsequence(//a, 2, 2)",
+        "sum(//a)",
+        "avg(//a/number())",
+        "sum(//a | //p:a)",
+        "//a except //a/a",
+        "//a intersect //g//a",
+        "[//a/data(), 8]?* ! (number(.) + position())",
+    ] {
+        let body = format!(
+            r#"<x:template match="/"><out><x:value-of select="{expr}" separator="|"/></out></x:template>"#
+        );
+        compare_stream(&body, xml);
+        compare_stream(&body, "<a>1<a>2</a>3</a>");
+        compare_stream(&body, "<r><g/></r>");
+    }
+    compare_stream(
+        r#"<x:template match="/"><out><x:copy-of select="//a/copy-of()"/></out></x:template>"#,
+        xml,
+    );
+    compare_stream(
+        r#"<x:template match="/"><out><x:fork><x:sequence select="sum(//a)"/><x:sequence select="sum(//p:a)"/><x:sequence select="count(r/g)"/></x:fork></out></x:template>"#,
+        xml,
+    );
+}
+
+#[test]
+fn crawling_reader_emits_before_container_end_and_validates_skipped_input() {
+    let exe = Compiler::compile_streaming(&sheet(r#"<x:mode streamable="yes"/><x:template match="/"><out><x:value-of select="//a/data()"/></out></x:template>"#)).unwrap();
+    assert!(exe.streams_input(&Options::default()));
+    let mut bytes = vec![];
+    let err = exe
+        .transform_reader_into(
+            b"<r><g><a>ok</a><bad></g></r>".as_slice(),
+            Options::default(),
+            &mut bytes,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "FODC0006");
+    assert_eq!(bytes, b"<out>ok");
+    for xml in [
+        "<a/><a/>",
+        "<r><b x='1' x='2'/></r>",
+        "<r><p:x/></r>",
+        "<r><g>",
+    ] {
+        assert_eq!(
+            exe.transform_reader(xml.as_bytes(), Options::default())
+                .unwrap_err()
+                .code,
+            "FODC0006"
+        );
+    }
+    for expr in [
+        "//a[1]",
+        "descendant::a[last()]",
+        "//a/preceding-sibling::*",
+    ] {
+        let style = sheet(&format!(
+            r#"<x:template match="/"><out><x:value-of select="{expr}"/></out></x:template>"#
+        ));
+        assert!(
+            !Compiler::compile(&style)
+                .unwrap()
+                .streams_input(&Options::default()),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn streamed_group_cannot_be_consumed_by_a_nested_loop() {
+    let style = sheet(
+        r#"<x:mode streamable="yes"/><x:template match="/"><out>
+        <x:fork><x:for-each-group select="//a" group-by="@id">
+          <x:for-each select="1 to 2"><x:variable name="n" select="."/>
+            <x:value-of select="current-group()[$n]"/>
+          </x:for-each>
+        </x:for-each-group></x:fork>
+    </out></x:template>"#,
+    );
+    assert_eq!(
+        Compiler::compile_streaming(&style).unwrap_err().code,
+        "XTSE3430"
+    );
+    Compiler::compile_streaming(&style.replace("current-group()[$n]", "$n")).unwrap();
+}

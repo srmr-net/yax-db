@@ -446,7 +446,7 @@ impl Executable {
                 })
                 .collect::<Option<Vec<_>>>()?;
             if !reductions.iter().all(|(r, _)| r.events())
-                && !reductions.iter().all(|(r, _)| r.depth().is_some())
+                && !reductions.iter().all(|(r, _)| r.split().is_some())
             {
                 return None;
             }
@@ -534,6 +534,10 @@ impl Executable {
             Some((q, _, _)) => select.under_root(q)?.batch()?,
             None => select.batch()?,
         };
+        if !names.is_empty() && batch.split()?.crawling() {
+            // Accumulators must also visit elements outside selected records.
+            return None;
+        }
         Some(Plan {
             root: root.map(|(_, name, n)| (name, n)),
             accumulators: names,
@@ -885,10 +889,10 @@ impl Executable {
                 } else {
                     let split = reductions
                         .iter()
-                        .map(|(r, _)| r.depth().unwrap())
-                        .min()
+                        .map(|(r, _)| r.split().unwrap())
+                        .reduce(crate::query::RecordSplit::combine)
                         .unwrap();
-                    for doc in Document::records_from(input, split).map_err(invalid)? {
+                    for doc in Document::record_batches(input, split, false).map_err(invalid)? {
                         let node = Node::generated(doc.map_err(invalid)?, 0);
                         let root = initial.at(
                             Item::Node(self.program.whitespace.prepare(&node)?.root),
@@ -942,9 +946,9 @@ impl Executable {
                     batch.stream_content();
                 }
                 let split = if plan.accumulators.is_empty() {
-                    batch.depth().expect("checked batch")
+                    batch.split().expect("checked batch")
                 } else {
-                    2
+                    crate::query::RecordSplit::fixed(2)
                 };
                 let crate::query::Batch {
                     query: select,

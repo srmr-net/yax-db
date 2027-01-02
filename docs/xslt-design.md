@@ -654,8 +654,9 @@ returns false. Once a comparison succeeds, the reader still checks the
 remaining XML for well-formedness.
 
 Eligible filters, computed steps, simple maps and set operations run
-within each batch. A union uses the shallower of its two split depths
-to preserve document order and node identity. Eligible `count()`, `empty()`
+within each batch. A union combines the two sets of candidate element
+names and uses the shallower fixed depth, when present, to preserve
+document order and node identity. Eligible `count()`, `empty()`
 and `exists()` calls over nested union, intersection and difference
 expressions check membership at each element start. Paths can overlap
 without double counting. For a source path combined with a constructed
@@ -690,6 +691,28 @@ The position and the other operand must be independent of the source.
 
 A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
 suffix once, even for an empty document element.
+
+### Descendant selections
+
+A crawling path can select an element and its descendants. For
+`//ITEM/PRICE`, the reader starts a batch at an outermost `ITEM`, keeps
+the complete subtree and evaluates the path once with its ancestor
+elements in scope. Nested matches stay in the same batch. This preserves
+order, namespace bindings and node identity for overlapping paths.
+The next sibling can be processed independently.
+
+The same plan supports `descendant::PRICE`, `//PRICE/data()`,
+`//PRICE/number()`, `//ITEM/copy-of()` and `outermost(//ITEM)`.
+Set operations and aggregate forks can share boundaries. The XML reader
+validates skipped elements and continues checking input after a match.
+
+Memory depends on the largest retained subtree and its ancestor path.
+If the document element matches, that subtree can span the document.
+Positional predicates at a descendant boundary, cross-record navigation
+and accumulator rules that need skipped elements still require a different
+plan or tree execution. In a streamable group, a nested loop cannot
+repeatedly consume the enclosing `current-group()`. The static checker
+reports `XTSE3430` for that use.
 
 ### Array constructors
 
@@ -741,6 +764,7 @@ whether evaluating the expression advances the input.
 | `../..` | Climbing | Motionless |
 | `a union b` | Crawling | Consuming |
 | `//a` | Crawling | Consuming |
+| `//a/data()` | Grounded | Consuming |
 | `if (@flag) then count(a) else count(b)` | Grounded | Consuming |
 | `count(a) + count(b)` | Roaming | Free-ranging |
 

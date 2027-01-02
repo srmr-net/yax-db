@@ -52,7 +52,9 @@ impl Query {
     }
 
     pub(crate) fn record_depth(&self) -> usize {
-        self.batch_depth().expect("checked incremental selection")
+        self.stream_path()
+            .and_then(path_depth)
+            .expect("checked merge selection")
     }
 
     pub(crate) fn event_test(&self) -> Option<(Query, bool)> {
@@ -76,8 +78,8 @@ impl Query {
         event_set(&self.expr, Some(path)) == Some(true)
     }
 
-    pub(crate) fn batch_depth(&self) -> Option<usize> {
-        batch_depth(&self.expr)
+    pub(crate) fn record_split(&self) -> Option<RecordSplit> {
+        record_split(&self.expr)
     }
 
     // Restrict accumulator actions to scalar folds. In particular a
@@ -166,6 +168,37 @@ impl Query {
         fixed(&self.expr)
     }
 
+    pub(crate) fn reads_current_group(&self) -> bool {
+        fn reads(e: &Expr) -> bool {
+            match &e.kind {
+                Kind::Call(name, args) => name == "current-group" || args.iter().any(reads),
+                Kind::Sequence(v) | Kind::Array(v, _) => v.iter().any(reads),
+                Kind::Unary(_, a) | Kind::Type(_, a) | Kind::Constructor(_, a) => reads(a),
+                Kind::Filter(base, tests) => reads(base) || tests.iter().any(reads),
+                Kind::Path(start, steps) => {
+                    matches!(start, Start::Input(base) if reads(base))
+                        || steps.iter().flat_map(|step| &step.predicates).any(reads)
+                }
+                Kind::Lookup(base, key) => reads(base) || key.as_deref().is_some_and(reads),
+                Kind::ComputedStep {
+                    input: a, step: b, ..
+                }
+                | Kind::Binary(_, a, b)
+                | Kind::Let(_, a, b)
+                | Kind::For(_, a, b)
+                | Kind::Quantified(_, _, a, b) => reads(a) || reads(b),
+                Kind::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => reads(condition) || reads(then_branch) || reads(else_branch),
+                Kind::Map(pairs) => pairs.iter().any(|(k, v)| reads(k) || reads(v)),
+                _ => false,
+            }
+        }
+        reads(&self.expr)
+    }
+
     pub(crate) fn record_local(&self) -> bool {
         local(&self.expr)
     }
@@ -213,18 +246,107 @@ fn path_depth(mut steps: &[super::parser::Step]) -> Option<usize> {
     (depth >= 2).then_some(depth)
 }
 
-fn batch_depth(e: &Expr) -> Option<usize> {
+// Cut at the first eligible element, then evaluate the original query
+// on its complete subtree and ancestor spine. Overlapping matches therefore
+// stay together even when several selections share a single reader.
+#[derive(Clone)]
+pub(crate) struct RecordSplit {
+    pub(crate) depth: usize,
+    targets: Vec<(usize, Test)>,
+}
+
+impl RecordSplit {
+    pub(crate) fn fixed(depth: usize) -> Self {
+        Self {
+            depth,
+            targets: vec![],
+        }
+    }
+
+    pub(crate) fn combine(mut self, other: Self) -> Self {
+        self.depth = self.depth.min(other.depth);
+        self.targets.extend(other.targets);
+        self
+    }
+
+    pub(crate) fn crawling(&self) -> bool {
+        !self.targets.is_empty()
+    }
+
+    pub(crate) fn matches(&self, depth: usize, uri: &str, local: &str) -> bool {
+        self.targets
+            .iter()
+            .any(|(min, test)| depth >= *min && element_matches(test, uri, local))
+    }
+}
+
+fn element_matches(test: &Test, uri: &str, local: &str) -> bool {
+    match test {
+        Test::Name(n) | Test::Element(Some(n), _, _) => n.uri == uri && n.local == local,
+        Test::Wildcard {
+            uri: ns,
+            local: name,
+        } => ns.as_deref().is_none_or(|u| u == uri) && name.as_deref().is_none_or(|n| n == local),
+        Test::Element(None, _, _) => true,
+        _ => false,
+    }
+}
+
+fn path_split(steps: &[super::parser::Step]) -> Option<RecordSplit> {
+    if let Some(depth) = path_depth(steps) {
+        return Some(RecordSplit::fixed(depth));
+    }
+    let mut min = 1;
+    for (i, step) in steps.iter().enumerate() {
+        if step.axis == Axis::SelfNode && !step.deep && step.predicates.is_empty() {
+            continue;
+        }
+        if !(step.deep && step.axis == Axis::Child || step.axis == Axis::Descendant) {
+            if step.axis == Axis::Child && !step.deep && step.predicates.is_empty() {
+                min += 1;
+                continue;
+            }
+            return None;
+        }
+        // Positional tests on the boundary need siblings or the complete
+        // descendant list. Tests below it see a complete subtree.
+        if !matches!(
+            step.test,
+            Test::Name(_) | Test::Wildcard { .. } | Test::Element(..)
+        ) || !step.predicates.iter().all(record_filter)
+            || !steps[i + 1..].iter().all(|s| {
+                matches!(
+                    s.axis,
+                    Axis::Attribute
+                        | Axis::SelfNode
+                        | Axis::Child
+                        | Axis::Descendant
+                        | Axis::DescendantOrSelf
+                ) && s.predicates.iter().all(local)
+            })
+        {
+            return None;
+        }
+        return Some(RecordSplit {
+            depth: usize::MAX,
+            targets: vec![(min, step.test.clone())],
+        });
+    }
+    None
+}
+
+fn record_split(e: &Expr) -> Option<RecordSplit> {
     match &e.kind {
-        Kind::Sequence(items) if items.len() == 1 => batch_depth(&items[0]),
+        Kind::Sequence(items) if items.len() == 1 => record_split(&items[0]),
         Kind::If {
             condition,
             then_branch,
             else_branch,
         } if matches!(condition.kind, Kind::Variable(_) | Kind::Literal(_)) => {
             match (&then_branch.kind, &else_branch.kind) {
-                (Kind::Sequence(v), _) if v.is_empty() => batch_depth(else_branch),
-                (_, Kind::Sequence(v)) if v.is_empty() => batch_depth(then_branch),
-                _ => Some(batch_depth(then_branch)?.min(batch_depth(else_branch)?)),
+                (Kind::Sequence(v), _) if v.is_empty() => record_split(else_branch),
+                (_, Kind::Sequence(v)) if v.is_empty() => record_split(then_branch),
+                _ => Some(record_split(then_branch)?.combine(record_split(else_branch)?)),
             }
         }
         Kind::Path(start, steps) => {
@@ -243,29 +365,31 @@ fn batch_depth(e: &Expr) -> Option<usize> {
                 }) {
                     return None;
                 }
-                return batch_depth(input);
+                return record_split(input);
             }
-            path_depth(steps)
+            path_split(steps)
         }
         Kind::ComputedStep { input, step, .. } if local(step) && !uses_position(step) => {
-            batch_depth(input)
+            record_split(input)
         }
         Kind::Binary(op, input, step) if op == "!" && local(step) && !uses_position(step) => {
-            batch_depth(input)
+            record_split(input)
         }
         Kind::Binary(op, a, b) if matches!(op.as_str(), "union" | "|" | "intersect" | "except") => {
             match (&a.kind, &b.kind) {
-                (Kind::Sequence(v), _) if v.is_empty() => batch_depth(b),
-                (_, Kind::Sequence(v)) if v.is_empty() => batch_depth(a),
-                _ => Some(batch_depth(a)?.min(batch_depth(b)?)),
+                (Kind::Sequence(v), _) if v.is_empty() => record_split(b),
+                (_, Kind::Sequence(v)) if v.is_empty() => record_split(a),
+                _ => Some(record_split(a)?.combine(record_split(b)?)),
             }
         }
-        Kind::Filter(input, tests) if tests.iter().all(record_filter) => batch_depth(input),
+        Kind::Filter(input, tests) if tests.iter().all(record_filter) => record_split(input),
         Kind::Call(n, args)
-            if matches!(n.as_str(), "data" | "copy-of" | "snapshot" | "unordered")
-                && args.len() == 1 =>
+            if matches!(
+                n.as_str(),
+                "data" | "copy-of" | "snapshot" | "unordered" | "outermost" | "innermost"
+            ) && args.len() == 1 =>
         {
-            batch_depth(&args[0])
+            record_split(&args[0])
         }
         _ => None,
     }
@@ -757,14 +881,14 @@ impl Batch {
         Ok(())
     }
 
-    pub(crate) fn depth(&self) -> Option<usize> {
+    pub(crate) fn split(&self) -> Option<RecordSplit> {
         if let Some(c) = &self.choice {
-            return Some(c.yes.depth()?.min(c.no.depth()?));
+            return Some(c.yes.split()?.combine(c.no.split()?));
         }
         if matches!(&self.query.expr.kind, Kind::Sequence(v) if v.is_empty()) {
-            return Some(2);
+            return Some(RecordSplit::fixed(2));
         }
-        self.query.batch_depth()
+        self.query.record_split()
     }
 
     fn events(&self) -> bool {
@@ -861,7 +985,7 @@ impl Query {
             Some((query, w)) => (query, Some(w)),
             None => {
                 if !allow_events || event_set(&base.expr, None).is_none() {
-                    base.batch_depth()?;
+                    base.record_split()?;
                 }
                 (base, None)
             }
@@ -1013,7 +1137,7 @@ impl Query {
                 .collect(),
         );
         if !(allow_events && window.positional() && event_set(input, None).is_some()) {
-            batch_depth(input)?;
+            record_split(input)?;
         }
         Some((subquery(input), window))
     }
@@ -1024,7 +1148,7 @@ impl Query {
 pub(crate) struct Reduction<'s> {
     pub(crate) batch: Batch,
     value: Fold<'s>,
-    comparison_depth: Option<usize>,
+    comparison_split: Option<RecordSplit>,
     // Outer scalar calls are evaluated once, after finishing the fold.
     wrappers: Vec<&'s Expr>,
 }
@@ -1130,7 +1254,7 @@ impl Query {
             return Some(Reduction {
                 batch,
                 value: Fold::Exists(false, false),
-                comparison_depth: None,
+                comparison_split: None,
                 wrappers,
             });
         }
@@ -1140,8 +1264,8 @@ impl Query {
             // General comparisons are existential. Evaluate the original
             // comparison in each batch to preserve promotion and collation.
             let depth = match (&a.kind, &b.kind) {
-                (Kind::Literal(_), _) => batch_depth(b)?,
-                (_, Kind::Literal(_)) => batch_depth(a)?,
+                (Kind::Literal(_), _) => record_split(b)?,
+                (_, Kind::Literal(_)) => record_split(a)?,
                 _ => return None,
             };
             return Some(Reduction {
@@ -1150,7 +1274,7 @@ impl Query {
                     ..self.clone()
                 }),
                 value: Fold::Comparison(false),
-                comparison_depth: Some(depth),
+                comparison_split: Some(depth),
                 wrappers,
             });
         }
@@ -1186,11 +1310,11 @@ impl Query {
         });
         let fold = Reduction {
             batch,
-            comparison_depth: None,
+            comparison_split: None,
             value,
             wrappers,
         };
-        (fold.events() || fold.depth().is_some()).then_some(fold)
+        (fold.events() || fold.split().is_some()).then_some(fold)
     }
 }
 // Set membership is evaluated once for each start event. This preserves
@@ -1237,16 +1361,7 @@ fn event_set(expr: &Expr, path: Option<&[super::QName]>) -> Option<bool> {
         matches[0] = false;
         for (i, q) in path.iter().enumerate() {
             let prior = matches[i + 1];
-            matches[i + 1] = prev
-                && match &step.test {
-                    Test::Name(n) | Test::Element(Some(n), _, _) => q == n,
-                    Test::Wildcard { uri, local } => {
-                        uri.as_ref().is_none_or(|u| *u == q.uri)
-                            && local.as_ref().is_none_or(|n| *n == q.local)
-                    }
-                    Test::Element(None, _, _) => true,
-                    _ => false,
-                };
+            matches[i + 1] = prev && element_matches(&step.test, &q.uri, &q.local);
             prev = prior || deep && prev;
         }
     }
@@ -1254,8 +1369,8 @@ fn event_set(expr: &Expr, path: Option<&[super::QName]>) -> Option<bool> {
 }
 
 impl Reduction<'_> {
-    pub(crate) fn depth(&self) -> Option<usize> {
-        self.comparison_depth.or_else(|| self.batch.depth())
+    pub(crate) fn split(&self) -> Option<RecordSplit> {
+        self.comparison_split.clone().or_else(|| self.batch.split())
     }
     pub(crate) fn finish(self) -> Result<Query, super::ErrorCode> {
         let value = Self::finish_value(self.value)?;
@@ -1585,8 +1700,18 @@ fn usage(
                 return Some(left);
             }
             let right = usage(step, bindings, true, atomizes)?;
+            // A local projection can consume a crawling selection when
+            // the reader retains each outermost match until its end tag.
+            let buffered_projection = left.posture == Crawling
+                && right.posture == Grounded
+                && matches!(&step.kind, Kind::Call(n,args) if args.is_empty() &&
+                    matches!(n.as_str(), "data"|"string"|"number"|"copy-of"|"snapshot"|"normalize-space"|"string-length"))
+                && record_split(input).is_some();
             if right.sweep == FreeRanging
-                || (right.sweep == Consuming && left.posture != Striding && !disjoint_union(input))
+                || (right.sweep == Consuming
+                    && left.posture != Striding
+                    && !disjoint_union(input)
+                    && !buffered_projection)
             {
                 return Some(Usage::FREE);
             }
