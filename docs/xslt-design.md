@@ -691,6 +691,22 @@ The position and the other operand must be independent of the source.
 A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
 suffix once, even for an empty document element.
 
+### Array constructors
+
+The reader supports one source-dependent operand in a square or curly
+array constructor. For example, `[(), data(r/item), (7, 8)]` always has
+three members. With `array { (), data(r/item), (7, 8) }`, each item
+becomes a separate member. Fixed operands run once per transformation,
+even when the streamed selection is empty.
+
+Wildcard lookup (`?*`) concatenates member sequences without unwrapping
+nested arrays. `array:flatten()` unwraps them recursively. Both can feed
+positional filters and simple maps across batches. XML output, numeric
+aggregates and `array:size()` can consume the constructor without retaining
+the full array. When a consumer needs an array item, such as an
+`xsl:for-each` over the array itself, the reader retains its members until
+the end of input. Indexed lookup currently uses that same representation.
+
 ### Conditional execution
 
 For `xsl:if`, `xsl:choose` and XPath `if`, the reader can choose a plan

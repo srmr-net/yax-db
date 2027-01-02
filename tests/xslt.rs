@@ -4104,3 +4104,38 @@ fn stream_conditional_errors_and_consumption_limits() {
     let exe = compile(r#"<x:if test="exists(//a)"><x:value-of select="r/b"/></x:if>"#);
     assert!(!exe.streams_input(&opts));
 }
+
+#[test]
+fn stream_array_constructors_preserve_member_boundaries() {
+    for expr in [
+        "[(), (8,9), data(r/a), 7]",
+        "array {8, data(r/a), 7}",
+        "[data(r/a), (8,9)]?*[position() mod 2 = 0]",
+        "[8, data(r/a), 9]?* ! (number(.) + position())",
+        "array:size([(), data(r/a), (1,2)])",
+        "array:size(array {(), data(r/a), (1,2)})",
+        "array:size([])",
+        "array:flatten([[1, (2,3)], data(r/a), [4]])",
+        "array:get([(), data(r/a), 8], 2)",
+        "[data(r/a), (7,8)]?2",
+        "sum([data(r/a), (1,2)])",
+        "count([data(r/a), ()])",
+        "count(array {data(r/a)})",
+        "count([data(r/a), [1,2]]?*)",
+        "r/a ! [data(.), 9]",
+        "r/a ! array:size([data(.), ()])",
+    ] {
+        let body = format!(
+            r#"<x:template match="/"><out><x:value-of xmlns:array="http://www.w3.org/2005/xpath-functions/array" select="{expr}" separator="|"/></out></x:template>"#
+        );
+        compare_stream(&body, "<r><a>1</a><a>2</a><a>3</a></r>");
+        compare_stream(&body, "<r/>");
+    }
+    for select in ["[(), data(r/a), (1,2)]", "array {(), data(r/a), (1,2)}"] {
+        let body = format!(
+            r#"<x:template match="/"><out><x:for-each select="{select}"><x:value-of xmlns:array="http://www.w3.org/2005/xpath-functions/array" select="array:size(.)"/></x:for-each></out></x:template>"#
+        );
+        compare_stream(&body, "<r><a>1</a><a>2</a></r>");
+        compare_stream(&body, "<r/>");
+    }
+}

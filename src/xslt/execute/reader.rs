@@ -935,6 +935,12 @@ impl Executable {
             Input::Single(input) => {
                 let mut batch = plan.select.unwrap();
                 batch.resolve(test)?;
+                if matches!(
+                    plan.action,
+                    Action::Value(_) | Action::Copy(_) | Action::Sequence
+                ) {
+                    batch.stream_content();
+                }
                 let split = if plan.accumulators.is_empty() {
                     batch.depth().expect("checked batch")
                 } else {
@@ -1014,6 +1020,13 @@ impl Executable {
                     }
                     let items = if !matches!(part, Part::Fixed) {
                         apply_window(&mut window, items, matches!(part, Part::End))?
+                    } else {
+                        items
+                    };
+                    let items = if matches!(plan.action, Action::Value(_))
+                        && items.iter().any(|item| matches!(item, Item::Function(_)))
+                    {
+                        crate::query::flatten_arrays(&items)
                     } else {
                         items
                     };

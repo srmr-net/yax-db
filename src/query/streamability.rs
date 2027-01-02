@@ -110,7 +110,8 @@ impl Query {
         fn fixed(e: &Expr) -> bool {
             match &e.kind {
                 Kind::Literal(_) | Kind::Variable(_) => true,
-                Kind::Sequence(items) => items.iter().all(fixed),
+                Kind::Sequence(items) | Kind::Array(items, _) => items.iter().all(fixed),
+                Kind::Lookup(base, key) => fixed(base) && key.as_deref().is_none_or(fixed),
                 Kind::Unary(_, v) | Kind::Constructor(_, v) | Kind::Type(_, v) => fixed(v),
                 Kind::Binary(op, a, b) if op != "!" => fixed(a) && fixed(b),
                 Kind::If {
@@ -121,7 +122,10 @@ impl Query {
                 Kind::Call(n, args)
                     if matches!(
                         n.as_str(),
-                        "current-date"
+                        "array:size"
+                            | "array:get"
+                            | "array:flatten"
+                            | "current-date"
                             | "current-time"
                             | "current-dateTime"
                             | "concat"
@@ -303,7 +307,8 @@ fn uses_position(expr: &Expr) -> bool {
         Kind::Call(n, args) => n == "position" || args.iter().any(uses_position),
         Kind::Unary(_, e) | Kind::Constructor(_, e) | Kind::Type(_, e) => uses_position(e),
         Kind::Binary(_, l, r) => uses_position(l) || uses_position(r),
-        Kind::Sequence(v) => v.iter().any(uses_position),
+        Kind::Sequence(v) | Kind::Array(v, _) => v.iter().any(uses_position),
+        Kind::Lookup(base, key) => uses_position(base) || key.as_deref().is_some_and(uses_position),
         Kind::Filter(e, _) => uses_position(e),
         Kind::If {
             condition,
@@ -322,7 +327,8 @@ fn local(expr: &Expr) -> bool {
         Kind::Context | Kind::Variable(_) | Kind::Literal(_) => true,
         Kind::Unary(_, e) | Kind::Constructor(_, e) | Kind::Type(_, e) => local(e),
         Kind::Binary(_, l, r) => local(l) && local(r),
-        Kind::Sequence(v) => v.iter().all(local),
+        Kind::Sequence(v) | Kind::Array(v, _) => v.iter().all(local),
+        Kind::Lookup(base, key) => local(base) && key.as_deref().is_none_or(local),
         Kind::If {
             condition,
             then_branch,
@@ -348,7 +354,10 @@ fn local(expr: &Expr) -> bool {
         Kind::Call(name, args) => {
             matches!(
                 name.as_str(),
-                "head"
+                "array:size"
+                    | "array:get"
+                    | "array:flatten"
+                    | "head"
                     | "tail"
                     | "subsequence"
                     | "remove"
@@ -402,7 +411,32 @@ struct Stage {
     seen: usize,
     operation: Operation,
 }
+#[derive(Clone, Copy)]
+enum ArrayUse {
+    Whole,
+    Members,
+    Size,
+    Singleton,
+}
+
 enum Operation {
+    ArrayPlan {
+        before: Vec<Query>,
+        after: Vec<Query>,
+        curly: bool,
+        usage: ArrayUse,
+    },
+    CollectArray {
+        before: Vec<super::Sequence<'static>>,
+        member: super::Sequence<'static>,
+        after: Vec<super::Sequence<'static>>,
+        curly: bool,
+    },
+    ArraySize {
+        count: usize,
+        count_items: bool,
+    },
+    Flatten,
     Bounds {
         remove: bool,
         args: Vec<Query>,
@@ -448,7 +482,46 @@ impl Window {
         fault: impl Fn((super::ErrorCode, &'static str)) -> E,
     ) -> Result<(), E> {
         for stage in &mut self.0 {
-            if let Operation::InsertPlan {
+            if let Operation::ArrayPlan {
+                before,
+                after,
+                curly,
+                usage,
+            } = &stage.operation
+            {
+                let before = before
+                    .iter()
+                    .map(&mut evaluate)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let after = after
+                    .iter()
+                    .map(&mut evaluate)
+                    .collect::<Result<Vec<_>, _>>()?;
+                stage.operation = match usage {
+                    ArrayUse::Members => Operation::Insert {
+                        remaining: 0,
+                        before: before.into_iter().flatten().collect(),
+                        after: after.into_iter().flatten().collect(),
+                    },
+                    ArrayUse::Whole => Operation::CollectArray {
+                        before,
+                        member: vec![],
+                        after,
+                        curly: *curly,
+                    },
+                    ArrayUse::Size | ArrayUse::Singleton => {
+                        let count_items = *curly && matches!(usage, ArrayUse::Size);
+                        let count = if matches!(usage, ArrayUse::Singleton) {
+                            1
+                        } else if count_items {
+                            before.iter().chain(&after).map(Vec::len).sum()
+                        } else {
+                            before.len() + 1 + after.len()
+                        };
+                        Operation::ArraySize { count, count_items }
+                    }
+                };
+            } else if let Operation::InsertPlan {
                 position,
                 fixed,
                 stream_target,
@@ -483,9 +556,16 @@ impl Window {
         Ok(())
     }
     fn positional(&self) -> bool {
-        self.0
-            .iter()
-            .all(|stage| !matches!(stage.operation, Operation::Filter(_) | Operation::Map(_)))
+        self.0.iter().all(|stage| {
+            matches!(
+                stage.operation,
+                Operation::Bounds { .. }
+                    | Operation::Slice(..)
+                    | Operation::Omit(_)
+                    | Operation::InsertPlan { .. }
+                    | Operation::Insert { .. }
+            )
+        })
     }
     pub(crate) fn apply<E>(
         &mut self,
@@ -500,6 +580,35 @@ impl Window {
     ) -> Result<super::Sequence<'static>, E> {
         for stage in &mut self.0 {
             match &mut stage.operation {
+                Operation::Flatten => items = super::flatten_arrays(&items),
+                Operation::ArraySize { count, count_items } => {
+                    if *count_items {
+                        *count += items.len();
+                    }
+                    items.clear();
+                    if finish {
+                        items.push(super::Item::Atomic(super::Atomic::from_integer(
+                            (*count).into(),
+                        )));
+                    }
+                }
+                Operation::CollectArray {
+                    before,
+                    member,
+                    after,
+                    curly,
+                } => {
+                    member.append(&mut items);
+                    if finish {
+                        before.push(std::mem::take(member));
+                        before.append(after);
+                        let mut members = std::mem::take(before);
+                        if *curly {
+                            members = members.into_iter().flatten().map(|v| vec![v]).collect();
+                        }
+                        items.push(super::Item::Function(super::FunctionItem::array(members)));
+                    }
+                }
                 Operation::Insert {
                     remaining,
                     before,
@@ -595,6 +704,38 @@ pub(crate) struct Batch {
     pub window: Option<Window>,
 }
 impl Batch {
+    // When the consumer only observes array content, keep each record
+    // independent. A consumer that needs the array item retains its members.
+    pub(crate) fn stream_content(&mut self) {
+        self.array_use(ArrayUse::Members);
+    }
+
+    fn array_use(&mut self, usage: ArrayUse) {
+        if let Some(choice) = &mut self.choice {
+            choice.yes.array_use(usage);
+            choice.no.array_use(usage);
+        }
+        if let Some(Stage {
+            operation: Operation::ArrayPlan { usage: mode, .. },
+            ..
+        }) = self.window.as_mut().and_then(|w| w.0.last_mut())
+            && matches!(mode, ArrayUse::Whole)
+        {
+            *mode = usage;
+        }
+    }
+
+    fn fixed(query: Query) -> Self {
+        let mut empty = query.clone();
+        empty.expr = std::sync::Arc::new(Expr {
+            offset: query.expr.offset,
+            kind: Kind::Sequence(vec![]),
+        });
+        let mut batch = Self::plain(empty);
+        batch.prefix = Some(query);
+        batch
+    }
+
     fn plain(query: Query) -> Self {
         Self {
             query,
@@ -653,6 +794,13 @@ impl Query {
         if !std::ptr::eq(expr, self.expr.as_ref()) {
             base.expr = std::sync::Arc::new(expr.clone());
         }
+        if matches!(&expr.kind, Kind::Array(..) | Kind::Lookup(..))
+            || matches!(&expr.kind, Kind::Call(n,_) if matches!(n.as_str(),"array:size"|"array:get"|"array:flatten"))
+        {
+            if base.source_independent() {
+                return Some(Batch::fixed(base));
+            }
+        }
         if let Kind::If {
             condition,
             then_branch,
@@ -665,14 +813,7 @@ impl Query {
                     let q = self.part(e);
                     if q.source_independent() {
                         // Emit once, even if no source records are delivered.
-                        let mut empty = q.clone();
-                        empty.expr = std::sync::Arc::new(Expr {
-                            offset: e.offset,
-                            kind: Kind::Sequence(vec![]),
-                        });
-                        let mut batch = Batch::plain(empty);
-                        batch.prefix = Some(q);
-                        Some(batch)
+                        Some(Batch::fixed(q))
                     } else {
                         q.plan_batch(allow_events)
                     }
@@ -742,6 +883,7 @@ impl Query {
         let mut input = self.expr.as_ref();
         let mut stages = Vec::new();
         let mut has_window = false;
+        let mut array_use = ArrayUse::Whole;
         loop {
             match &input.kind {
                 Kind::Sequence(v) if v.len() == 1 => input = &v[0],
@@ -754,6 +896,61 @@ impl Query {
                 Kind::Binary(op, base, step) if op == "!" && local(step) => {
                     stages.push(Operation::Map(subquery(step)));
                     input = base;
+                }
+                Kind::Lookup(base, None) if matches!(base.kind, Kind::Array(..)) => {
+                    array_use = ArrayUse::Members;
+                    input = base;
+                }
+                Kind::Call(n, args)
+                    if matches!(n.as_str(), "array:size" | "array:flatten")
+                        && matches!(args.first()?.kind, Kind::Array(..)) =>
+                {
+                    if n == "array:flatten" {
+                        stages.push(Operation::Flatten);
+                        array_use = ArrayUse::Members;
+                    } else {
+                        array_use = ArrayUse::Size;
+                    }
+                    input = &args[0];
+                }
+                Kind::Lookup(base, Some(key))
+                    if matches!(base.kind, Kind::Array(..))
+                        && subquery(key).source_independent() =>
+                {
+                    let mut lookup = input.clone();
+                    if let Kind::Lookup(target, _) = &mut lookup.kind {
+                        target.kind = Kind::Context;
+                    }
+                    stages.push(Operation::Map(subquery(&lookup)));
+                    input = base;
+                }
+                Kind::Call(n, args)
+                    if n == "array:get"
+                        && matches!(args.first()?.kind, Kind::Array(..))
+                        && subquery(args.get(1)?).source_independent() =>
+                {
+                    let mut lookup = input.clone();
+                    if let Kind::Call(_, v) = &mut lookup.kind {
+                        v[0].kind = Kind::Context;
+                    }
+                    stages.push(Operation::Map(subquery(&lookup)));
+                    input = &args[0];
+                }
+                Kind::Array(members, curly) => {
+                    let fixed = |e: &Expr| subquery(e).source_independent();
+                    let pivot = members.iter().position(|e| !fixed(e))?;
+                    if !members[pivot + 1..].iter().all(fixed) {
+                        return None;
+                    }
+                    let usage = std::mem::replace(&mut array_use, ArrayUse::Whole);
+                    stages.push(Operation::ArrayPlan {
+                        before: members[..pivot].iter().map(subquery).collect(),
+                        after: members[pivot + 1..].iter().map(subquery).collect(),
+                        curly: *curly,
+                        usage,
+                    });
+                    has_window = true;
+                    input = &members[pivot];
                 }
                 Kind::Call(n, args) if n == "insert-before" => {
                     let [target, position, inserts] = args.as_slice() else {
@@ -981,7 +1178,12 @@ impl Query {
             ),
             _ => return None,
         };
-        let batch = select.plan_batch(true)?;
+        let mut batch = select.plan_batch(true)?;
+        batch.array_use(if matches!(value, Fold::Numeric(_)) {
+            ArrayUse::Members
+        } else {
+            ArrayUse::Singleton
+        });
         let fold = Reduction {
             batch,
             comparison_depth: None,
@@ -1129,7 +1331,7 @@ impl Reduction<'_> {
             Fold::Count(n) => *n += items.len(),
             Fold::Exists(_, found) => *found |= !items.is_empty(),
             Fold::Numeric(state) => {
-                for item in items {
+                for item in super::functions::collections::expand(&items).iter() {
                     for a in item.atomized_values()? {
                         state.push(&super::Item::Atomic(a)).map_err(|e| e.0)?;
                     }
