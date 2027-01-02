@@ -135,6 +135,7 @@ impl Query {
         fn fixed(e: &Expr) -> bool {
             match &e.kind {
                 Kind::Literal(_) | Kind::Variable(_) => true,
+                Kind::Path(Start::Input(base), _) => fixed(base) && local(e),
                 Kind::Sequence(items) | Kind::Array(items, _) => items.iter().all(fixed),
                 Kind::Filter(base, tests) => fixed(base) && tests.iter().all(fixed),
                 Kind::Lookup(base, key) => fixed(base) && key.as_deref().is_none_or(fixed),
@@ -1273,8 +1274,8 @@ impl Query {
                     intermediate: false,
                 } if local(step)
                     && !uses_position(step)
-                    && matches!(&ungroup(step).kind,
-                        Kind::Call(n,_) if matches!(n.as_str(),"number"|"string"|"data"|"abs"|"normalize-space")) =>
+                    && (matches!(&ungroup(step).kind, Kind::Constructor(..))
+                        || matches!(&ungroup(step).kind, Kind::Call(n,_) if matches!(n.as_str(),"number"|"string"|"data"|"abs"|"normalize-space"))) =>
                 {
                     stages.push(Operation::Map(subquery(step)));
                     input = match &base.kind {
@@ -1478,7 +1479,67 @@ pub(crate) struct Reduction<'s> {
     // Outer scalar calls are evaluated once, after finishing the fold.
     wrappers: Vec<&'s Expr>,
 }
+// Only the fixed operand is retained. Never atomize the streamed side:
+// node kinds, array member boundaries and maps participate in equality.
+struct DeepEqual {
+    streamed: usize,
+    timezone: i16,
+    fixed: Vec<(usize, Query)>,
+    args: [super::Sequence<'static>; 3],
+    collation: super::Collation,
+    position: usize,
+    equal: Result<bool, super::ErrorCode>,
+}
+
+impl DeepEqual {
+    fn resolve(&mut self, query: &Query) -> Result<(), super::ErrorCode> {
+        let mut context = super::DynamicContext::default();
+        context.base_uri = query.base_uri.clone();
+        self.collation =
+            super::functions::resolve_collation(Some(&self.args[2]), &query.collation, &context)
+                .map_err(|e| e.0)?;
+        Ok(())
+    }
+    fn accept(&mut self, items: super::Sequence<'static>) -> Result<(), super::ErrorCode> {
+        if self.streamed == 2 {
+            // Two items already exceed the singleton collation argument.
+            self.args[2].extend(items.into_iter().take(2 - self.args[2].len()));
+            return Ok(());
+        }
+        let expected = &self.args[1 - self.streamed];
+        let end = self.position + items.len();
+        let tz = self.timezone;
+        // Top-level function items are errors even when lengths differ.
+        super::functions::check_comparable(&items).map_err(|e| e.0)?;
+        if end <= expected.len() && matches!(self.equal, Ok(true)) {
+            let slice = &expected[self.position..end];
+            let (a, b) = if self.streamed == 0 {
+                (&items[..], slice)
+            } else {
+                (slice, &items[..])
+            };
+            self.equal = super::functions::deep_equal(a, b, &self.collation, tz).map_err(|e| e.0);
+        }
+        self.position = end;
+        Ok(())
+    }
+    fn finish(mut self, query: &Query) -> Result<bool, super::ErrorCode> {
+        let tz = self.timezone;
+        if self.streamed == 2 {
+            self.resolve(query)?;
+            return super::functions::deep_equal(&self.args[0], &self.args[1], &self.collation, tz)
+                .map_err(|e| e.0);
+        }
+        let expected = &self.args[1 - self.streamed];
+        super::functions::check_comparable(expected).map_err(|e| e.0)?;
+        if self.position != expected.len() {
+            return Ok(false);
+        }
+        self.equal
+    }
+}
 enum Fold<'s> {
+    Deep(Box<DeepEqual>),
     Comparison(bool),
     Count(super::BigInt),
     Exists(bool, bool),
@@ -1607,6 +1668,35 @@ impl Query {
         let Kind::Call(name, args) = &expr.kind else {
             return None;
         };
+        if name == "deep-equal" && (2..=3).contains(&args.len()) {
+            let mut fixed = Vec::new();
+            let mut source = None;
+            for (index, arg) in args.iter().enumerate() {
+                let q = self.part(arg);
+                if q.source_independent() {
+                    fixed.push((index, q));
+                } else if source.replace((index, q)).is_some() {
+                    return None;
+                }
+            }
+            let (streamed, query) = source?;
+            let batch = query.batch()?;
+            batch.split()?;
+            return Some(Reduction {
+                batch,
+                comparison_split: None,
+                wrappers,
+                value: Fold::Deep(Box::new(DeepEqual {
+                    streamed,
+                    timezone: super::DynamicContext::default().implicit_timezone,
+                    fixed,
+                    args: Default::default(),
+                    collation: self.collation.clone(),
+                    position: 0,
+                    equal: Ok(true),
+                })),
+            });
+        }
         let [arg] = args.as_slice() else {
             return None;
         };
@@ -1698,8 +1788,26 @@ impl Reduction<'_> {
     pub(crate) fn split(&self) -> Option<RecordSplit> {
         self.comparison_split.clone().or_else(|| self.batch.split())
     }
+    pub(crate) fn prepare<E>(
+        &mut self,
+        mut eval: impl FnMut(&Query) -> Result<super::Sequence<'static>, E>,
+        error: impl FnOnce(super::ErrorCode) -> E,
+    ) -> Result<(), E> {
+        if let Fold::Deep(state) = &mut self.value {
+            let mut explicit = false;
+            for (i, q) in state.fixed.drain(..) {
+                state.args[i] = eval(&q)?;
+                explicit |= i == 2;
+            }
+            if explicit {
+                state.resolve(&self.batch.query).map_err(error)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(self) -> Result<Query, super::ErrorCode> {
-        let value = Self::finish_value(self.value)?;
+        let value = Self::finish_value(self.value, &self.batch.query)?;
         let mut current = Expr {
             offset: 0,
             kind: value.map_or_else(|| Kind::Sequence(vec![]), Kind::Literal),
@@ -1760,9 +1868,10 @@ impl Reduction<'_> {
     }
     pub(crate) fn accept_fixed(
         &mut self,
-        items: super::Sequence<'_>,
+        items: super::Sequence<'static>,
     ) -> Result<(), super::ErrorCode> {
         match &mut self.value {
+            Fold::Deep(state) => state.accept(items)?,
             Fold::Comparison(found) => {
                 *found |= matches!(
                     items.as_slice(),
@@ -1781,8 +1890,9 @@ impl Reduction<'_> {
         }
         Ok(())
     }
-    fn finish_value(value: Fold) -> Result<Option<super::Atomic>, super::ErrorCode> {
+    fn finish_value(value: Fold, query: &Query) -> Result<Option<super::Atomic>, super::ErrorCode> {
         match value {
+            Fold::Deep(state) => Ok(Some(super::Atomic::Boolean(state.finish(query)?))),
             Fold::Comparison(found) => Ok(Some(super::Atomic::Boolean(found))),
             Fold::Count(n) => Ok(Some(super::Atomic::from_integer(n))),
             Fold::Exists(invert, found) => Ok(Some(super::Atomic::Boolean(invert != found))),

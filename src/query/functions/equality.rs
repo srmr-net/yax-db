@@ -115,17 +115,23 @@ fn insert_unique<'a>(
     Ok(true)
 }
 
-pub(super) fn deep_equal<'a>(
+pub(in crate::query) fn check_comparable(items: &[Item<'_>]) -> Result<()> {
+    if items.iter().any(
+        |item| matches!(item, Item::Function(f) if f.as_map().is_none() && f.as_array().is_none()),
+    ) {
+        return Err((FOTY0015, "cannot compare function items"));
+    }
+    Ok(())
+}
+
+pub(in crate::query) fn deep_equal<'a>(
     left: &[Item<'a>],
     right: &[Item<'a>],
     collation: &Collation,
     tz: i16,
 ) -> Result<bool> {
-    if left.iter().chain(right).any(
-        |item| matches!(item, Item::Function(f) if f.as_map().is_none() && f.as_array().is_none()),
-    ) {
-        return Err((FOTY0015, "cannot compare function items"));
-    }
+    check_comparable(left)?;
+    check_comparable(right)?;
     if left.len() != right.len() {
         return Ok(false);
     }

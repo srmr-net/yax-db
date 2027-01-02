@@ -704,6 +704,19 @@ The position and the other operand must be independent of the source.
 A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
 suffix once, even for an empty document element.
 
+### Streamed deep equality
+
+For `deep-equal(r/a, $expected)` and the reversed argument order, the
+reader evaluates the fixed sequence once. Each batch is compared with
+the corresponding slice of that sequence using the XPath evaluator's
+node, atomic, map and array equality rules. End of input confirms that
+the lengths match. A mismatch does not stop XML validation.
+
+The collation can come from a parameter or the stylesheet default.
+When both sequences are fixed, the reader can instead stream the
+collation argument, retaining at most two items to detect a cardinality
+error. Two independent source selections require tree execution.
+
 ### Dynamic XML construction
 
 The reader can build an element or attribute when one field depends on

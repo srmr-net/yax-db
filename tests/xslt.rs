@@ -4443,3 +4443,63 @@ fn stream_group_rejects_incomplete_population_focus() {
         assert!(!exe.streams_input(&Options::default()), "{grouping}");
     }
 }
+
+#[test]
+fn stream_deep_equal_compares_items_across_record_boundaries() {
+    for expr in [
+        "deep-equal(r/a, $nodes)",
+        "deep-equal($nodes, r/a/copy-of(.))",
+        "deep-equal(r/a/text(), $nodes/text())",
+        "deep-equal((0, r/a/number(), 3), (0, 1, 2, 3))",
+        "deep-equal((1,2), r/a/number())",
+        "deep-equal(r/a, ())",
+        "not(deep-equal(r/a/string(), ('1','2'), $c))",
+        "deep-equal(r/a[position() lt 3]/xs:decimal(.), (1,2))",
+        "deep-equal(r/a ! [string(.)], (['1'],['2']))",
+    ] {
+        let body = format!(
+            r#"<x:param name="c" select="'http://www.w3.org/2005/xpath-functions/collation/codepoint'"/><x:template match="/" xmlns:xs="http://www.w3.org/2001/XMLSchema"><x:variable name="nodes" as="element()*"><a k="x">1</a><a>2</a></x:variable><out><x:value-of select="{expr}"/></out></x:template>"#
+        );
+        for xml in [
+            "<r/>",
+            "<r><a k='x'>1</a></r>",
+            "<r><a k='x'>1</a><a>2</a></r>",
+            "<r><a>2</a><a>1</a></r>",
+            "<r><a k='x'>1</a><a>2</a><a>3</a></r>",
+        ] {
+            compare_stream(&body, xml);
+        }
+    }
+}
+
+#[test]
+fn stream_deep_equal_resolves_collations_and_checks_the_rest_of_the_input() {
+    let body = r#"<x:template match="/"><out><x:sequence select="deep-equal('a','a',r/c)"/></out></x:template>"#;
+    compare_stream(
+        body,
+        "<r><c>http://www.w3.org/2005/xpath-functions/collation/codepoint</c></r>",
+    );
+    let exe = Compiler::compile(&sheet(body)).unwrap();
+    for (xml, code) in [
+        ("<r/>", "XPTY0004"),
+        ("<r><c>urn:invalid</c></r>", "FOCH0002"),
+        ("<r><c>x</c><c>y</c></r>", "XPTY0004"),
+    ] {
+        assert_eq!(
+            exe.transform_reader(xml.as_bytes(), Options::default())
+                .unwrap_err()
+                .code,
+            code
+        );
+    }
+    let exe = Compiler::compile(&sheet(&body.replace("'a','a',r/c", "r/a,()"))).unwrap();
+    assert!(exe.streams_input(&Options::default()));
+    assert_eq!(
+        exe.transform_reader("<r><a/><broken></r>".as_bytes(), Options::default())
+            .unwrap_err()
+            .code,
+        "FODC0006"
+    );
+    let exe = Compiler::compile(&sheet(&body.replace("'a','a',r/c", "r/a,r/b"))).unwrap();
+    assert!(!exe.streams_input(&Options::default()));
+}

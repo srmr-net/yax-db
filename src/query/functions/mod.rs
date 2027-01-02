@@ -9,7 +9,7 @@ pub(crate) use collections::{flatten as flatten_arrays, map_key, merge_maps};
 pub(crate) use data::Serialization;
 pub(super) use data::{output_option, serialize_bytes, serialize_put, serialize_query};
 mod equality;
-pub(super) use equality::bucket as numeric_bucket;
+pub(super) use equality::{bucket as numeric_bucket, check_comparable, deep_equal};
 
 pub(crate) fn group_bucket(value: &Atomic, collation: &Collation) -> Vec<u8> {
     match value.primitive() {
@@ -96,7 +96,7 @@ fn bounds(args: &[Sequence<'_>]) -> Result<impl Fn(usize) -> bool + use<>> {
     })
 }
 
-fn resolve_collation(
+pub(super) fn resolve_collation(
     seq: Option<&Sequence<'_>>,
     default: &Collation,
     ctx: &DynamicContext<'_>,

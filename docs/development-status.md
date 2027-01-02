@@ -186,6 +186,9 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Incremental XPath plans](xslt-design.md#incremental-xpath-plans) cover
   general comparisons with literals, scalar calls around aggregates,
   dynamic sequence windows, dynamic element wrappers and nested set operations.
+  [Streamed deep equality](xslt-design.md#streamed-deep-equality)
+  compares incoming records with a fixed sequence in either argument
+  order and checks the final length at end of input.
   [Dynamic XML construction](xslt-design.md#dynamic-xml-construction)
   supports a single source-dependent header field. Joined attributes
   retain their value across records until the start tag can be written.
@@ -209,7 +212,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Non-adjacent
   `group-by` keeps group members until the end of input.
   The [streaming regression baseline](xslt-conformance.md#streaming-regression-baseline)
-  tracks 8,364 passes, including 1,119 through the reader and 78 expected
+  tracks 8,396 passes, including 1,151 through the reader and 78 expected
   static errors on streaming cases. CI checks the execution category of
   each passing streaming case.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)

@@ -1148,6 +1148,10 @@ impl Executable {
                     unreachable!()
                 };
                 for (fold, _) in &mut reductions {
+                    fold.prepare(
+                        |q| initial.evaluate(q, &globals),
+                        |e| error(e.to_string(), "streamed collation"),
+                    )?;
                     fold.batch.resolve(test)?;
                     initialize(&mut fold.batch.window)?;
                     if let Some(prefix) = fold.batch.prefix.take() {
