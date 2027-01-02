@@ -203,10 +203,13 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   [Conditional content construction](xslt-design.md#conditional-content-construction)
   evaluates empty and non-empty branches across records and filters
   populated items before testing sibling output.
-  Adjacent and pattern groups release completed groups. Non-adjacent
+  [Streamed grouping](xslt-design.md#streamed-grouping) supports nested
+  groups and filtered boundary patterns. Adjacent and pattern groups
+  release completed groups unless sorting or `last()` needs all groups.
+  Non-adjacent
   `group-by` keeps group members until the end of input.
   The [streaming regression baseline](xslt-conformance.md#streaming-regression-baseline)
-  tracks 8,333 passes, including 1,088 through the reader and 78 expected
+  tracks 8,364 passes, including 1,119 through the reader and 78 expected
   static errors on streaming cases. CI checks the execution category of
   each passing streaming case.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)

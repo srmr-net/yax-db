@@ -4397,3 +4397,49 @@ fn stream_conditional_branches_use_the_initial_parameters() {
         }
     }
 }
+
+#[test]
+fn stream_group_filters_nested_keys_and_group_sizes() {
+    for group in [
+        r#"<x:for-each-group select="r/a" group-starting-with="a[@v &lt; 0]"><g><x:copy-of select="current-group()"/></g></x:for-each-group>"#,
+        r#"<x:for-each-group select="r/a" group-ending-with="*[@v &lt; 0]"><g n="{position()}" of="{last()}"><x:value-of select="current-group()/@v"/></g></x:for-each-group>"#,
+        r#"<x:for-each-group select="r/a" group-by="@k"><x:sort select="count(current-group())" order="descending" data-type="number"/><g k="{current-grouping-key()}" n="{position()}" of="{last()}"><x:copy-of select="current-group()"/></g></x:for-each-group>"#,
+        r#"<x:for-each-group select="r/a" group-adjacent="@k"><x:sort select="current-grouping-key()"/><g n="{position()}"><x:copy-of select="current-group()"/></g></x:for-each-group>"#,
+        r#"<x:for-each-group select="r/a" group-adjacent="year-from-date(xs:date(@d)), format-date(xs:date(@d), '[W]')" composite="yes"><y year="{current-grouping-key()[1]}"><x:for-each-group select="current-group()" group-adjacent="xs:date(@d)"><d date="{current-grouping-key()}"><x:value-of select="sum(current-group()/xs:decimal(@v))"/></d></x:for-each-group></y></x:for-each-group>"#,
+    ] {
+        let style = format!(
+            r#"<x:template xmlns:xs="http://www.w3.org/2001/XMLSchema" match="/"><out>{group}</out></x:template>"#
+        );
+        compare_stream(
+            &style,
+            "<r><a k='B' v='1' d='2021-03-01'/><a k='A' v='-1' d='2021-03-02'/><a k='A' v='-2' d='2021-03-02'/><a k='C' v='4' d='2022-02-02'/></r>",
+        );
+        compare_stream(&style, "<r/>");
+    }
+}
+
+#[test]
+fn stream_groups_of_copied_records_in_root_rules() {
+    for select in ["copy-of(a)", "a/copy-of()"] {
+        let body = format!(
+            r#"<x:mode name="m"/><x:template match="/"><x:apply-templates select="r" mode="m"/></x:template>
+        <x:template match="r" mode="m"><out><x:for-each-group select="{select}" group-adjacent="@k"><g><x:copy-of select="current-group()"/></g></x:for-each-group></out></x:template>"#
+        );
+        compare_stream(&body, "<r><a k='1'/><a k='1'/><a k='2'/></r>");
+    }
+}
+
+#[test]
+fn stream_group_rejects_incomplete_population_focus() {
+    for grouping in [
+        r#"group-starting-with="a[1]""#,
+        r#"group-ending-with="a[position() = 2]""#,
+        r#"group-adjacent="last()""#,
+    ] {
+        let body = format!(
+            r#"<x:template match="/"><out><x:for-each-group select="r/a" {grouping}><x:copy-of select="current-group()"/></x:for-each-group></out></x:template>"#
+        );
+        let exe = Compiler::compile(&sheet(&body)).unwrap();
+        assert!(!exe.streams_input(&Options::default()), "{grouping}");
+    }
+}

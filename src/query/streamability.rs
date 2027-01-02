@@ -33,6 +33,29 @@ impl Query {
 
     // Fuse an exact root template's relative selection with its caller.
     pub(crate) fn under_root(&self, root: &Query) -> Option<Query> {
+        if let Kind::ComputedStep {
+            input,
+            step,
+            intermediate: false,
+        } = &self.expr.kind
+            && matches!(&step.kind,Kind::Call(n,args) if n=="copy-of" && (args.is_empty() || matches!(args.as_slice(),[e] if matches!(e.kind,Kind::Context))))
+        {
+            let joined = self.part(input).under_root(root)?;
+            let mut expr = (*self.expr).clone();
+            if let Kind::ComputedStep { input, .. } = &mut expr.kind {
+                **input = (*joined.expr).clone();
+            }
+            return Some(self.part(&expr));
+        }
+        if let Kind::Call(n, args) = &self.expr.kind
+            && n == "copy-of"
+            && args.len() == 1
+        {
+            let joined = self.part(&args[0]).under_root(root)?;
+            let mut expr = (*self.expr).clone();
+            expr.kind = Kind::Call(n.clone(), vec![(*joined.expr).clone()]);
+            return Some(self.part(&expr));
+        }
         let Kind::Path(Start::Focus, steps) = &self.expr.kind else {
             return None;
         };
@@ -243,6 +266,15 @@ impl Query {
             }
         }
         reads(&self.expr)
+    }
+
+    pub(crate) fn group_local(&self) -> bool {
+        local_with_size(&self.expr, true)
+    }
+
+    pub(crate) fn group_pattern(&self) -> bool {
+        matches!(&self.expr.kind,Kind::Filter(base, tests) if matches!(base.kind,Kind::Context)
+            && tests.iter().all(|e| boolean_filter(e) && !uses_position(e)))
     }
 
     pub(crate) fn record_local(&self) -> bool {
@@ -514,6 +546,11 @@ fn uses_position(expr: &Expr) -> bool {
 }
 
 fn local(expr: &Expr) -> bool {
+    local_with_size(expr, false)
+}
+
+fn local_with_size(expr: &Expr, sized: bool) -> bool {
+    let local = |e: &Expr| local_with_size(e, sized);
     match &expr.kind {
         Kind::Context | Kind::Variable(_) | Kind::Literal(_) => true,
         Kind::Unary(_, e) | Kind::Constructor(_, e) | Kind::Type(_, e) => local(e),
@@ -542,6 +579,16 @@ fn local(expr: &Expr) -> bool {
                 ) && s.predicates.iter().all(local)
             })
         }
+        Kind::Call(name, _) if sized && name == "last" => true,
+        Kind::Call(name, args)
+            if matches!(
+                name.as_str(),
+                "name" | "local-name" | "namespace-uri" | "node-name"
+            ) && matches!(args.as_slice(), [e] if matches!(&e.kind, Kind::Path(Start::Focus, steps)
+            if steps.iter().all(|s| !s.deep && matches!(s.axis,Axis::Parent|Axis::Ancestor) && s.predicates.iter().all(|p|matches!(p.kind,Kind::Literal(_)))))) =>
+        {
+            true
+        }
         Kind::Call(name, args) => {
             matches!(
                 name.as_str(),
@@ -561,6 +608,13 @@ fn local(expr: &Expr) -> bool {
                     | "copy-of"
                     | "xslt:accumulator-before"
                     | "xslt:accumulator-after"
+                    | "node-name"
+                    | "insert-before"
+                    | "year-from-date"
+                    | "month-from-date"
+                    | "day-from-date"
+                    | "format-date"
+                    | "substring"
                     | "position"
                     | "current"
                     | "current-merge-key"

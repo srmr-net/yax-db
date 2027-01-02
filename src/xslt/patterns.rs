@@ -239,6 +239,13 @@ impl Pattern {
         Ok((Self { anchored, steps }, priority))
     }
 
+    pub fn group_local(&self) -> bool {
+        self.record_local()
+            || matches!(self.steps.as_slice(), [step]
+            if !matches!(step.test, Test::Key(_) | Test::Alternatives(_))
+            && step.singleton.as_ref().is_some_and(Query::group_pattern))
+    }
+
     pub fn record_local(&self) -> bool {
         self.steps.iter().all(|s| {
             s.filter.is_none()

@@ -38,7 +38,7 @@ enum Action<'s> {
     Body(&'s [Instruction]),
     Dispatch(Mode),
     Iterate(&'s Iteration),
-    Group(&'s Grouping, &'s [Instruction]),
+    Group(&'s Grouping, &'s [Instruction], Option<&'s [Sort]>),
 }
 
 struct Plan<'s> {
@@ -191,33 +191,74 @@ fn local(body: &[Instruction]) -> bool {
 }
 
 fn local_in(body: &[Instruction], dispatch: Option<&Mode>) -> bool {
-    let local = |body: &[Instruction]| local_in(body, dispatch);
+    local_body(body, dispatch, false)
+}
+
+fn group_local(group: &Grouping) -> bool {
+    match group {
+        Grouping::Key {
+            query, collation, ..
+        } => query.record_local() && collation.as_ref().is_none_or(|v| constant_parts(v)),
+        Grouping::Pattern {
+            patterns,
+            predicates,
+            ..
+        } => patterns.iter().all(|p| p.group_local()) && predicates.iter().all(Query::record_local),
+    }
+}
+
+fn sort_local(sort: &Sort) -> bool {
+    let key = match &sort.key {
+        Initializer::Select(q) => q.group_local(),
+        Initializer::Body(b) => local_body(b, None, true),
+        _ => true,
+    };
+    key && [
+        &sort.order,
+        &sort.data_type,
+        &sort.collation,
+        &sort.lang,
+        &sort.case_order,
+        &sort.stable,
+    ]
+    .into_iter()
+    .flatten()
+    .all(|v| constant_parts(v))
+}
+
+fn local_body(body: &[Instruction], dispatch: Option<&Mode>, sized: bool) -> bool {
+    let check = |q: &Query| q.record_local() || (sized && q.group_local());
+    let local = |body: &[Instruction]| local_body(body, dispatch, sized);
     let binding = |b: &Binding| match &b.init {
-        Initializer::Select(q) => q.record_local(),
+        Initializer::Select(q) => check(q),
         Initializer::Body(body) => local(body),
         _ => true,
     };
     let parts = |v: &[Segment]| {
         v.iter().all(|s| match s {
             Segment::Text(_) => true,
-            Segment::Expression(q) => q.record_local(),
+            Segment::Expression(q) => check(q),
         })
     };
     body.iter().all(|ins| match ins {
         Instruction::Apply(select, target, args, sorts) => {
             dispatch.is_some_and(|mode| target.as_ref().is_none_or(|m| m == mode))
-                && select.as_ref().is_none_or(Query::record_local)
+                && select.as_ref().is_none_or(check)
                 && args.is_empty()
                 && sorts.is_empty()
         }
         Instruction::Bind(b) => binding(b),
         Instruction::Break(b) => local(b),
         Instruction::NextIteration(args) => args.iter().all(binding),
-        Instruction::ForEach(q, sorts, inner) => {
-            sorts.is_empty() && q.record_local() && local(inner)
+        Instruction::Group(q, group, sorts, inner) => {
+            check(q)
+                && group_local(group)
+                && sorts.iter().all(sort_local)
+                && local_body(inner, dispatch, true)
         }
+        Instruction::ForEach(q, sorts, inner) => sorts.is_empty() && check(q) && local(inner),
         Instruction::Build(c) => {
-            c.select.as_ref().is_none_or(Query::record_local)
+            c.select.as_ref().is_none_or(check)
                 && parts(&c.name)
                 && [&c.namespace, &c.separator]
                     .into_iter()
@@ -226,16 +267,16 @@ fn local_in(body: &[Instruction], dispatch: Option<&Mode>) -> bool {
                 && local(&c.body)
         }
         Instruction::Text(v) => parts(v),
-        Instruction::Value(q, v) => q.record_local() && parts(v),
+        Instruction::Value(q, v) => check(q) && parts(v),
         Instruction::Fork(b)
         | Instruction::Block(b)
         | Instruction::Conditional(b)
         | Instruction::OnEmpty(b)
         | Instruction::OnNonEmpty(b)
         | Instruction::WherePopulated(b) => local(b),
-        Instruction::Sequence(q) => q.record_local(),
+        Instruction::Sequence(q) => check(q),
         Instruction::Choose(branches, other) => {
-            branches.iter().all(|(q, b)| q.record_local() && local(b)) && local(other)
+            branches.iter().all(|(q, b)| check(q) && local(b)) && local(other)
         }
         Instruction::Literal(_, attrs, b, _) => attrs.iter().all(|(_, v)| parts(v)) && local(b),
         _ => false,
@@ -698,26 +739,19 @@ impl Executable {
             {
                 (&it.select, Action::Iterate(it))
             }
-            [Instruction::Group(select, group, sorts, body)] if sorts.is_empty() && local(body) => {
-                let safe = match group.as_ref() {
-                    Grouping::Key {
-                        query, collation, ..
-                    } => {
-                        query.record_local() && collation.as_ref().is_none_or(|v| constant_parts(v))
-                    }
-                    Grouping::Pattern {
-                        patterns,
-                        predicates,
-                        ..
-                    } => {
-                        patterns.iter().all(|p| p.record_local())
-                            && predicates.iter().all(Query::record_local)
-                    }
-                };
+            [Instruction::Group(select, group, sorts, body)] if local_body(body, None, true) => {
+                let safe = group_local(group) && sorts.iter().all(sort_local);
                 if !safe {
                     return None;
                 }
-                (select, Action::Group(group, body))
+                (
+                    select,
+                    Action::Group(
+                        group,
+                        body,
+                        (!sorts.is_empty() || !local(body)).then_some(sorts.as_slice()),
+                    ),
+                )
             }
             _ => return None,
         };
@@ -1259,19 +1293,24 @@ impl Executable {
                     _ => " ".to_string(),
                 };
                 let mut grouping = match &plan.action {
-                    Action::Group(group, _) => {
+                    Action::Group(group, ..) => {
                         Some(iteration::Grouper::new(group, &initial, &globals)?)
                     }
                     _ => None,
                 };
+                let mut deferred = Vec::new();
                 let mut group_number = 0;
                 let mut emit_group = |group: Group<'static>, out: &mut Output<'static>| {
                     group_number += 1;
                     let mut row = initial.at(group.members[0].clone(), group_number, group_number);
                     row.passed.group = Some(Arc::new(group));
-                    let Action::Group(_, body) = &plan.action else {
+                    let Action::Group(_, body, wait) = &plan.action else {
                         unreachable!()
                     };
+                    if wait.is_some() {
+                        deferred.push(row);
+                        return Ok(());
+                    }
                     self.render_into(Frame::Body(body, row), &globals, out)
                 };
                 enum Part {
@@ -1406,6 +1445,17 @@ impl Executable {
                 if let Some(grouping) = grouping {
                     for group in grouping.finish() {
                         emit_group(group, &mut out)?;
+                        drain(&mut out)?;
+                    }
+                }
+                if let Action::Group(_, body, Some(sorts)) = &plan.action {
+                    let size = deferred.len();
+                    for row in &mut deferred {
+                        row.size = size;
+                    }
+                    self.sort_rows(&mut deferred, sorts, &initial, &globals)?;
+                    for row in deferred {
+                        self.render_into(Frame::Body(body, row), &globals, &mut out)?;
                         drain(&mut out)?;
                     }
                 }

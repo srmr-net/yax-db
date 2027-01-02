@@ -177,6 +177,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Add opt-in static streamability checks, event reductions, aggregate forks, snapshots and a strict streaming catalog profile.
 - [x] Classify [XPath streamability](docs/xslt-design.md#xpath-classification) for paths, filters, bindings, operators, maps, arrays and typed stylesheet calls.
 - [x] Add [incremental XPath plans](docs/xslt-design.md#incremental-xpath-plans) for comparisons, aggregate wrappers, windows and fixed sequence members.
+- [x] Extend [streamed grouping](docs/xslt-design.md#streamed-grouping) to filtered patterns, nested grouping, group sorting and group counts.
 - [x] Stream eligible grouping, dynamic XML wrappers, attribute sets and nested XPath set operations.
 - [x] Stream nested sequence windows with dynamic bounds, positional filters and simple maps.
 - [x] Stream either sequence operand of `insert-before()` with a dynamic position.

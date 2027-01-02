@@ -616,8 +616,20 @@ if !executable.streams_input(&options) {
 executable.transform_reader_into(reader, options, writer)?;
 ```
 
-Adjacent groups and groups with start or end patterns release their
-members as each boundary is reached. Non-adjacent `group-by` retains
+### Streamed grouping
+
+The reader supports composite keys, nested grouping over `current-group()`
+and record-local patterns such as `group-ending-with="a[@v &lt; 0]"`.
+Sibling-position tests such as `a[1]` require a complete sibling focus.
+Exact root templates can group copied records using `copy-of(a)` or
+`a/copy-of()`.
+
+Adjacent groups and groups with start or end patterns normally release their
+members at each boundary. When the group body needs `last()` or groups
+are sorted, the reader retains completed groups, sets the group count
+and uses the tree evaluator's stable sort before emitting results.
+Explicit streamability checks still reject sorting streamed nodes.
+Non-adjacent `group-by` retains
 all groups until end of input to preserve first-seen order. Its memory
 usage can grow with the entire population, even with incremental XML
 output. Iteration parameters that accumulate every item can also exhaust memory.
