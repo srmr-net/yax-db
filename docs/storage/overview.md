@@ -77,8 +77,9 @@ Avoid leaking filesystems, threads, or networking into the query/XSLT engine. Se
 ──────
 5. Pragmatic Phased Roadmap (Post-XSLT)
 
-1. Phase 1 — Embedded Multi-Doc (Database + 1 Forest): Define SnapshotView + WriteSet, WAL + immutable stands holding your existing Document snapshots, URI/collection registry, multi-doc XQUF commit.
-2. Phase 2 — Forest Indexes & Predicate Pushdown: Add per-stand universal + typed range indexes and push collection() / path / equality / range filters into SnapshotView.
-3. Phase 3 — Standalone App Server: HTTP/RESTXQ/XSLT app hosting, modules/schemas stored in a forest, compiled-query cache, multi-forest local partitioning, RBAC.
-4. Phase 4 — Cluster & HA: Swap local WAL append for Raft-replicated WAL per forest, add distributed scatter-gather SnapshotView + cross-forest 2PC, and optional object-storage cold stands.
+1. [Phase 1 — Embedded Multi-Doc (Database + 1 Forest)](phase-1-embedded-forest.md): Define SnapshotView + WriteSet, WAL + immutable stands holding your existing Document snapshots, URI/collection registry, multi-doc XQUF commit.
+2. [Phase 2 — Forest Indexes & Predicate Pushdown](phase-2-forest-indexes.md): Add per-stand universal + typed range indexes and push collection() / path / equality / range filters into SnapshotView.
+3. [Phase 3 — Standalone App Server](phase-3-standalone-server.md): HTTP/RESTXQ/XSLT app hosting, modules/schemas stored in a forest, compiled-query cache, multi-forest local partitioning, RBAC.
+4. [Phase 4 — Cluster & HA](phase-4-cluster-ha.md): Swap local WAL append for Raft-replicated WAL per forest, add distributed scatter-gather SnapshotView + cross-forest 2PC, and optional object-storage cold stands.
+5. [Cross-Phase Add-on — XA Distributed Transactions](xa-transactions.md): Expose the durable `Prepare`/`Commit`/`Rollback`/`Recover` state machine as an X/Open DTP / JTA Resource Manager across Phases 1, 3, and 4.
 
