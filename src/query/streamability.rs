@@ -90,11 +90,45 @@ impl Query {
             match &e.kind {
                 Kind::Literal(_) | Kind::Variable(_) => true,
                 Kind::Sequence(items) => items.iter().all(fixed),
+                Kind::Unary(_, v) | Kind::Constructor(_, v) | Kind::Type(_, v) => fixed(v),
+                Kind::Binary(op, a, b) if op != "!" => fixed(a) && fixed(b),
+                Kind::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => fixed(condition) && fixed(then_branch) && fixed(else_branch),
                 Kind::Call(n, args)
                     if matches!(
                         n.as_str(),
-                        "concat" | "upper-case" | "lower-case" | "true" | "false"
+                        "concat"
+                            | "upper-case"
+                            | "lower-case"
+                            | "true"
+                            | "false"
+                            | "abs"
+                            | "round"
+                            | "round-half-to-even"
+                            | "floor"
+                            | "ceiling"
+                            | "count"
+                            | "min"
+                            | "max"
+                            | "sum"
+                            | "avg"
+                            | "boolean"
+                            | "not"
+                            | "empty"
+                            | "exists"
+                            | "string-to-codepoints"
                     ) =>
+                {
+                    args.iter().all(fixed)
+                }
+                Kind::Call(n, args)
+                    if matches!(
+                        n.as_str(),
+                        "number" | "string" | "string-length" | "normalize-space"
+                    ) && !args.is_empty() =>
                 {
                     args.iter().all(fixed)
                 }
@@ -210,6 +244,9 @@ fn batch_depth(e: &Expr) -> Option<usize> {
 }
 
 fn record_filter(expr: &Expr) -> bool {
+    boolean_filter(expr) && !uses_position(expr)
+}
+fn boolean_filter(expr: &Expr) -> bool {
     let boolean_or_nodes = match &expr.kind {
         Kind::Path(Start::Focus, _) => true,
         Kind::Binary(op, _, _) => matches!(
@@ -234,7 +271,7 @@ fn record_filter(expr: &Expr) -> bool {
         ),
         _ => false,
     };
-    boolean_or_nodes && local(expr) && !uses_position(expr)
+    boolean_or_nodes && local(expr)
 }
 
 fn uses_position(expr: &Expr) -> bool {
@@ -333,21 +370,92 @@ fn local(expr: &Expr) -> bool {
     }
 }
 
-// Position is global to the logical sequence, not local to an XML batch.
-// A window never retains an item after it has been delivered.
+// Each stage counts only the items delivered by its predecessor. Bounds
+// are evaluated once in the stylesheet focus, before the first XML batch.
 #[derive(Default)]
-pub(crate) struct Window {
-    seen: u64,
-    first: u64,
-    end: Option<u64>,
-    omit: Option<u64>,
+pub(crate) struct Window(Vec<Stage>);
+struct Stage {
+    seen: usize,
+    operation: Operation,
+}
+enum Operation {
+    Bounds { remove: bool, args: Vec<Query> },
+    Slice(f64, f64),
+    Omit(i64),
+    Filter(Query),
+    Map(Query),
+}
+impl Stage {
+    fn keep(&mut self) -> bool {
+        self.seen += 1;
+        match self.operation {
+            Operation::Slice(start, end) => {
+                let p = self.seen as f64;
+                p >= start && p < end
+            }
+            Operation::Omit(index) => i64::try_from(self.seen).ok() != Some(index),
+            _ => unreachable!("uninitialized or non-positional window"),
+        }
+    }
 }
 impl Window {
-    pub(crate) fn keep(&mut self) -> bool {
-        self.seen += 1;
-        self.seen >= self.first
-            && self.end.is_none_or(|end| self.seen < end)
-            && self.omit != Some(self.seen)
+    pub(crate) fn initialize<'a, E>(
+        &mut self,
+        mut evaluate: impl FnMut(&Query) -> Result<super::Sequence<'a>, E>,
+        fault: impl Fn((super::ErrorCode, &'static str)) -> E,
+    ) -> Result<(), E> {
+        for stage in &mut self.0 {
+            if let Operation::Bounds { remove, args } = &stage.operation {
+                let bounds = args
+                    .iter()
+                    .map(&mut evaluate)
+                    .collect::<Result<Vec<_>, _>>()?;
+                stage.operation = if *remove {
+                    Operation::Omit(super::functions::integer(&bounds[0]).map_err(&fault)?)
+                } else {
+                    let (start, end) = super::functions::window(&bounds).map_err(&fault)?;
+                    Operation::Slice(start, end)
+                };
+            }
+        }
+        Ok(())
+    }
+    fn positional(&self) -> bool {
+        self.0
+            .iter()
+            .all(|stage| !matches!(stage.operation, Operation::Filter(_) | Operation::Map(_)))
+    }
+    pub(crate) fn apply<'a, E>(
+        &mut self,
+        mut items: super::Sequence<'a>,
+        mut evaluate: impl FnMut(&Query, super::Item<'a>, usize) -> Result<super::Sequence<'a>, E>,
+        fault: impl Fn() -> E,
+    ) -> Result<super::Sequence<'a>, E> {
+        for stage in &mut self.0 {
+            match &stage.operation {
+                Operation::Filter(query) => {
+                    let mut result = Vec::new();
+                    for item in items {
+                        stage.seen += 1;
+                        let values = evaluate(query, item.clone(), stage.seen)?;
+                        if super::effective_boolean(&values).ok_or_else(&fault)? {
+                            result.push(item);
+                        }
+                    }
+                    items = result;
+                }
+                Operation::Map(query) => {
+                    let mut result = Vec::new();
+                    for item in items {
+                        stage.seen += 1;
+                        result.extend(evaluate(query, item, stage.seen)?);
+                    }
+                    items = result;
+                }
+                _ => items.retain(|_| stage.keep()),
+            }
+        }
+        Ok(items)
     }
 }
 
@@ -443,7 +551,7 @@ impl Query {
                 ..self.clone()
             });
         }
-        let (query, window) = match base.window() {
+        let (query, window) = match base.window(allow_events) {
             Some((query, w)) => (query, Some(w)),
             None => {
                 if !allow_events || event_set(&base.expr, None).is_none() {
@@ -460,36 +568,65 @@ impl Query {
         })
     }
 
-    fn window(&self) -> Option<(Query, Window)> {
-        let Kind::Call(name, args) = &self.expr.kind else {
-            return None;
-        };
-        let integer = |e: &Expr| match e.kind {
-            Kind::Literal(super::Atomic::Integer(i))
-                if (0..=9_007_199_254_740_991).contains(&i) =>
-            {
-                Some(i as u64)
-            }
-            _ => None,
-        };
-        let mut window = Window::default();
-        match (name.as_str(), args.as_slice()) {
-            ("head", [_]) => window.end = Some(2),
-            ("tail", [_]) => window.first = 2,
-            ("remove", [_, index]) => window.omit = Some(integer(index)?),
-            ("subsequence", [_, start]) => window.first = integer(start)?,
-            ("subsequence", [_, start, length]) => {
-                window.first = integer(start)?;
-                window.end = Some(window.first + integer(length)?);
-            }
-            _ => return None,
-        }
-        let query = Query {
-            expr: std::sync::Arc::new(args[0].clone()),
+    fn window(&self, allow_events: bool) -> Option<(Query, Window)> {
+        let subquery = |e: &Expr| Query {
+            expr: std::sync::Arc::new(e.clone()),
             ..self.clone()
         };
-        query.batch_depth()?;
-        Some((query, window))
+        let mut input = self.expr.as_ref();
+        let mut stages = Vec::new();
+        let mut has_window = false;
+        loop {
+            match &input.kind {
+                Kind::Sequence(v) if v.len() == 1 => input = &v[0],
+                Kind::Filter(base, tests) if tests.iter().all(boolean_filter) => {
+                    for test in tests.iter().rev() {
+                        stages.push(Operation::Filter(subquery(test)));
+                    }
+                    input = base;
+                }
+                Kind::Binary(op, base, step) if op == "!" && local(step) => {
+                    stages.push(Operation::Map(subquery(step)));
+                    input = base;
+                }
+                Kind::Call(n, args)
+                    if matches!(n.as_str(), "head" | "tail" | "subsequence" | "remove") =>
+                {
+                    let op = match n.as_str() {
+                        "head" => Operation::Slice(1., 2.),
+                        "tail" => Operation::Slice(2., f64::INFINITY),
+                        _ => {
+                            let params: Vec<_> = args[1..].iter().map(subquery).collect();
+                            if !params.iter().all(Query::source_independent) {
+                                return None;
+                            }
+                            Operation::Bounds {
+                                remove: n == "remove",
+                                args: params,
+                            }
+                        }
+                    };
+                    stages.push(op);
+                    has_window = true;
+                    input = &args[0];
+                }
+                _ => break,
+            }
+        }
+        if !has_window {
+            return None;
+        }
+        let window = Window(
+            stages
+                .into_iter()
+                .rev()
+                .map(|operation| Stage { seen: 0, operation })
+                .collect(),
+        );
+        if !(allow_events && window.positional() && event_set(input, None).is_some()) {
+            batch_depth(input)?;
+        }
+        Some((subquery(input), window))
     }
 }
 
@@ -501,7 +638,7 @@ pub(crate) struct Reduction<'s> {
     pub(crate) suffix: Option<Query>,
     value: Fold<'s>,
     depth: Option<usize>,
-    window: Option<Window>,
+    pub(crate) window: Option<Window>,
     // Outer scalar calls are evaluated once, after finishing the fold.
     wrappers: Vec<&'s Expr>,
 }
@@ -702,7 +839,7 @@ impl Reduction<'_> {
     }
 
     pub(crate) fn events(&self) -> bool {
-        self.window.is_none()
+        self.window.as_ref().is_none_or(Window::positional)
             && !matches!(self.value, Fold::Numeric(_))
             && event_set(&self.select.expr, None).is_some()
     }
@@ -710,7 +847,12 @@ impl Reduction<'_> {
         if self.satisfied() {
             return;
         }
-        if event_set(&self.select.expr, Some(path)) == Some(true) {
+        if event_set(&self.select.expr, Some(path)) == Some(true)
+            && self
+                .window
+                .as_mut()
+                .is_none_or(|w| w.0.iter_mut().all(Stage::keep))
+        {
             match &mut self.value {
                 Fold::Count(n) => *n += 1,
                 Fold::Exists(_, v) => *v = true,
@@ -721,15 +863,6 @@ impl Reduction<'_> {
 
     pub(crate) fn satisfied(&self) -> bool {
         matches!(self.value, Fold::Exists(_, true) | Fold::Comparison(true))
-    }
-    pub(crate) fn accept(
-        &mut self,
-        mut items: super::Sequence<'_>,
-    ) -> Result<(), super::ErrorCode> {
-        if let Some(w) = &mut self.window {
-            items.retain(|_| w.keep());
-        }
-        self.accept_fixed(items)
     }
     pub(crate) fn accept_fixed(
         &mut self,

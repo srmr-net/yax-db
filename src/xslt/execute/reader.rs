@@ -161,7 +161,7 @@ impl Executable {
         }
         if !self.program.globals.iter().all(|b| match &b.init {
             Initializer::Constant(_) | Initializer::Empty => true,
-            Initializer::Select(q) => q.constant_initializer(),
+            Initializer::Select(q) => q.source_independent(),
             Initializer::Body(body) => literal_body(body),
         }) || self
             .program
@@ -463,6 +463,38 @@ impl Executable {
         options: Options,
         tree: Option<bool>,
     ) -> Result<Transformation<'a>> {
+        self.transform_streaming_with_parameters(input, uri, options, tree, Parameters::default())
+    }
+
+    /// Strict streaming with per-invocation atomic stylesheet parameters.
+    /// Template parameters, context nodes and resource bindings require tree execution.
+    pub fn transform_streaming_with_parameters<'a>(
+        &self,
+        input: impl BufRead,
+        uri: Option<&str>,
+        options: Options,
+        tree: Option<bool>,
+        params: Parameters<'a>,
+    ) -> Result<Transformation<'a>> {
+        if params.global_context.is_some()
+            || !params.template.is_empty()
+            || !params.tunnel.is_empty()
+            || !params.documents.is_empty()
+            || !params.text_resources.is_empty()
+        {
+            return Err(unsupported("streaming context bindings"));
+        }
+        let mut supplied = HashMap::new();
+        for (name, items) in params.global {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                let Item::Atomic(value) = item else {
+                    return Err(unsupported("non-atomic streaming parameter"));
+                };
+                values.push(Item::Atomic(value));
+            }
+            supplied.insert(name, values);
+        }
         let definition = self.program.outputs.principal.clone();
         if !tree.unwrap_or_else(|| definition.build_tree()) {
             return Err(unsupported("raw streaming result"));
@@ -470,7 +502,7 @@ impl Executable {
         let plan = self
             .plan(&options, uri, false)
             .ok_or_else(|| unsupported("no incremental input plan"))?;
-        let doc = self.read_plan(Input::Single(input), options, plan, None)?;
+        let doc = self.read_plan(Input::Single(input), options, plan, supplied, None)?;
         let types = doc.annotations.clone();
         let mut root = Node::generated(doc, 0);
         root.types = types;
@@ -496,8 +528,14 @@ impl Executable {
         let plan = self
             .plan(&options, None, true)
             .ok_or_else(|| unsupported("merge requires a streamable named entry"))?;
-        self.read_plan(Input::Merge(inputs), options, plan, Some(&mut writer))
-            .map(drop)
+        self.read_plan(
+            Input::Merge(inputs),
+            options,
+            plan,
+            HashMap::new(),
+            Some(&mut writer),
+        )
+        .map(drop)
     }
 
     /// Stream a host-bound xsl:source-document from a named entry template.
@@ -513,8 +551,14 @@ impl Executable {
         let plan = self
             .plan(&options, Some(uri), false)
             .ok_or_else(|| unsupported("source-document is not streamable with this binding"))?;
-        self.read_plan(Input::Single(input), options, plan, Some(&mut writer))
-            .map(drop)
+        self.read_plan(
+            Input::Single(input),
+            options,
+            plan,
+            HashMap::new(),
+            Some(&mut writer),
+        )
+        .map(drop)
     }
 
     /// Transform encoded XML from a buffered reader. Eligible selections
@@ -527,7 +571,7 @@ impl Executable {
             let doc = Document::from_reader(input).map_err(invalid)?;
             return self.transform(Node::stored(&doc, 0).unwrap(), options);
         };
-        self.read_plan(Input::Single(input), options, plan, None)
+        self.read_plan(Input::Single(input), options, plan, HashMap::new(), None)
     }
 
     /// Write UTF-8 XML equivalent to transform_reader followed by Document::write_xml.
@@ -540,7 +584,13 @@ impl Executable {
         mut writer: impl Write,
     ) -> Result<()> {
         if let Some(plan) = self.record_plan(&options) {
-            self.read_plan(Input::Single(input), options, plan, Some(&mut writer))?;
+            self.read_plan(
+                Input::Single(input),
+                options,
+                plan,
+                HashMap::new(),
+                Some(&mut writer),
+            )?;
             Ok(())
         } else {
             self.transform_reader(input, options)?
@@ -554,6 +604,7 @@ impl Executable {
         input: Input<R>,
         options: Options,
         plan: Plan<'_>,
+        supplied: Values<'static>,
         mut writer: Option<&mut dyn Write>,
     ) -> Result<Document> {
         let invalid = |e: crate::ImportError| error("FODC0006", e.to_string());
@@ -570,12 +621,31 @@ impl Executable {
         let globals = Globals::new(
             self,
             initial.clone(),
-            HashMap::new(),
+            supplied,
             options.scan,
             options.enable_assertions,
             options.disable_evaluation,
             Default::default(),
         )?;
+        let initialize = |window: &mut Option<crate::query::Window>| -> Result<()> {
+            if let Some(w) = window {
+                w.initialize(
+                    |q| initial.evaluate(q, &globals),
+                    |(code, msg)| error(code.to_string(), msg),
+                )?;
+            }
+            Ok(())
+        };
+        let apply_window = |window: &mut Option<crate::query::Window>,
+                            items: Sequence<'static>|
+         -> Result<Sequence<'static>> {
+            let Some(w) = window else { return Ok(items) };
+            w.apply(
+                items,
+                |q, item, pos| initial.at(item, pos, pos).evaluate(q, &globals),
+                || error("FORG0006", "invalid window predicate"),
+            )
+        };
         let start = |limit: usize| -> Result<Output<'static>> {
             let mut out = Output::new(false);
             for wrapper in &plan.wrappers[..limit] {
@@ -638,6 +708,7 @@ impl Executable {
                     unreachable!()
                 };
                 for (fold, _) in &mut reductions {
+                    initialize(&mut fold.window)?;
                     if let Some(prefix) = fold.prefix.take() {
                         fold.accept_fixed(initial.evaluate(&prefix, &globals)?)
                             .map_err(|e| error(e.to_string(), "streamed prefix"))?;
@@ -665,7 +736,11 @@ impl Executable {
                         );
                         for (fold, _) in &mut reductions {
                             if !fold.satisfied() {
-                                fold.accept(root.evaluate(&fold.select, &globals)?)
+                                let items = apply_window(
+                                    &mut fold.window,
+                                    root.evaluate(&fold.select, &globals)?,
+                                )?;
+                                fold.accept_fixed(items)
                                     .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
                             }
                         }
@@ -696,6 +771,7 @@ impl Executable {
                     prefix,
                     suffix,
                 } = plan.select.unwrap();
+                initialize(&mut window)?;
                 let split = if plan.accumulators.is_empty() {
                     select.record_depth()
                 } else {
@@ -760,10 +836,12 @@ impl Executable {
                     if stopped {
                         return Ok(true);
                     }
+                    let items = if batch {
+                        apply_window(&mut window, items)?
+                    } else {
+                        items
+                    };
                     for item in items {
-                        if batch && window.as_mut().is_some_and(|w| !w.keep()) {
-                            continue;
-                        }
                         position += 1;
                         let mut row = state.at(item, position, position);
                         match &plan.action {

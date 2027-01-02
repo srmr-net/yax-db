@@ -3916,3 +3916,95 @@ fn streaming_group_and_union_static_errors() {
         );
     }
 }
+
+#[test]
+fn stream_dynamic_windows_compose_across_records() {
+    let xml = "<r><g><a>1</a><a>2</a></g><g><a>3</a><a>4</a><a>5</a></g></r>";
+    for expr in [
+        "subsequence(r/g/a, $start, $len)",
+        "subsequence(r/g/a, $start - 4, $len + 2)",
+        "subsequence(r/g/a, 1.5, 2.5)",
+        "subsequence(r/g/a, number('NaN'))",
+        "subsequence(r/g/a, 1, number('INF'))",
+        "subsequence(r/g/a, 2, -1)",
+        "remove(r/g/a, $start + 1)",
+        "remove(r/g/a, 1000000000000000000000000000)",
+        "subsequence(tail(r/g/a), $start, $len)",
+        "remove(subsequence(r/g/a, $start), $len)",
+        "subsequence(r/g/a, $start)[position() mod $start = 0]",
+        "subsequence(r/g/a, $start) ! (number(.) + position())",
+        "sum(subsequence(r/g/a, $start, $len))",
+        "count(subsequence(//a, $start, $len))",
+        "count(tail(remove(//a, $start)))",
+        "exists(subsequence(//a, 99))",
+        "count(subsequence(r/g/a, $start)[position() lt $len])",
+    ] {
+        let body = format!(
+            r#"<x:param name="start" select="2"/><x:variable name="len" select="$start + 1"/>
+          <x:template match="/"><out><x:value-of select="{expr}" separator="|"/></out></x:template>"#
+        );
+        compare_stream(&body, xml);
+        compare_stream(&body, "<r/>");
+    }
+}
+
+#[test]
+fn stream_window_rejects_focus_dependencies_and_reports_bound_errors() {
+    for expr in [
+        "subsequence(r/a, count(r/b))",
+        "remove(r/a, last())",
+        "subsequence(r/a, 1)[position() = last()]",
+    ] {
+        let style = sheet(&format!(
+            r#"<x:template match="/"><out><x:value-of select="{expr}"/></out></x:template>"#
+        ));
+        assert!(
+            !Compiler::compile(&style)
+                .unwrap()
+                .streams_input(&Options::default()),
+            "{expr}"
+        );
+    }
+    for expr in ["remove(r/a, 1.5)", "subsequence(r/a, (1,2))"] {
+        let style = sheet(&format!(
+            r#"<x:template match="/"><out><x:value-of select="{expr}"/></out></x:template>"#
+        ));
+        let exe = Compiler::compile(&style).unwrap();
+        assert!(exe.streams_input(&Options::default()));
+        let err = exe
+            .transform_reader("<r/>".as_bytes(), Options::default())
+            .unwrap_err();
+        assert_eq!(err.code, "XPTY0004");
+    }
+}
+
+#[test]
+fn stream_window_parameters_are_per_invocation() {
+    use yax_db::{
+        query::{Atomic, Item},
+        xslt::Parameters,
+    };
+    let exe = Compiler::compile(&sheet(r#"<x:output omit-xml-declaration="yes"/><x:param name="start" as="xs:integer" required="yes"/>
+        <x:template match="/"><out><x:value-of select="subsequence(r/a, $start, 1)"/></out></x:template>"#)).unwrap();
+    let xml = b"<r><a>A</a><a>B</a></r>";
+    for (start, expected) in [(2, "<out>B</out>"), (1, "<out>A</out>")] {
+        let mut params = Parameters::default();
+        params.global.insert(
+            QName {
+                uri: "".into(),
+                local: "start".into(),
+            },
+            vec![Item::Atomic(Atomic::Integer(start))],
+        );
+        let result = exe
+            .transform_streaming_with_parameters(
+                &xml[..],
+                None,
+                Options::default(),
+                Some(true),
+                params,
+            )
+            .unwrap();
+        assert_eq!(result.principal.serialize().unwrap(), expected);
+    }
+}

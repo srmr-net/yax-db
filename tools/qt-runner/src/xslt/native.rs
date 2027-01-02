@@ -421,7 +421,7 @@ pub(super) fn run(
         Document::from_xml(&yax_db::decode_xml(&bytes).map_err(|_| FODC0002)?).map_err(|_| FODC0002)
     });
     let run = if streaming {
-        if !params.global.is_empty()
+        if params.global_context.is_some()
             || !params.template.is_empty()
             || !params.tunnel.is_empty()
             || !params.documents.is_empty()
@@ -446,7 +446,7 @@ pub(super) fn run(
         if let Some(row) = detail.as_deref_mut() {
             row["streamed"] = json!(true);
         }
-        executable.transform_streaming(reader, uri, options, tree)
+        executable.transform_streaming_with_parameters(reader, uri, options, tree, params)
     } else {
         executable.transform_results_with_resources(
             node,

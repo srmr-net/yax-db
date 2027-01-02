@@ -665,12 +665,22 @@ the two disjoint trees and emits the global result once.
 For `round(avg(r/item), 2)`
 the aggregate spans all batches and rounding runs once at the end.
 
-`head()`, `tail()`, `remove()` and `subsequence()` share one position
-counter across batches. Index and length arguments currently require
-nonnegative integer literals. A sequence such as `(0, data(r/item), 9)`
-emits its fixed prefix and suffix once, even for an empty document element.
-A second independent input traversal, a dynamic window size or a filter
-that needs the whole sequence can still require a tree.
+Each `head()`, `tail()`, `remove()` and `subsequence()` stage tracks its
+own position across batches. For example,
+`subsequence(r/item, $start, $length)[position() mod 2 = 1]` selects
+alternate items starting with the first item in the window. A simple
+map after the filter sees positions in the filtered sequence.
+
+The reader evaluates source-independent bounds once per transformation
+using XPath rounding and type conversion. Bounds can reference global
+variables and stylesheet parameters. Pass atomic values in
+`Parameters::global` to `Executable::transform_streaming_with_parameters`
+to reuse a compiled stylesheet with different bounds. Bounds that read
+the source and predicates requiring the final sequence size still need
+a tree.
+
+A sequence such as `(0, data(r/item), 9)` emits its fixed prefix and
+suffix once, even for an empty document element.
 
 ### XPath classification
 

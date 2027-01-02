@@ -64,7 +64,7 @@ fn exact_integer(items: &[Item<'_>]) -> Result<Atomic> {
 
 // Positions, arities, codepoints and precision only distinguish whether
 // an out-of-range argument is above or below the supported domain.
-fn integer(items: &[Item<'_>]) -> Result<i64> {
+pub(super) fn integer(items: &[Item<'_>]) -> Result<i64> {
     match exact_integer(items)? {
         Atomic::Integer(i) => Ok(i),
         Atomic::BigInteger(i) => {
