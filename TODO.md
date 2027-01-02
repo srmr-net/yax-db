@@ -182,6 +182,7 @@ See the [native XSLT design](docs/xslt-design.md) for architecture and acceptanc
 - [x] Stream eligible grouping, dynamic XML wrappers, attribute sets and nested XPath set operations.
 - [x] Stream nested sequence windows with dynamic bounds, positional filters and simple maps.
 - [x] Stream either sequence operand of `insert-before()` with a dynamic position.
+- [x] Extend streaming conditions to filtered node tests, aggregate comparisons, simple maps, loops and template dispatch.
 - [x] Add [conditional execution](docs/xslt-design.md#conditional-execution) for streaming `xsl:if`, `xsl:choose` and XPath `if`.
 - [x] Stream [square and curly array constructors](docs/xslt-design.md#array-constructors), lookup, flattening and size.
 - [x] Stream [descendant selections](docs/xslt-design.md#descendant-selections) and eligible crawling projections over nested elements.

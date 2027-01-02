@@ -808,6 +808,18 @@ comparison runs across batches. The reader uses its final result to
 evaluate the selected expression once, preserving XPath error handling
 and `xsl:value-of` separators.
 
+A filtered node test such as `if ((r/a)[position() mod 2 = 0])` counts
+positions across records. The reader can also test copied nodes and
+eligible ancestor or attribute selections. Only node sequences use
+existence as their boolean value. Atomic results follow XPath effective
+boolean value rules.
+
+A single `xsl:when` or `xsl:if` can compare an aggregate such as
+`count(r/a) gt 1` and choose between source-independent bodies. A
+completed XPath conditional can feed a simple map, `xsl:for-each` or
+`xsl:apply-templates`. The selected sequence supplies the focus size
+and positions, including for atomic template matches.
+
 An element existence test such as `exists(//item)` can instead inspect
 start events. In that case the selected body must be independent of the
 source. The reader validates the rest of the XML even after a match.

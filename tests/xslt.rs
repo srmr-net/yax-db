@@ -4503,3 +4503,48 @@ fn stream_deep_equal_resolves_collations_and_checks_the_rest_of_the_input() {
     let exe = Compiler::compile(&sheet(&body.replace("'a','a',r/c", "r/a,r/b"))).unwrap();
     assert!(!exe.streams_input(&Options::default()));
 }
+
+#[test]
+fn stream_whole_document_conditions_and_consumers() {
+    for inner in [
+        r#"<x:value-of select="if ((r/a)[position() mod 2 = 0]) then 'many' else 'few'"/>"#,
+        r#"<x:copy-of select="if (copy-of(r/a)) then 0 else 1"/>"#,
+        r#"<x:value-of select="(if (r/a/ancestor::*) then 10 else 20) ! (. + 1)"/>"#,
+        r#"<x:value-of select="if (r/a/ancestor::*/@id) then 1 else 2"/>"#,
+        r#"<x:for-each select="if (r/a) then (1,2) else (3,4,5)"><v n="{position()}" size="{last()}"><x:value-of select="."/></v></x:for-each>"#,
+        r#"<x:apply-templates select="if (r/a) then 0 else 1" mode="m"/>"#,
+        r#"<x:choose><x:when test="count(r/a) gt 1"><many/></x:when><x:otherwise><few/></x:otherwise></x:choose>"#,
+        r#"<x:if test="(r/a)[position() mod 2 = 0]"><even/></x:if>"#,
+        r#"<x:value-of select="if (count(r/a) gt 0) then 4 else 5"/>"#,
+        r#"<x:value-of select="if ($flag) then (r/a)[position() mod 2 = 0] else (r/a)[position() mod 2 = 1]"/>"#,
+        r#"<x:value-of select="(if ($flag) then r/a/ancestor::* else r/a/ancestor-or-self::*) ! name()"/>"#,
+    ] {
+        for flag in ["false()", "true()"] {
+            let body = format!(
+                r#"<x:param name="flag" select="{flag}"/><x:template match="/"><out>{inner}</out></x:template><x:template xmlns:xs="http://www.w3.org/2001/XMLSchema" match=".[. instance of xs:integer]" mode="m"><n><x:value-of select="."/></n></x:template>"#
+            );
+            for xml in [
+                "<r/>",
+                "<r><a>1</a></r>",
+                "<r id='v'><a>1</a><a>2</a><a>3</a></r>",
+            ] {
+                compare_stream(&body, xml);
+            }
+        }
+    }
+}
+
+#[test]
+fn stream_conditions_preserve_lazy_branches_and_atomic_ebv() {
+    let style = r#"<x:template match="/"><out><x:value-of select="if (r/a) then 7 else 1 idiv 0"/></out></x:template>"#;
+    compare_stream(style, "<r><a/></r>");
+    let exe = Compiler::compile(&sheet(style)).unwrap();
+    assert_eq!(
+        exe.transform_reader("<r/>".as_bytes(), Options::default())
+            .unwrap_err()
+            .code,
+        "FOAR0001"
+    );
+    let exe = Compiler::compile(&sheet(&style.replace("if (r/a)", "if (r/a/number())"))).unwrap();
+    assert!(!exe.streams_input(&Options::default()));
+}

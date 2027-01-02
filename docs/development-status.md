@@ -202,7 +202,8 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   its members until the end of input.
   [Conditional execution](xslt-design.md#conditional-execution) supports
   selecting a reader plan before traversal and evaluating eligible tests
-  from start events or aggregate results.
+  from start events, filtered node sequences or aggregate results.
+  Completed conditional selections can drive loops and template dispatch.
   [Conditional content construction](xslt-design.md#conditional-content-construction)
   evaluates empty and non-empty branches across records and filters
   populated items before testing sibling output.
@@ -212,7 +213,7 @@ See the [roadmap](../TODO.md#xquery) and [public API examples](../README.md#expe
   Non-adjacent
   `group-by` keeps group members until the end of input.
   The [streaming regression baseline](xslt-conformance.md#streaming-regression-baseline)
-  tracks 8,396 passes, including 1,151 through the reader and 78 expected
+  tracks 8,423 passes, including 1,178 through the reader and 78 expected
   static errors on streaming cases. CI checks the execution category of
   each passing streaming case.
   [Copying and XML construction](xslt-design.md#copying-and-xml-construction)

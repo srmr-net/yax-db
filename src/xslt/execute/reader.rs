@@ -18,6 +18,13 @@ struct Guard<'s> {
     body: &'s [Instruction],
 }
 
+enum AfterFold<'s> {
+    Header(&'s [Instruction], &'s Query),
+    Choose(&'s [Instruction], &'s [Instruction]),
+    ForEach(&'s [Instruction]),
+    Dispatch(Mode),
+}
+
 enum Action<'s> {
     Gate(&'s [Instruction], bool, Box<Plan<'s>>),
     Population(conditional::Content<'s>),
@@ -29,7 +36,7 @@ enum Action<'s> {
     Fixed(&'s [Instruction]),
     Reduce(
         Vec<(crate::query::Reduction<'s>, Option<&'s [Segment]>)>,
-        Option<(&'s [Instruction], &'s Query)>,
+        Option<AfterFold<'s>>,
     ),
     Merge(&'s Merge),
     Sequence,
@@ -500,6 +507,41 @@ impl Executable {
                     accumulators: names,
                 });
             }
+            // The folded selection is grounded. Template matching can use
+            // the complete result focus, including atomic-item patterns.
+            if let [Instruction::Apply(Some(q), target, args, sorts)] = body
+                && args.is_empty()
+                && sorts.is_empty()
+                && q.batch().is_none()
+                && let Some(fold) = q.reduction()
+            {
+                let target = target.as_ref().unwrap_or(&mode).clone();
+                return Some(Plan {
+                    bindings: vec![],
+                    root: None,
+                    wrappers,
+                    select: None,
+                    mode,
+                    action: Action::Reduce(vec![(fold, None)], Some(AfterFold::Dispatch(target))),
+                    accumulators: names,
+                });
+            }
+            if let [Instruction::ForEach(select, sorts, inner)] = body
+                && sorts.is_empty()
+                && local_body(inner, None, true)
+                && select.batch().is_none()
+                && let Some(fold) = select.reduction()
+            {
+                return Some(Plan {
+                    bindings: vec![],
+                    root: None,
+                    wrappers,
+                    select: None,
+                    action: Action::Reduce(vec![(fold, None)], Some(AfterFold::ForEach(inner))),
+                    mode,
+                    accumulators: names,
+                });
+            }
             if let Some((query, separator)) = header_field(body) {
                 let (action, select) = if let Some(probe) = query.first_probe() {
                     (Action::First(body, probe), None)
@@ -507,7 +549,10 @@ impl Executable {
                     (Action::Header(body, query, separator), Some(batch))
                 } else {
                     (
-                        Action::Reduce(vec![(query.reduction()?, separator)], Some((body, query))),
+                        Action::Reduce(
+                            vec![(query.reduction()?, separator)],
+                            Some(AfterFold::Header(body, query)),
+                        ),
                         None,
                     )
                 };
@@ -580,6 +625,24 @@ impl Executable {
                 // Once a test reads the document, no branch can read it again.
                 if !fixed(fallback) {
                     return None;
+                }
+                if let [(test, yes)] = arms.as_slice()
+                    && fixed(yes)
+                    && test.event_test().is_none()
+                    && let Some(fold) = test.test_reduction()
+                {
+                    return Some(Plan {
+                        bindings: vec![],
+                        root: None,
+                        wrappers,
+                        select: None,
+                        mode,
+                        action: Action::Reduce(
+                            vec![(fold, None)],
+                            Some(AfterFold::Choose(yes, fallback)),
+                        ),
+                        accumulators: names,
+                    });
                 }
                 let guards = arms
                     .iter()
@@ -1206,7 +1269,30 @@ impl Executable {
                         .finish()
                         .map_err(|e| error(e.to_string(), "streamed aggregate"))?;
                     let values = initial.evaluate(&final_query, &globals)?;
-                    if let Some((body, field)) = header {
+                    if let Some(AfterFold::Choose(yes, no)) = header {
+                        let matches = crate::query::effective_boolean(&values)
+                            .ok_or_else(|| error("FORG0006", "invalid condition"))?;
+                        self.render_into(
+                            Frame::Body(if matches { yes } else { no }, initial.clone()),
+                            &globals,
+                            &mut out,
+                        )?;
+                    } else if let Some(AfterFold::Dispatch(ref mode)) = header {
+                        let size = values.len();
+                        for (i, item) in values.into_iter().enumerate() {
+                            let mut row = initial.at(item, i + 1, size);
+                            row.mode = mode.clone();
+                            self.render_into(Frame::Dispatch(row, None), &globals, &mut out)?;
+                            drain(&mut out)?;
+                        }
+                    } else if let Some(AfterFold::ForEach(body)) = header {
+                        let size = values.len();
+                        for (i, item) in values.into_iter().enumerate() {
+                            let row = initial.at(item, i + 1, size);
+                            self.render_into(Frame::Body(body, row), &globals, &mut out)?;
+                            drain(&mut out)?;
+                        }
+                    } else if let Some(AfterFold::Header(body, field)) = header {
                         let sep = separator
                             .map(|v| expand(v, &initial, &globals))
                             .transpose()?

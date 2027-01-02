@@ -987,7 +987,7 @@ fn split_set(e: &Expr) -> Option<(Expr, Expr)> {
 // Shared ancestors of distinct records must have the same identity. For
 // name and attribute projections retain a single tree of relevant element
 // headers, including all peers needed by positional child predicates.
-fn ancestor_set(e: &Expr) -> Option<RecordSplit> {
+fn ancestor_set(e: &Expr, existence: bool) -> Option<RecordSplit> {
     let (set, names_only) = match &ungroup(e).kind {
         Kind::Binary(op, input, step)
             if op == "!"
@@ -997,7 +997,9 @@ fn ancestor_set(e: &Expr) -> Option<RecordSplit> {
         }
         _ => (e, false),
     };
-    if set_operands(set).is_none()
+    let names_only = names_only || existence;
+    if !names_only
+        && set_operands(set).is_none()
         && !matches!(&ungroup(set).kind,Kind::Path(_,steps) if steps.last().is_some_and(|s| s.axis == Axis::Attribute))
     {
         return None;
@@ -1178,6 +1180,36 @@ impl Query {
                 return Some(Batch::fixed(base));
             }
         }
+        // Distribute a local map over a parameter-selected branch. Only
+        // the selected population supplies the map's position counter.
+        if let Kind::Binary(op, left, step) = &expr.kind
+            && op == "!"
+            && local(step)
+            && let Kind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } = &ungroup(left).kind
+            && self.part(condition).source_independent()
+        {
+            let map = |input: &Expr| {
+                let mut mapped = expr.clone();
+                mapped.kind = Kind::Binary(op.clone(), Box::new(input.clone()), step.clone());
+                let q = self.part(&mapped);
+                if self.part(input).source_independent() {
+                    Some(Batch::fixed(q))
+                } else {
+                    q.plan_batch(allow_events)
+                }
+            };
+            let mut batch = Batch::plain(base);
+            batch.choice = Some(Box::new(Choice {
+                test: self.part(condition),
+                yes: map(then_branch)?,
+                no: map(else_branch)?,
+            }));
+            return Some(batch);
+        }
         if let Kind::If {
             condition,
             then_branch,
@@ -1224,7 +1256,7 @@ impl Query {
             suffix = fragment(&items[pivot + 1..]);
             base.expr = std::sync::Arc::new(items[pivot].clone());
         }
-        if !allow_events && let Some(projection) = ancestor_set(&base.expr) {
+        if !allow_events && let Some(projection) = ancestor_set(&base.expr, false) {
             let mut batch = Batch::plain(base);
             batch.projection = Some(projection);
             batch.prefix = prefix;
@@ -1451,7 +1483,12 @@ impl Query {
             }
             stages.push(Operation::FixedPart { query, first });
             subquery(source)
-        } else if has_window || (!stages.is_empty() && set_operands(input).is_some()) {
+        } else if has_window
+            || (!stages.is_empty()
+                && (set_operands(input).is_some()
+                    || matches!(input.kind, Kind::Path(..))
+                        && stages.iter().any(|s| matches!(s, Operation::Filter(_)))))
+        {
             subquery(input)
         } else {
             return None;
@@ -1550,6 +1587,54 @@ impl Query {
         self.reduce_expr(&self.expr)
     }
 
+    // Only node sequences have an effective boolean value equivalent
+    // to existence. Atomic tests must retain normal XPath EBV errors.
+    fn node_test<'s>(&self, expr: &Expr, wrappers: Vec<&'s Expr>) -> Option<Reduction<'s>> {
+        fn nodes(e: &Expr) -> bool {
+            match &ungroup(e).kind {
+                Kind::Path(_, steps) => !steps.is_empty(),
+                Kind::Filter(base, _) => nodes(base),
+                Kind::Call(n, args)
+                    if matches!(
+                        n.as_str(),
+                        "copy-of"
+                            | "snapshot"
+                            | "outermost"
+                            | "innermost"
+                            | "head"
+                            | "tail"
+                            | "subsequence"
+                            | "remove"
+                    ) =>
+                {
+                    args.first().is_some_and(nodes)
+                }
+                _ => false,
+            }
+        }
+        if !nodes(expr) {
+            return None;
+        }
+        let q = self.part(expr);
+        let batch = if let Some(projection) = ancestor_set(expr, true) {
+            let mut batch = Batch::plain(q);
+            batch.projection = Some(projection);
+            batch
+        } else {
+            q.plan_batch(true)?
+        };
+        Some(Reduction {
+            batch,
+            value: Fold::Exists(false, false),
+            comparison_split: None,
+            wrappers,
+        })
+    }
+    pub(crate) fn test_reduction(&self) -> Option<Reduction<'_>> {
+        self.node_test(&self.expr, vec![])
+            .or_else(|| self.reduction())
+    }
+
     pub(crate) fn conditional_reductions(&self) -> Option<(Query, Reduction<'_>, Reduction<'_>)> {
         let Kind::If {
             condition,
@@ -1609,6 +1694,37 @@ impl Query {
                 {
                     &args[0]
                 }
+                Kind::Binary(op, left, right)
+                    if op == "!" && fixed_arms(ungroup(left)) && local(right) =>
+                {
+                    left.as_ref()
+                }
+                Kind::Binary(op, left, right)
+                    if matches!(
+                        op.as_str(),
+                        "+" | "-"
+                            | "*"
+                            | "div"
+                            | "idiv"
+                            | "mod"
+                            | "||"
+                            | "="
+                            | "!="
+                            | "<"
+                            | ">"
+                            | "<="
+                            | ">="
+                            | "eq"
+                            | "ne"
+                            | "lt"
+                            | "gt"
+                            | "le"
+                            | "ge"
+                    ) && self.part(right).source_independent()
+                        && matches!(&ungroup(left).kind,Kind::Call(n,_) if matches!(n.as_str(),"count"|"sum"|"avg"|"min"|"max"|"exists"|"empty"|"deep-equal")) =>
+                {
+                    left.as_ref()
+                }
                 Kind::Constructor(_, e) | Kind::Unary(_, e) => e.as_ref(),
                 Kind::Call(n, args)
                     if matches!(
@@ -1634,16 +1750,10 @@ impl Query {
             wrappers.push(expr);
             expr = inner;
         }
-        if matches!(expr.kind, Kind::Path(..))
-            && matches!(wrappers.last().map(|e| &e.kind), Some(Kind::If { .. }))
+        if matches!(wrappers.last().map(|e| &e.kind), Some(Kind::If { .. }))
+            && let Some(fold) = self.node_test(expr, wrappers.clone())
         {
-            let batch = self.part(expr).plan_batch(true)?;
-            return Some(Reduction {
-                batch,
-                value: Fold::Exists(false, false),
-                comparison_split: None,
-                wrappers,
-            });
+            return Some(fold);
         }
         if let Kind::Binary(op, a, b) = &expr.kind
             && matches!(op.as_str(), "=" | "!=" | "<" | ">" | "<=" | ">=")
@@ -1817,6 +1927,7 @@ impl Reduction<'_> {
             match &mut outer.kind {
                 Kind::Constructor(_, e) | Kind::Unary(_, e) => **e = current,
                 Kind::If { condition, .. } => **condition = current,
+                Kind::Binary(_, left, _) => **left = current,
                 Kind::Call(_, args) => args[0] = current,
                 _ => unreachable!(),
             }
